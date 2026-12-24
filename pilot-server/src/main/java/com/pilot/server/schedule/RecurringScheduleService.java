@@ -196,19 +196,22 @@ public class RecurringScheduleService {
             try {
                 advance(row);
             } catch (IllegalArgumentException e) {
-                try {
-                    var latest = get(row.id());
-                    if (latest.version() == row.version()) {
-                        replace(latest, SeriesState.ERROR, latest.nextAt(), latest.activeId(), latest.occurrences(),
-                            "创建轮次失败：" + e.getMessage());
-                    }
-                } catch (RuntimeException failure) {
-                    log.warn("周期计划 {} 无法保存错误状态，稍后重试", row.id(), failure);
-                }
+                recordSeriesError(row, e.getMessage());
             } catch (RuntimeException e) {
                 // 轮次可能已经落库，保留稳定 ID 由下次扫描恢复，不把暂时故障变成永久停调
                 log.warn("周期计划 {} 暂时不可用，保留轮次后重试", row.id(), e);
             }
+        }
+    }
+
+    private void recordSeriesError(Series row, String reason) {
+        try {
+            var latest = get(row.id());
+            if (latest.version() != row.version()) return;
+            replace(latest, SeriesState.ERROR, latest.nextAt(), latest.activeId(), latest.occurrences(),
+                "创建轮次失败：" + reason);
+        } catch (RuntimeException failure) {
+            log.warn("周期计划 {} 无法保存错误状态，稍后重试", row.id(), failure);
         }
     }
 

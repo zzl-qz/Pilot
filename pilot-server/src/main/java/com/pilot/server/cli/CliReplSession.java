@@ -69,23 +69,26 @@ class CliReplSession {
     /** 按启动选项创建新会话或恢复指定历史会话。 */
     static CliReplSession initialize(Options options, CliSessionStore store, ModelClient client, TerminalIo io) {
         try {
-            CliSessionRecord session;
-            if (options.getResumeTarget() != null) {
-                Optional<CliSessionRecord> loaded = loadTargetSession(store, options.getResumeTarget());
-                if (loaded.isEmpty()) {
-                    io.getErr().println("未找到可恢复的 CLI 会话：" + options.getResumeTarget());
-                    return null;
-                }
-                session = loaded.get();
-            } else {
-                session = store.create(options.getWorkspace(), options.getModel(), options.getPermissionMode(),
-                    options.getReasoningEffort());
-            }
-            return new CliReplSession(options, store, client, io, session);
+            CliSessionRecord session = resolveInitialSession(options, store, io);
+            return session == null ? null : new CliReplSession(options, store, client, io, session);
         } catch (IllegalArgumentException | IOException e) {
             io.getErr().println("初始化会话失败：" + e.getMessage());
             return null;
         }
+    }
+
+    private static CliSessionRecord resolveInitialSession(Options options, CliSessionStore store, TerminalIo io)
+        throws IOException {
+        if (options.getResumeTarget() == null) {
+            return store.create(options.getWorkspace(), options.getModel(), options.getPermissionMode(),
+                options.getReasoningEffort());
+        }
+        Optional<CliSessionRecord> loaded = loadTargetSession(store, options.getResumeTarget());
+        if (loaded.isEmpty()) {
+            io.getErr().println("未找到可恢复的 CLI 会话：" + options.getResumeTarget());
+            return null;
+        }
+        return loaded.get();
     }
 
     static Options parseOptions(String[] args, Map<String, String> env) {

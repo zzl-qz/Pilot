@@ -82,16 +82,11 @@ final class MapReduceFindingParser {
         JsonExtraction emptyCandidate = JsonExtraction.NONE;
         while (matcher.find()) {
             String body = matcher.group(1).strip();
-            if (body.isEmpty()) {
-                continue;
-            }
+            if (body.isEmpty()) continue;
             JsonExtraction extracted = extractFromBalancedJson(body, shard);
-            if (extracted.isParsed()) {
-                if (!extracted.getFindings().isEmpty()) {
-                    return extracted;
-                }
-                emptyCandidate = extracted;
-            }
+            if (!extracted.isParsed()) continue;
+            if (!extracted.getFindings().isEmpty()) return extracted;
+            emptyCandidate = extracted;
         }
         return emptyCandidate;
     }
@@ -113,18 +108,15 @@ final class MapReduceFindingParser {
         int pos = text.indexOf(open);
         while (pos >= 0) {
             int end = findBalancedEnd(text, pos, open, close);
-            if (end > pos) {
-                JsonExtraction parsed = tryParseJsonNode(text.substring(pos, end + 1), shard);
-                if (parsed.isParsed()) {
-                    if (!parsed.getFindings().isEmpty()) {
-                        return parsed;
-                    }
-                    emptyMatch = parsed;
-                }
-                pos = text.indexOf(open, end + 1);
-            } else {
+            if (end <= pos) {
                 pos = text.indexOf(open, pos + 1);
+                continue;
             }
+            JsonExtraction parsed = tryParseJsonNode(text.substring(pos, end + 1), shard);
+            pos = text.indexOf(open, end + 1);
+            if (!parsed.isParsed()) continue;
+            if (!parsed.getFindings().isEmpty()) return parsed;
+            emptyMatch = parsed;
         }
         return emptyMatch;
     }
@@ -134,24 +126,24 @@ final class MapReduceFindingParser {
         boolean insideQuotes = false;
         for (int index = openPos; index < source.length(); index++) {
             char current = source.charAt(index);
-            if (insideQuotes) {
-                if (current == '\\') {
-                    index++;
-                } else if (current == '"') {
-                    insideQuotes = false;
-                }
+            if (insideQuotes && current == '\\') {
+                index++;
                 continue;
             }
+            if (insideQuotes && current == '"') {
+                insideQuotes = false;
+                continue;
+            }
+            if (insideQuotes) continue;
             if (current == '"') {
                 insideQuotes = true;
-            } else if (current == openChar) {
-                nesting++;
-            } else if (current == closeChar) {
-                nesting--;
-                if (nesting == 0) {
-                    return index;
-                }
+                continue;
             }
+            if (current == openChar) {
+                nesting++;
+                continue;
+            }
+            if (current == closeChar && --nesting == 0) return index;
         }
         return -1;
     }

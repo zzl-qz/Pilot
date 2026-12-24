@@ -40,11 +40,10 @@ final class TerminalOutputParser {
         }
 
         // 保留末尾尚未接收完整的 OSC 标题前缀，待下一块数据到达后拼接匹配
-        if (lastEnd < input.length()) {
-            Matcher partial = OSC_PARTIAL.matcher(input.substring(lastEnd));
-            if (partial.find() && !partial.group().isEmpty() && partial.group().length() <= MAX_OSC_CARRY) {
-                carry.append(partial.group());
-            }
+        if (lastEnd >= input.length()) return titles;
+        Matcher partial = OSC_PARTIAL.matcher(input.substring(lastEnd));
+        if (partial.find() && !partial.group().isEmpty() && partial.group().length() <= MAX_OSC_CARRY) {
+            carry.append(partial.group());
         }
         return titles;
     }

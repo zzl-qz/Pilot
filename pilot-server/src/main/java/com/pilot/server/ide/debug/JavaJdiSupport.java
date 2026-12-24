@@ -193,33 +193,33 @@ final class JavaJdiSupport {
     static SourceMeta parseJavaSourceMeta(Path file) {
         String name = file.getFileName().toString();
         String stem = name.endsWith(".java") ? name.substring(0, name.length() - 5) : name;
-        String pkg = "";
-        if (Files.isRegularFile(file)) {
-            try {
-                Matcher m = PACKAGE_DECL.matcher(Files.readString(file, StandardCharsets.UTF_8));
-                pkg = m.find() ? m.group(1).strip() : "";
-            } catch (IOException e) {
-                log.debug("读取 Java 包名失败 {}: {}", file, e.getMessage());
-            }
-        }
+        String pkg = readPackageName(file);
         return new SourceMeta(pkg.isEmpty() ? stem : pkg + "." + stem, pkg.isEmpty() ? "" : pkg + ".", name);
+    }
+
+    private static String readPackageName(Path file) {
+        if (!Files.isRegularFile(file)) return "";
+        try {
+            Matcher m = PACKAGE_DECL.matcher(Files.readString(file, StandardCharsets.UTF_8));
+            return m.find() ? m.group(1).strip() : "";
+        } catch (IOException e) {
+            log.debug("读取 Java 包名失败 {}: {}", file, e.getMessage());
+            return "";
+        }
     }
 
     static boolean matchesType(SourceMeta meta, ReferenceType ref) {
         String name = ref.name();
-        if (name.equals(meta.getFqn()) || name.startsWith(meta.getFqn() + "$")) {
-            return true;
-        }
+        if (name.equals(meta.getFqn()) || name.startsWith(meta.getFqn() + "$")) return true;
         int dot = name.lastIndexOf('.');
         String refPkg = dot < 0 ? "" : name.substring(0, dot + 1);
-        if (meta.getPkgPrefix().equals(refPkg)) {
-            try {
-                return meta.getFileName().equals(ref.sourceName());
-            } catch (AbsentInformationException e) {
-                log.debug("类型缺少 sourceName {}: {}", name, e.getMessage());
-            }
+        if (!meta.getPkgPrefix().equals(refPkg)) return false;
+        try {
+            return meta.getFileName().equals(ref.sourceName());
+        } catch (AbsentInformationException e) {
+            log.debug("类型缺少 sourceName {}: {}", name, e.getMessage());
+            return false;
         }
-        return false;
     }
 
     static String describeException(ExceptionEvent event) {
@@ -257,24 +257,25 @@ final class JavaJdiSupport {
         String fieldName = cleanName.startsWith("this.") ? cleanName.substring(5) : cleanName;
         StackFrame frame = thread.frame(frameIndex);
         try {
-            if (!preferField) {
-                LocalVariable local = findLocal(frame, cleanName);
-                if (local != null) {
-                    Value mirrored = toJdiValue(vm, local.typeName(), rawValue);
-                    frame.setValue(local, mirrored);
-                    String type = mirrored == null ? local.typeName() : mirrored.type().name();
-                    return SetVariableResult.success(cleanName, JavaJdiEvaluator.formatAny(mirrored), type);
-                }
-            }
+            SetVariableResult localResult = preferField ? null : trySetLocal(vm, frame, cleanName, rawValue);
+            if (localResult != null) return localResult;
             SetVariableResult fieldResult = trySetField(vm, frame, cleanName, fieldName, rawValue);
-            if (fieldResult != null) {
-                return fieldResult;
-            }
+            if (fieldResult != null) return fieldResult;
             return SetVariableResult.failure(cleanName, "未找到可修改的局部变量或字段: " + cleanName);
         } catch (InvalidTypeException | ClassNotLoadedException | IllegalArgumentException
             | UnsupportedOperationException e) {
             return SetVariableResult.failure(cleanName, e.getMessage());
         }
+    }
+
+    private static SetVariableResult trySetLocal(VirtualMachine vm, StackFrame frame, String cleanName,
+        String rawValue) throws InvalidTypeException, ClassNotLoadedException {
+        LocalVariable local = findLocal(frame, cleanName);
+        if (local == null) return null;
+        Value mirrored = toJdiValue(vm, local.typeName(), rawValue);
+        frame.setValue(local, mirrored);
+        String type = mirrored == null ? local.typeName() : mirrored.type().name();
+        return SetVariableResult.success(cleanName, JavaJdiEvaluator.formatAny(mirrored), type);
     }
 
     private static LocalVariable findLocal(StackFrame frame, String name) {
@@ -288,27 +289,32 @@ final class JavaJdiSupport {
 
     private static SetVariableResult trySetField(VirtualMachine vm, StackFrame frame, String reportName,
         String fieldName, String rawValue) throws InvalidTypeException, ClassNotLoadedException {
-        ObjectReference self = frame.thisObject();
-        if (self != null) {
-            Field field = self.referenceType().fieldByName(fieldName);
-            if (field != null && !field.isStatic()) {
-                Value mirrored = toJdiValue(vm, field.typeName(), rawValue);
-                self.setValue(field, mirrored);
-                String type = mirrored == null ? field.typeName() : mirrored.type().name();
-                return SetVariableResult.success(reportName, JavaJdiEvaluator.formatAny(mirrored), type);
-            }
-        }
-        ReferenceType declaring = frame.location().declaringType();
-        if (declaring instanceof ClassType ct) {
-            Field staticField = ct.fieldByName(fieldName);
-            if (staticField != null && staticField.isStatic()) {
-                Value mirrored = toJdiValue(vm, staticField.typeName(), rawValue);
-                ct.setValue(staticField, mirrored);
-                String type = mirrored == null ? staticField.typeName() : mirrored.type().name();
-                return SetVariableResult.success(reportName, JavaJdiEvaluator.formatAny(mirrored), type);
-            }
-        }
-        return null;
+        SetVariableResult instanceResult =
+            trySetInstanceField(vm, frame.thisObject(), reportName, fieldName, rawValue);
+        if (instanceResult != null) return instanceResult;
+        return trySetStaticField(vm, frame.location().declaringType(), reportName, fieldName, rawValue);
+    }
+
+    private static SetVariableResult trySetInstanceField(VirtualMachine vm, ObjectReference self, String reportName,
+        String fieldName, String rawValue) throws InvalidTypeException, ClassNotLoadedException {
+        if (self == null) return null;
+        Field field = self.referenceType().fieldByName(fieldName);
+        if (field == null || field.isStatic()) return null;
+        Value mirrored = toJdiValue(vm, field.typeName(), rawValue);
+        self.setValue(field, mirrored);
+        String type = mirrored == null ? field.typeName() : mirrored.type().name();
+        return SetVariableResult.success(reportName, JavaJdiEvaluator.formatAny(mirrored), type);
+    }
+
+    private static SetVariableResult trySetStaticField(VirtualMachine vm, ReferenceType declaring, String reportName,
+        String fieldName, String rawValue) throws InvalidTypeException, ClassNotLoadedException {
+        if (!(declaring instanceof ClassType ct)) return null;
+        Field staticField = ct.fieldByName(fieldName);
+        if (staticField == null || !staticField.isStatic()) return null;
+        Value mirrored = toJdiValue(vm, staticField.typeName(), rawValue);
+        ct.setValue(staticField, mirrored);
+        String type = mirrored == null ? staticField.typeName() : mirrored.type().name();
+        return SetVariableResult.success(reportName, JavaJdiEvaluator.formatAny(mirrored), type);
     }
 
     static Value toJdiValue(VirtualMachine vm, String typeName, String rawValue) {
@@ -358,21 +364,20 @@ final class JavaJdiSupport {
     }
 
     private static String unquoteString(String s) {
-        if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {
-            String body = s.substring(1, s.length() - 1);
-            StringBuilder out = new StringBuilder(body.length());
-            for (int i = 0; i < body.length(); i++) {
-                char ch = body.charAt(i);
-                if (ch == '\\' && i + 1 < body.length()) {
-                    char next = body.charAt(++i);
-                    out.append(unescapeChar(next));
-                } else {
-                    out.append(ch);
-                }
+        boolean doubleQuoted = s.startsWith("\"") && s.endsWith("\"");
+        boolean singleQuoted = s.startsWith("'") && s.endsWith("'");
+        if (s.length() < 2 || (!doubleQuoted && !singleQuoted)) return s;
+        String body = s.substring(1, s.length() - 1);
+        StringBuilder out = new StringBuilder(body.length());
+        for (int i = 0; i < body.length(); i++) {
+            char ch = body.charAt(i);
+            if (ch == '\\' && i + 1 < body.length()) {
+                out.append(unescapeChar(body.charAt(++i)));
+            } else {
+                out.append(ch);
             }
-            return out.toString();
         }
-        return s;
+        return out.toString();
     }
 
     private static char unescapeChar(char esc) {

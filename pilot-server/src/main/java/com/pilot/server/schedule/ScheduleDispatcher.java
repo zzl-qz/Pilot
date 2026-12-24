@@ -203,14 +203,8 @@ class ScheduleDispatcher {
                 started ? "上次投递未完整启动，请检查执行记录" : "恢复未投递的计划", now);
             return;
         }
-        if (job.taskId() == null) {
-            var bound = job.change(job.state(), task.taskId(), job.runId(), job.runAt(), job.deadline(), job.attempts(),
-                job.recoveries(), job.message(), job.history());
-            if (!repository.replace(job, bound)) {
-                return;
-            }
-            job = bound;
-        }
+        job = ensureTaskIdBound(job, task.taskId());
+        if (job == null) return;
 
         String status = task.status();
         if (TaskControlStatus.COMPLETED.is(status)) {
@@ -236,6 +230,13 @@ class ScheduleDispatcher {
             return;
         }
         transition(job, ScheduleState.NEEDS_ATTENTION, "任务停止：" + status + "，请打开执行记录查看原因", job.runAt());
+    }
+
+    private ScheduledTask ensureTaskIdBound(ScheduledTask job, String taskId) {
+        if (job.taskId() != null) return job;
+        var bound = job.change(job.state(), taskId, job.runId(), job.runAt(), job.deadline(), job.attempts(),
+            job.recoveries(), job.message(), job.history());
+        return repository.replace(job, bound) ? bound : null;
     }
 
     private void advanceDueTask(ScheduledTask job, TaskControlService.TaskContract task, boolean owned, Instant now) {

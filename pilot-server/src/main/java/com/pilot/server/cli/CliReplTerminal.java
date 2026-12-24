@@ -47,20 +47,14 @@ final class CliReplTerminal {
     static boolean supportsAnsi(Map<String, String> env, String osName) {
         Map<String, String> safeEnv = env == null ? Map.of() : env;
         String noColor = safeEnv.get("NO_COLOR");
-        if (noColor != null && !noColor.isEmpty()) {
-            return false;
-        }
+        if (noColor != null && !noColor.isEmpty()) return false;
         String term = safeEnv.getOrDefault("TERM", "").strip();
-        if ("dumb".equalsIgnoreCase(term)) {
-            return false;
-        }
-        if (HostOs.isWindows(osName)) {
-            String lowerTerm = term.toLowerCase(Locale.ROOT);
-            return isNonBlank(safeEnv.get("WT_SESSION")) || isNonBlank(safeEnv.get("ANSICON"))
-                || "ON".equalsIgnoreCase(safeEnv.getOrDefault("ConEmuANSI", ""))
-                || isNonBlank(safeEnv.get("TERM_PROGRAM")) || lowerTerm.contains("xterm") || lowerTerm.contains("ansi");
-        }
-        return isNonBlank(term);
+        if ("dumb".equalsIgnoreCase(term)) return false;
+        if (!HostOs.isWindows(osName)) return isNonBlank(term);
+        String lowerTerm = term.toLowerCase(Locale.ROOT);
+        return isNonBlank(safeEnv.get("WT_SESSION")) || isNonBlank(safeEnv.get("ANSICON"))
+            || "ON".equalsIgnoreCase(safeEnv.getOrDefault("ConEmuANSI", ""))
+            || isNonBlank(safeEnv.get("TERM_PROGRAM")) || lowerTerm.contains("xterm") || lowerTerm.contains("ansi");
     }
 
     static String modeLabel(PermissionMode mode) {

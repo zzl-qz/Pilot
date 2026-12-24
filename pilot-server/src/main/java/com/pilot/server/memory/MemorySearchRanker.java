@@ -108,32 +108,27 @@ final class MemorySearchRanker {
 
     /** 对查询文本进行中英文混合切词与中文二元切分，过滤停用词和虚词。 */
     static List<String> tokenizeQuery(String query) {
-        if (query == null || query.isBlank()) {
-            return List.of();
-        }
+        if (query == null || query.isBlank()) return List.of();
         String lower = query.strip().toLowerCase(Locale.ROOT);
         LinkedHashSet<String> tokens = new LinkedHashSet<>();
         for (String part : QUERY_SPLIT.split(lower)) {
-            if (part.length() < 2) {
+            if (part.length() < 2) continue;
+            if (containsCjk(part)) {
+                appendCjkTokens(part, tokens);
                 continue;
             }
-            if (containsCjk(part)) {
-                if (part.length() <= 4 && !isStopTerm(part)) {
-                    tokens.add(part);
-                }
-                if (part.length() >= 3) {
-                    for (int i = 0; i + 2 <= part.length() && tokens.size() < MAX_QUERY_TOKENS; i++) {
-                        String bigram = part.substring(i, i + 2);
-                        if (!isStopTerm(bigram)) {
-                            tokens.add(bigram);
-                        }
-                    }
-                }
-            } else if (!isStopTerm(part)) {
-                tokens.add(part);
-            }
+            if (!isStopTerm(part)) tokens.add(part);
         }
         return List.copyOf(tokens);
+    }
+
+    private static void appendCjkTokens(String part, LinkedHashSet<String> tokens) {
+        if (part.length() <= 4 && !isStopTerm(part)) tokens.add(part);
+        if (part.length() < 3) return;
+        for (int i = 0; i + 2 <= part.length() && tokens.size() < MAX_QUERY_TOKENS; i++) {
+            String bigram = part.substring(i, i + 2);
+            if (!isStopTerm(bigram)) tokens.add(bigram);
+        }
     }
 
     /** 压缩空白并按字符上限安全裁剪文本。 */
@@ -195,15 +190,10 @@ final class MemorySearchRanker {
     }
 
     private static boolean isStopTerm(String term) {
-        if (term == null || term.length() < 2 || STOP_WORDS.contains(term)) {
-            return true;
-        }
-        if (containsCjk(term)) {
-            for (int i = 0; i < term.length(); i++) {
-                if (CJK_FILLER_CHARS.indexOf(term.charAt(i)) >= 0) {
-                    return true;
-                }
-            }
+        if (term == null || term.length() < 2 || STOP_WORDS.contains(term)) return true;
+        if (!containsCjk(term)) return false;
+        for (int i = 0; i < term.length(); i++) {
+            if (CJK_FILLER_CHARS.indexOf(term.charAt(i)) >= 0) return true;
         }
         return false;
     }

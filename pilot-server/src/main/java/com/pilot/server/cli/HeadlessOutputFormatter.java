@@ -121,16 +121,7 @@ final class HeadlessOutputFormatter {
         boolean ok = exitCode == HeadlessCli.EXIT_OK;
         String finalText = result.finalText() == null ? "" : result.finalText();
         switch (options.outputFormat()) {
-            case TEXT -> {
-                if (ok) {
-                    out.println(finalText);
-                } else {
-                    if (!finalText.isBlank()) {
-                        out.println(finalText);
-                    }
-                    err.println("执行未成功（" + failureCode + "）：" + errorMessage);
-                }
-            }
+            case TEXT -> emitTextResult(ok, finalText, failureCode, errorMessage, out, err);
             case JSON -> {
                 Map<String, Object> payload = buildResultPayload(options, result, ok, exitCode, failureCode,
                     errorMessage, structuredOutput, usage, durationMs);
@@ -143,6 +134,16 @@ final class HeadlessOutputFormatter {
                 writeJsonLine(out, mapper, payload);
             }
         }
+    }
+
+    private static void emitTextResult(boolean ok, String finalText, String failureCode, String errorMessage,
+        PrintStream out, PrintStream err) {
+        if (ok) {
+            out.println(finalText);
+            return;
+        }
+        if (!finalText.isBlank()) out.println(finalText);
+        err.println("执行未成功（" + failureCode + "）：" + errorMessage);
     }
 
     static void emitFailure(Options options, ObjectMapper mapper, PrintStream out, PrintStream err, String code,
@@ -194,48 +195,57 @@ final class HeadlessOutputFormatter {
     }
 
     private static void validateNode(JsonNode value, JsonNode schema, String path) {
-        if (schema == null || !schema.isObject()) {
-            return;
-        }
+        if (schema == null || !schema.isObject()) return;
+        validateNodeType(value, schema, path);
+        validateObjectNode(value, schema, path);
+        validateArrayItems(value, schema, path);
+    }
+
+    private static void validateNodeType(JsonNode value, JsonNode schema, String path) {
         JsonNode typeNode = schema.get("type");
-        if (typeNode != null && typeNode.isTextual()) {
-            String expected = typeNode.asText();
-            boolean ok = switch (expected) {
-                case "object" -> value.isObject();
-                case "array" -> value.isArray();
-                case "string" -> value.isTextual();
-                case "integer" -> value.isIntegralNumber();
-                case "number" -> value.isNumber();
-                case "boolean" -> value.isBoolean();
-                case "null" -> value.isNull();
-                default -> true;
-            };
-            Checks.isTrue(ok,
-                () -> new IllegalArgumentException(path + " 期望类型 " + expected + "，实际为 " + value.getNodeType()));
+        if (typeNode == null || !typeNode.isTextual()) return;
+        String expected = typeNode.asText();
+        boolean ok = switch (expected) {
+            case "object" -> value.isObject();
+            case "array" -> value.isArray();
+            case "string" -> value.isTextual();
+            case "integer" -> value.isIntegralNumber();
+            case "number" -> value.isNumber();
+            case "boolean" -> value.isBoolean();
+            case "null" -> value.isNull();
+            default -> true;
+        };
+        Checks.isTrue(ok,
+            () -> new IllegalArgumentException(path + " 期望类型 " + expected + "，实际为 " + value.getNodeType()));
+    }
+
+    private static void validateObjectNode(JsonNode value, JsonNode schema, String path) {
+        if (!value.isObject()) return;
+        validateRequiredFields(value, schema.get("required"), path);
+        validateObjectProperties(value, schema.get("properties"), path);
+    }
+
+    private static void validateRequiredFields(JsonNode value, JsonNode required, String path) {
+        if (required == null || !required.isArray()) return;
+        for (JsonNode req : required) {
+            String key = req.asText("");
+            Checks.isTrue(key.isEmpty() || value.has(key), () -> new IllegalArgumentException(path + " 缺少必填字段：" + key));
         }
-        if (value.isObject()) {
-            JsonNode required = schema.get("required");
-            if (required != null && required.isArray()) {
-                for (JsonNode req : required) {
-                    String key = req.asText("");
-                    Checks.isTrue(key.isEmpty() || value.has(key),
-                        () -> new IllegalArgumentException(path + " 缺少必填字段：" + key));
-                }
-            }
-            JsonNode props = schema.get("properties");
-            if (props != null && props.isObject()) {
-                for (String key : props.propertyNames()) {
-                    if (value.has(key)) {
-                        validateNode(value.get(key), props.get(key), path + "." + key);
-                    }
-                }
-            }
+    }
+
+    private static void validateObjectProperties(JsonNode value, JsonNode props, String path) {
+        if (props == null || !props.isObject()) return;
+        for (String key : props.propertyNames()) {
+            if (!value.has(key)) continue;
+            validateNode(value.get(key), props.get(key), path + "." + key);
         }
-        if (value.isArray() && schema.has("items")) {
-            JsonNode itemSchema = schema.get("items");
-            for (int i = 0; i < value.size(); i++) {
-                validateNode(value.get(i), itemSchema, path + "[" + i + "]");
-            }
+    }
+
+    private static void validateArrayItems(JsonNode value, JsonNode schema, String path) {
+        if (!value.isArray() || !schema.has("items")) return;
+        JsonNode itemSchema = schema.get("items");
+        for (int i = 0; i < value.size(); i++) {
+            validateNode(value.get(i), itemSchema, path + "[" + i + "]");
         }
     }
 

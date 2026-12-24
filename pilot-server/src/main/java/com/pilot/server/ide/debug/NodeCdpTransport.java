@@ -82,15 +82,18 @@ class NodeCdpTransport {
         closed.set(true);
         WebSocket ws = webSocket;
         webSocket = null;
-        if (ws != null) {
-            try {
-                ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            } catch (Exception e) {
-                log.debug("关闭 Node WebSocket 异常: {}", e.getMessage());
-                ws.abort();
-            }
-        }
+        closeSocketQuietly(ws);
         failPending(error);
+    }
+
+    private static void closeSocketQuietly(WebSocket ws) {
+        if (ws == null) return;
+        try {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.debug("关闭 Node WebSocket 异常: {}", e.getMessage());
+            ws.abort();
+        }
     }
 
     void failPending(Throwable error) {

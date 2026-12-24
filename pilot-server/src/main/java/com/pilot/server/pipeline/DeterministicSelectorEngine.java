@@ -53,15 +53,13 @@ public class DeterministicSelectorEngine {
         Checks.isTrue(workspace != null && Files.isDirectory(workspace), "工作区目录不存在：" + workspace);
         Checks.isNotNull(selector, "selector 不能为空");
         Path root = workspace.toAbsolutePath().normalize();
-        if (SelectorDefinition.KIND_AST_GREP.equals(selector.kind())) {
-            SelectionResult external = SelectorAstGrepSupport.tryAstGrepCli(root, selector);
-            if (external != null) {
-                return external;
-            }
-            return runBuiltIn(root, selector, SelectorDefinition.KIND_SYMBOL,
-                "未检测到本机 ast-grep（Tree-sitter）CLI，已显式回退至内置结构化符号/正则确定性选择器。", true);
+        if (!SelectorDefinition.KIND_AST_GREP.equals(selector.kind())) {
+            return runBuiltIn(root, selector, selector.kind(), "", false);
         }
-        return runBuiltIn(root, selector, selector.kind(), "", false);
+        SelectionResult external = SelectorAstGrepSupport.tryAstGrepCli(root, selector);
+        if (external != null) return external;
+        return runBuiltIn(root, selector, SelectorDefinition.KIND_SYMBOL,
+            "未检测到本机 ast-grep（Tree-sitter）CLI，已显式回退至内置结构化符号/正则确定性选择器。", true);
     }
 
     private SelectionResult runBuiltIn(Path root, SelectorDefinition selector, String effectiveKind, String note,
@@ -82,14 +80,8 @@ public class DeterministicSelectorEngine {
             }
             List<Candidate> found =
                 selectCandidatesInFile(file, rel, lines, pattern, selector, effectiveKind, astGrepFallback);
-            for (Candidate item : found) {
-                if (candidates.size() >= selector.maxCandidates()) {
-                    truncated = true;
-                    break;
-                }
-                candidates.add(item);
-            }
-            if (truncated) {
+            if (appendUpToLimit(candidates, found, selector.maxCandidates())) {
+                truncated = true;
                 break;
             }
         }
@@ -97,6 +89,14 @@ public class DeterministicSelectorEngine {
             .thenComparingInt(Candidate::endLine));
         return new SelectionResult(selector.name(), selector.version(), effectiveKind, note, scanned,
             List.copyOf(candidates), truncated);
+    }
+
+    private static boolean appendUpToLimit(List<Candidate> target, List<Candidate> found, int maxCandidates) {
+        for (Candidate item : found) {
+            if (target.size() >= maxCandidates) return true;
+            target.add(item);
+        }
+        return false;
     }
 
     private List<Candidate> selectCandidatesInFile(Path file, String rel, List<String> lines, Pattern pattern,

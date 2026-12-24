@@ -59,17 +59,12 @@ class DebugSseHub {
         clients.add(client);
 
         sendInitialSnapshot(adapter, client, cleanup);
-        if (!closed.get()) {
-            ScheduledFuture<?> scheduled = heartbeat.scheduleAtFixedRate(() -> {
-                if (closed.get() || !client.sendComment("ping")) {
-                    cleanup.run();
-                }
-            }, SSE_HEARTBEAT_SECONDS, SSE_HEARTBEAT_SECONDS, TimeUnit.SECONDS);
-            pingRef.set(scheduled);
-            if (closed.get()) {
-                scheduled.cancel(false);
-            }
-        }
+        if (closed.get()) return emitter;
+        ScheduledFuture<?> scheduled = heartbeat.scheduleAtFixedRate(() -> {
+            if (closed.get() || !client.sendComment("ping")) cleanup.run();
+        }, SSE_HEARTBEAT_SECONDS, SSE_HEARTBEAT_SECONDS, TimeUnit.SECONDS);
+        pingRef.set(scheduled);
+        if (closed.get()) scheduled.cancel(false);
         return emitter;
     }
 

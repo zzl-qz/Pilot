@@ -151,15 +151,12 @@ public class MemoryController {
     }
 
     private Path resolveWorkspace(String rawWorkspace) {
-        if (workspaces != null) {
-            String candidate = rawWorkspace;
-            if (candidate == null || candidate.isBlank()) {
-                candidate = properties == null ? null : properties.workspace();
-            }
-            if (candidate != null && !candidate.isBlank()) {
-                return workspaces.requireDirectory(candidate);
-            }
+        if (workspaces == null) return Path.of(memories.overview(rawWorkspace).workspace());
+        String candidate = rawWorkspace;
+        if (candidate == null || candidate.isBlank()) {
+            candidate = properties == null ? null : properties.workspace();
         }
+        if (candidate != null && !candidate.isBlank()) return workspaces.requireDirectory(candidate);
         return Path.of(memories.overview(rawWorkspace).workspace());
     }
 }

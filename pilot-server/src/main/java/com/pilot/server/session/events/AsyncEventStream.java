@@ -199,51 +199,64 @@ public class AsyncEventStream implements AutoCloseable {
         boolean complete = false;
         try {
             synchronized (lock) {
-                if (!writePossible) {
-                    return;
-                }
-                boolean wroteAny = false;
-                while (!closed.get() && !queue.isEmpty()) {
-                    if (!output.isReady()) {
-                        writePossible = false;
-                        return;
-                    }
-                    Frame frame = queue.peek();
-                    byte[] data = frame.getData();
-                    int count = Math.min(WRITE_CHUNK_BYTES, data.length - frame.getOffset());
-                    output.write(data, frame.getOffset(), count);
-                    wroteAny = true;
-                    frame.setOffset(frame.getOffset() + count);
-                    transport.sent(count);
-                    if (frame.getOffset() == data.length) {
-                        pendingBytes -= data.length;
-                        transport.release(data.length);
-                        queue.remove();
-                        lock.notifyAll();
-                        transport.frameSent(System.nanoTime() - frame.getEnqueued());
-                    }
-                }
-                // 非阻塞 flush 仅在本次确实写出且可写时执行，避免空流无效 flush 或异步写未就绪时提前 complete
-                if (!closed.get() && wroteAny) {
-                    if (!output.isReady()) {
-                        writePossible = false;
-                        return;
-                    }
-                    output.flush();
-                    if (!output.isReady()) {
-                        writePossible = false;
-                        return;
-                    }
-                }
-                complete = ending && queue.isEmpty();
+                complete = drainLocked();
             }
         } catch (IOException | RuntimeException failure) {
             log.debug("事件流写入失败", failure);
             terminate("write_error");
         }
-        if (complete) {
-            terminate("complete");
+        if (complete) terminate("complete");
+    }
+
+    private boolean drainLocked() throws IOException {
+        if (!writePossible) return false;
+        boolean wroteAny = writeQueuedFramesLocked();
+        if (!writePossible) return false;
+        if (!flushIfNeededLocked(wroteAny)) return false;
+        return ending && queue.isEmpty();
+    }
+
+    private boolean writeQueuedFramesLocked() throws IOException {
+        boolean wroteAny = false;
+        while (!closed.get() && !queue.isEmpty()) {
+            if (!output.isReady()) {
+                writePossible = false;
+                return wroteAny;
+            }
+            writeNextChunkLocked();
+            wroteAny = true;
         }
+        return wroteAny;
+    }
+
+    private void writeNextChunkLocked() throws IOException {
+        Frame frame = queue.peek();
+        byte[] data = frame.getData();
+        int count = Math.min(WRITE_CHUNK_BYTES, data.length - frame.getOffset());
+        output.write(data, frame.getOffset(), count);
+        frame.setOffset(frame.getOffset() + count);
+        transport.sent(count);
+        if (frame.getOffset() < data.length) return;
+        pendingBytes -= data.length;
+        transport.release(data.length);
+        queue.remove();
+        lock.notifyAll();
+        transport.frameSent(System.nanoTime() - frame.getEnqueued());
+    }
+
+    private boolean flushIfNeededLocked(boolean wroteAny) throws IOException {
+        // 非阻塞 flush 仅在本次确实写出且可写时执行，避免空流无效 flush 或异步写未就绪时提前 complete
+        if (closed.get() || !wroteAny) return true;
+        if (!output.isReady()) {
+            writePossible = false;
+            return false;
+        }
+        output.flush();
+        if (!output.isReady()) {
+            writePossible = false;
+            return false;
+        }
+        return true;
     }
 
     private void check() {
@@ -259,20 +272,21 @@ public class AsyncEventStream implements AutoCloseable {
             terminate("send_timeout");
             return;
         }
-        if (!closed.get() && now - heartbeatAt >= HEARTBEAT_INTERVAL_NANOS
-            && heartbeatRunning.compareAndSet(false, true)) {
-            heartbeatAt = now;
-            Thread.ofVirtual().name("pilot-stream-heartbeat").start(() -> {
-                try {
-                    heartbeat.run();
-                    offer(HEARTBEAT_FRAME);
-                } catch (RuntimeException failure) {
-                    terminate("heartbeat_error");
-                } finally {
-                    heartbeatRunning.set(false);
-                }
-            });
+        if (closed.get() || now - heartbeatAt < HEARTBEAT_INTERVAL_NANOS
+            || !heartbeatRunning.compareAndSet(false, true)) {
+            return;
         }
+        heartbeatAt = now;
+        Thread.ofVirtual().name("pilot-stream-heartbeat").start(() -> {
+            try {
+                heartbeat.run();
+                offer(HEARTBEAT_FRAME);
+            } catch (RuntimeException failure) {
+                terminate("heartbeat_error");
+            } finally {
+                heartbeatRunning.set(false);
+            }
+        });
     }
 
     /** 标记进入收尾阶段，允许已排队的控制帧写完后再结束连接（仍受发送超时约束） */

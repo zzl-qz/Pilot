@@ -81,14 +81,11 @@ final class NodeCdpSupport {
                 HttpResponse<String> resp =
                     client.send(HttpRequest.newBuilder(URI.create("http://" + host + ":" + port + ep))
                         .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 200) {
-                    JsonNode root = Jsons.readTree(resp.body());
-                    String url =
-                        root.isArray() && !root.isEmpty() ? root.get(0).path("webSocketDebuggerUrl").asString("") : "";
-                    if (!url.isBlank()) {
-                        return url;
-                    }
-                }
+                if (resp.statusCode() != 200) continue;
+                JsonNode root = Jsons.readTree(resp.body());
+                String url =
+                    root.isArray() && !root.isEmpty() ? root.get(0).path("webSocketDebuggerUrl").asString("") : "";
+                if (!url.isBlank()) return url;
             }
             return null;
         });

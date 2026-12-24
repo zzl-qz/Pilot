@@ -31,36 +31,28 @@ final class DebugPathSupport {
     static Path canonicalPath(Path path) {
         Checks.isNotNull(path, "path 不能为空");
         Path normalized = path.toAbsolutePath().normalize();
-        if (Files.exists(normalized)) {
-            try {
-                return normalized.toRealPath();
-            } catch (IOException e) {
-                log.debug("解析真实路径失败 {}: {}", normalized, e.getMessage());
-            }
+        if (!Files.exists(normalized)) return normalized;
+        try {
+            return normalized.toRealPath();
+        } catch (IOException e) {
+            log.debug("解析真实路径失败 {}: {}", normalized, e.getMessage());
+            return normalized;
         }
-        return normalized;
     }
 
     /** 将绝对路径转为工作区内以 / 分隔的相对路径，越出工作区时返回 null */
     static String toRelativePath(Path workspaceRoot, Path candidate) {
-        if (workspaceRoot == null || candidate == null) {
-            return null;
-        }
+        if (workspaceRoot == null || candidate == null) return null;
         Path root = canonicalPath(workspaceRoot);
         Path target = canonicalPath(candidate);
-        if (target.startsWith(root)) {
-            return root.relativize(target).toString().replace('\\', '/');
-        }
+        if (target.startsWith(root)) return root.relativize(target).toString().replace('\\', '/');
         // Windows 盘符大小写差异可能导致 Path.startsWith 失配，额外做大小写不敏感前缀比对
-        if (HostOs.isWindows()) {
-            String rootText = root.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
-            String targetText = target.toString().replace('\\', '/');
-            String prefix = rootText.endsWith("/") ? rootText : rootText + "/";
-            if (targetText.toLowerCase(Locale.ROOT).startsWith(prefix)) {
-                return targetText.substring(prefix.length());
-            }
-        }
-        return null;
+        if (!HostOs.isWindows()) return null;
+        String rootText = root.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+        String targetText = target.toString().replace('\\', '/');
+        String prefix = rootText.endsWith("/") ? rootText : rootText + "/";
+        if (!targetText.toLowerCase(Locale.ROOT).startsWith(prefix)) return null;
+        return targetText.substring(prefix.length());
     }
 
     /** 将本地路径转为标准三斜杠 file:/// URI */
@@ -74,27 +66,25 @@ final class DebugPathSupport {
 
     /** 将 file:// URI 或普通本地路径解析为规范 Path，内置虚拟脚本或非法路径返回 null */
     static Path fromFileUrl(String rawUrl) {
-        if (rawUrl == null || rawUrl.isBlank()) {
-            return null;
-        }
+        if (rawUrl == null || rawUrl.isBlank()) return null;
         String trimmed = rawUrl.strip();
-        if (trimmed.regionMatches(true, 0, "file:", 0, 5)) {
-            try {
-                String normalized = trimmed.startsWith("file:/") && !trimmed.startsWith("file:///")
-                    ? "file:///" + trimmed.substring("file:/".length()) : trimmed;
-                return canonicalPath(Path.of(URI.create(normalized)));
-            } catch (IllegalArgumentException e) {
-                log.debug("无法解析 file URL {}: {}", trimmed, e.getMessage());
-                return null;
-            }
-        }
-        if (trimmed.contains("://") || trimmed.startsWith("node:") || trimmed.startsWith("internal/")) {
-            return null;
-        }
+        if (trimmed.regionMatches(true, 0, "file:", 0, 5)) return parseFileUri(trimmed);
+        if (trimmed.contains("://") || trimmed.startsWith("node:") || trimmed.startsWith("internal/")) return null;
         try {
             return canonicalPath(Path.of(trimmed));
         } catch (InvalidPathException e) {
             log.debug("无法解析源码路径 {}: {}", trimmed, e.getMessage());
+            return null;
+        }
+    }
+
+    private static Path parseFileUri(String trimmed) {
+        try {
+            String normalized = trimmed.startsWith("file:/") && !trimmed.startsWith("file:///")
+                ? "file:///" + trimmed.substring("file:/".length()) : trimmed;
+            return canonicalPath(Path.of(URI.create(normalized)));
+        } catch (IllegalArgumentException e) {
+            log.debug("无法解析 file URL {}: {}", trimmed, e.getMessage());
             return null;
         }
     }

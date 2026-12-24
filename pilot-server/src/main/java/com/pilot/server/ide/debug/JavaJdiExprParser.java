@@ -102,30 +102,19 @@ class JavaJdiExprParser {
             return skipDepth > 0 ? EvalVal.NULL : new EvalVal(!JavaJdiEvaluator.isTruthy(v.getHost()), null);
         }
         boolean neg = match("-");
-        if (neg || match("+")) {
-            EvalVal v = parseUnary();
-            if (skipDepth > 0) {
-                return EvalVal.NULL;
-            }
-            Number n = requireNumber(v.getHost());
-            if (!neg) {
-                return new EvalVal(n, null);
-            }
-            return new EvalVal(isFloat(n) ? (Number)(-n.doubleValue()) : -n.longValue(), null);
-        }
-        return parsePostfix();
+        if (!neg && !match("+")) return parsePostfix();
+        EvalVal v = parseUnary();
+        if (skipDepth > 0) return EvalVal.NULL;
+        Number n = requireNumber(v.getHost());
+        if (!neg) return new EvalVal(n, null);
+        return new EvalVal(isFloat(n) ? (Number)(-n.doubleValue()) : -n.longValue(), null);
     }
 
     private EvalVal parsePostfix() {
         EvalVal cur = parsePrimary();
         while (true) {
             if (match(".")) {
-                String member = readIdent();
-                if (match("(")) {
-                    cur = invokeArgs(cur, member);
-                } else {
-                    cur = skipDepth > 0 ? EvalVal.NULL : accessField(cur, member);
-                }
+                cur = resolveMemberAccess(cur, readIdent());
             } else if (match("[")) {
                 EvalVal idx = parseExpr(1);
                 expect("]");
@@ -136,14 +125,18 @@ class JavaJdiExprParser {
         }
     }
 
+    private EvalVal resolveMemberAccess(EvalVal cur, String member) {
+        if (match("(")) return invokeArgs(cur, member);
+        return skipDepth > 0 ? EvalVal.NULL : accessField(cur, member);
+    }
+
     private EvalVal invokeArgs(EvalVal cur, String member) {
         List<EvalVal> args = new ArrayList<>();
-        if (!match(")")) {
-            do {
-                args.add(parseExpr(1));
-            } while (match(","));
-            expect(")");
-        }
+        if (match(")")) return skipDepth > 0 ? EvalVal.NULL : invokeMember(cur, member, args);
+        do {
+            args.add(parseExpr(1));
+        } while (match(","));
+        expect(")");
         return skipDepth > 0 ? EvalVal.NULL : invokeMember(cur, member, args);
     }
 

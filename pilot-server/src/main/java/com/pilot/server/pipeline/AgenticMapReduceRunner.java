@@ -159,50 +159,59 @@ public class AgenticMapReduceRunner {
         BooleanSupplier cancelled) {
         Semaphore slots = new Semaphore(MAX_PARALLEL_MAPPERS);
         MapContext ctx = new MapContext(shards.size(), mapPrompt, model, slots, cancelled);
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<ShardOutcome>> futures = submitShards(pool, shards, ctx);
+            return collectShardOutcomes(futures, cancelled);
+        }
+    }
+
+    private List<Future<ShardOutcome>> submitShards(ExecutorService pool, List<List<Candidate>> shards,
+        MapContext ctx) {
+        List<Future<ShardOutcome>> futures = new ArrayList<>(shards.size());
+        for (int i = 0; i < shards.size(); i++) {
+            int shardIndex = i + 1;
+            List<Candidate> shard = shards.get(i);
+            Callable<ShardOutcome> task = () -> executeShard(shardIndex, shard, ctx);
+            futures.add(pool.submit(task));
+        }
+        return futures;
+    }
+
+    private MapExecution collectShardOutcomes(List<Future<ShardOutcome>> futures, BooleanSupplier cancelled) {
         List<Finding> collected = new ArrayList<>();
         int failedShards = 0;
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<ShardOutcome>> futures = new ArrayList<>(shards.size());
-            for (int i = 0; i < shards.size(); i++) {
-                int shardIndex = i + 1;
-                List<Candidate> shard = shards.get(i);
-                Callable<ShardOutcome> task = () -> executeShard(shardIndex, shard, ctx);
-                futures.add(pool.submit(task));
+        for (int i = 0; i < futures.size(); i++) {
+            if (cancelled.getAsBoolean()) {
+                cancelRemaining(futures, i);
+                return new MapExecution(collected, failedShards + futures.size() - i);
             }
-            for (int i = 0; i < futures.size(); i++) {
-                if (cancelled.getAsBoolean()) {
-                    cancelRemaining(futures, i);
-                    failedShards += futures.size() - i;
-                    break;
-                }
-                Future<ShardOutcome> future = futures.get(i);
-                try {
-                    ShardOutcome outcome = awaitShard(future, cancelled);
-                    if (outcome == null) {
-                        cancelRemaining(futures, i);
-                        failedShards += futures.size() - i;
-                        break;
-                    }
-                    if (outcome.isFailed()) {
-                        failedShards++;
-                    } else {
-                        collected.addAll(outcome.getFindings());
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    cancelRemaining(futures, i);
-                    failedShards += futures.size() - i;
-                    break;
-                } catch (CancellationException e) {
-                    log.debug("Map 分片被取消: {}", e.getMessage());
-                    failedShards++;
-                } catch (ExecutionException e) {
-                    log.warn("Map 分片执行失败: {}", e.getMessage());
-                    failedShards++;
-                }
+            ShardOutcome outcome = resolveShardOutcome(futures.get(i), cancelled);
+            if (outcome == null) {
+                cancelRemaining(futures, i);
+                return new MapExecution(collected, failedShards + futures.size() - i);
             }
+            if (outcome.isFailed()) {
+                failedShards++;
+                continue;
+            }
+            collected.addAll(outcome.getFindings());
         }
         return new MapExecution(collected, failedShards);
+    }
+
+    private ShardOutcome resolveShardOutcome(Future<ShardOutcome> future, BooleanSupplier cancelled) {
+        try {
+            return awaitShard(future, cancelled);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (CancellationException e) {
+            log.debug("Map 分片被取消: {}", e.getMessage());
+            return ShardOutcome.failedOutcome();
+        } catch (ExecutionException e) {
+            log.warn("Map 分片执行失败: {}", e.getMessage());
+            return ShardOutcome.failedOutcome();
+        }
     }
 
     private ShardOutcome executeShard(int shardIndex, List<Candidate> shard, MapContext ctx) {

@@ -131,19 +131,21 @@ class DapStdioTransport {
 
     private void readLoop() {
         try {
-            while (!closed.get()) {
-                byte[] frame = readFrame(input);
-                if (frame == null) {
-                    break;
-                }
-                handleIncoming(new String(frame, StandardCharsets.UTF_8));
-            }
+            drainIncomingFrames();
         } catch (IOException e) {
             log.debug("DAP 读取流结束 debugId={}: {}", debugId, e.getMessage());
         } finally {
             closed.set(true);
             failPending("exited");
             onClosed.accept("exited");
+        }
+    }
+
+    private void drainIncomingFrames() throws IOException {
+        while (!closed.get()) {
+            byte[] frame = readFrame(input);
+            if (frame == null) break;
+            handleIncoming(new String(frame, StandardCharsets.UTF_8));
         }
     }
 

@@ -139,17 +139,19 @@ class PipelineReviewExecutor {
     }
 
     static boolean hasBlockingReviewFinding(String reply) {
-        if (reply == null || reply.isBlank()) {
-            return false;
-        }
+        if (reply == null || reply.isBlank()) return false;
         for (String rawLine : reply.split("\\R")) {
-            String line = rawLine.strip();
-            Matcher matcher = BLOCKING_SEVERITY.matcher(line);
-            while (matcher.find()) {
-                if (!NEGATION_BEFORE_SEVERITY.matcher(line.substring(0, matcher.start(1))).find()
-                    && !ZERO_AFTER_SEVERITY.matcher(line.substring(matcher.end(1))).matches()) {
-                    return true;
-                }
+            if (lineHasBlockingFinding(rawLine.strip())) return true;
+        }
+        return false;
+    }
+
+    private static boolean lineHasBlockingFinding(String line) {
+        Matcher matcher = BLOCKING_SEVERITY.matcher(line);
+        while (matcher.find()) {
+            if (!NEGATION_BEFORE_SEVERITY.matcher(line.substring(0, matcher.start(1))).find()
+                && !ZERO_AFTER_SEVERITY.matcher(line.substring(matcher.end(1))).matches()) {
+                return true;
             }
         }
         return false;

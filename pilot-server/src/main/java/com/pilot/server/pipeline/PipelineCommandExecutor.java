@@ -120,44 +120,32 @@ final class PipelineCommandExecutor {
         if (staticReason != null) {
             return staticReason;
         }
-        if (workspace != null && Files.isDirectory(workspace)) {
-            try {
-                String confirm =
-                    new RunCommandTool(new PathValidator(workspace)).approvalDescription(Map.of("command", trimmed));
-                if (confirm != null && !confirm.isBlank()) {
-                    return confirm;
-                }
-            } catch (RuntimeException e) {
-                log.warn("流水线命令策略校验失败（fail-closed）: {}", e.getMessage());
-                return "工作区安全策略校验失败：" + e.getMessage();
-            }
+        if (workspace == null || !Files.isDirectory(workspace)) return null;
+        try {
+            String confirm =
+                new RunCommandTool(new PathValidator(workspace)).approvalDescription(Map.of("command", trimmed));
+            return confirm != null && !confirm.isBlank() ? confirm : null;
+        } catch (RuntimeException e) {
+            log.warn("流水线命令策略校验失败（fail-closed）: {}", e.getMessage());
+            return "工作区安全策略校验失败：" + e.getMessage();
         }
-        return null;
     }
 
     static CommandOutcome runLocalCommand(Path workspace, String command, BooleanSupplier cancelled,
         long timeoutSeconds, boolean skipPolicyCheck) {
-        if (!skipPolicyCheck) {
-            String rejection = validateCommand(workspace, command);
-            if (rejection != null) {
-                return new CommandOutcome(126, "命令被安全策略拒绝：" + rejection);
-            }
-        }
+        String rejection = skipPolicyCheck ? null : validateCommand(workspace, command);
+        if (rejection != null) return new CommandOutcome(126, "命令被安全策略拒绝：" + rejection);
         BooleanSupplier isCancelled = cancelled == null ? () -> Thread.currentThread().isInterrupted() : cancelled;
-        if (isCancelled.getAsBoolean()) {
-            return new CommandOutcome(130, "命令执行已取消");
-        }
+        if (isCancelled.getAsBoolean()) return new CommandOutcome(130, "命令执行已取消");
         List<String> argv = ProcessSupport.shell(command);
         boolean validDir = workspace != null && Files.isDirectory(workspace);
-        OsSandbox.Launch launch = null;
-        if (validDir) {
-            launch = OsSandbox.wrap(argv, workspace, List.of(), OsSandbox.currentMode());
-            if (launch.command().isEmpty()) {
-                launch.cleanup();
-                return new CommandOutcome(126, "命令被沙箱策略拒绝：" + launch.label());
-            }
-            argv = launch.command();
+        OsSandbox.Launch launch =
+            validDir ? OsSandbox.wrap(argv, workspace, List.of(), OsSandbox.currentMode()) : null;
+        if (launch != null && launch.command().isEmpty()) {
+            launch.cleanup();
+            return new CommandOutcome(126, "命令被沙箱策略拒绝：" + launch.label());
         }
+        if (launch != null) argv = launch.command();
         try {
             ProcessBuilder pb = new ProcessBuilder(argv).redirectErrorStream(true);
             if (validDir) {
@@ -212,19 +200,7 @@ final class PipelineCommandExecutor {
             closeQuietly(proc.getOutputStream(), "stdin");
             InputStream stream = proc.getInputStream();
             drainer = Thread.ofVirtual().name("pilot-pipeline-cmd-drain").start(() -> drainStream(stream, output));
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-            while (proc.isAlive()) {
-                if (isCancelled.getAsBoolean()) {
-                    return abortProcess(proc, drainer, output, 130, "命令执行已取消");
-                }
-                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                if (remainingMs <= 0) {
-                    return abortProcess(proc, drainer, output, 124, "命令执行超过 " + timeoutSeconds + " 秒已中止：" + command);
-                }
-                proc.waitFor(Math.min(CANCEL_POLL_MILLIS, remainingMs), TimeUnit.MILLISECONDS);
-            }
-            awaitDrainer(drainer, proc, 2_000);
-            return new CommandOutcome(proc.exitValue(), output.render());
+            return awaitBoundedProcess(proc, drainer, output, command, isCancelled, timeoutSeconds);
         } catch (IOException e) {
             return new CommandOutcome(1, "启动命令失败：" + e.getMessage());
         } catch (InterruptedException e) {
@@ -232,6 +208,21 @@ final class PipelineCommandExecutor {
             Thread.currentThread().interrupt();
             return aborted;
         }
+    }
+
+    private static CommandOutcome awaitBoundedProcess(Process proc, Thread drainer, PipelineOutputCapture output,
+        String command, BooleanSupplier isCancelled, long timeoutSeconds) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        while (proc.isAlive()) {
+            if (isCancelled.getAsBoolean()) return abortProcess(proc, drainer, output, 130, "命令执行已取消");
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMs <= 0) {
+                return abortProcess(proc, drainer, output, 124, "命令执行超过 " + timeoutSeconds + " 秒已中止：" + command);
+            }
+            proc.waitFor(Math.min(CANCEL_POLL_MILLIS, remainingMs), TimeUnit.MILLISECONDS);
+        }
+        awaitDrainer(drainer, proc, 2_000);
+        return new CommandOutcome(proc.exitValue(), output.render());
     }
 
     private static void drainStream(InputStream stream, PipelineOutputCapture output) {
@@ -263,12 +254,9 @@ final class PipelineCommandExecutor {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        if (drainer.isAlive()) {
-            if (proc != null) {
-                closeQuietly(proc.getInputStream(), "输出流");
-            }
-            drainer.interrupt();
-        }
+        if (!drainer.isAlive()) return;
+        if (proc != null) closeQuietly(proc.getInputStream(), "输出流");
+        drainer.interrupt();
     }
 
     private static void closeQuietly(Closeable closeable, String label) {

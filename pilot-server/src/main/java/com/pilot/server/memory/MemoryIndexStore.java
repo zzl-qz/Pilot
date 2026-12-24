@@ -117,14 +117,13 @@ public class MemoryIndexStore {
             int occurrences = previous == null ? 1 : previous.occurrences() + 1;
             EpisodicMemory next = new EpisodicMemory(prefixedId, projectKey, Copies.trimmed(sessionId), normalizedKind,
                 cleanTitle, cleanContent, tags, occurrences, Instant.now());
-            if (store.put(MEMORY_KIND, prefixedId, version, mapper.writeValueAsString(next))) {
-                cleanupLegacyMemory(legacyDoc);
-                if (previous == null) {
-                    evictExcessMemories(workspace, prefixedId);
-                }
-                return next;
+            if (!store.put(MEMORY_KIND, prefixedId, version, mapper.writeValueAsString(next))) {
+                backoffOrFail(MEMORY_KIND, prefixedId, attempt);
+                continue;
             }
-            backoffOrFail(MEMORY_KIND, prefixedId, attempt);
+            cleanupLegacyMemory(legacyDoc);
+            if (previous == null) evictExcessMemories(workspace, prefixedId);
+            return next;
         }
         throw new IllegalStateException("记忆索引并发更新冲突：" + prefixedId);
     }

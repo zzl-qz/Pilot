@@ -45,15 +45,13 @@ class ScheduleWorkspaces {
     Created createIsolated(String sourceWorkspace, String skill) {
         Checks.isTrue(worktrees != null && toolFactory != null, () -> new IllegalStateException("独立工作区服务不可用"));
         Created isolated = worktrees.create(toolFactory.resolve(sourceWorkspace), "HEAD");
-        if (skill != null && skills.catalogFor(isolated.path()).find(skill).isEmpty()) {
-            try {
-                worktrees.remove(Path.of(isolated.path()));
-            } catch (RuntimeException cleanup) {
-                log.debug("清理缺少技能的独立工作区失败：{}", cleanup.getMessage());
-            }
-            throw new IllegalArgumentException("独立工作区缺少所选技能；请先将项目技能提交到 Git，或改用原目录执行");
+        if (skill == null || skills.catalogFor(isolated.path()).find(skill).isPresent()) return isolated;
+        try {
+            worktrees.remove(Path.of(isolated.path()));
+        } catch (RuntimeException cleanup) {
+            log.debug("清理缺少技能的独立工作区失败：{}", cleanup.getMessage());
         }
-        return isolated;
+        throw new IllegalArgumentException("独立工作区缺少所选技能；请先将项目技能提交到 Git，或改用原目录执行");
     }
 
     void removeIsolated(Created isolated) {
@@ -81,32 +79,28 @@ class ScheduleWorkspaces {
             return;
         }
 
-        boolean safeToRemove = job.workspace().handedOffAt() != null || ScheduleState.CANCELLED.is(job.state());
-        if (!safeToRemove) {
-            if (!Files.exists(target)) {
-                safeToRemove = true;
-            } else {
-                try {
-                    // 未交接且包含实质改动的隔离产出必须保留给用户审阅，仅无改动的只读轮次自动回收
-                    safeToRemove = worktrees.preview(target).files().isEmpty();
-                } catch (RuntimeException e) {
-                    log.debug("跳过清理周期任务 {} 隔离 worktree（无法确认改动状态）：{}", job.id(), e.getMessage());
-                    return;
-                }
-            }
-        }
-        if (!safeToRemove) {
-            return;
-        }
+        if (!isSafeToRemoveWorkspace(job, target)) return;
 
         var session = sessions.find(job.sessionId()).orElse(null);
-        if (session == null || Objects.equals(session.workspace(), job.workspace().path())
-            || Objects.equals(session.workspace(), job.workspace().base())) {
-            try {
-                worktrees.remove(target, true);
-            } catch (RuntimeException e) {
-                log.warn("清理周期任务 {} 隔离 worktree 失败：{}", job.id(), e.getMessage());
-            }
+        boolean sessionMatchesWorkspace = session == null || Objects.equals(session.workspace(), job.workspace().path())
+            || Objects.equals(session.workspace(), job.workspace().base());
+        if (!sessionMatchesWorkspace) return;
+        try {
+            worktrees.remove(target, true);
+        } catch (RuntimeException e) {
+            log.warn("清理周期任务 {} 隔离 worktree 失败：{}", job.id(), e.getMessage());
+        }
+    }
+
+    private boolean isSafeToRemoveWorkspace(ScheduledTask job, Path target) {
+        if (job.workspace().handedOffAt() != null || ScheduleState.CANCELLED.is(job.state())) return true;
+        if (!Files.exists(target)) return true;
+        try {
+            // 未交接且包含实质改动的隔离产出必须保留给用户审阅，仅无改动的只读轮次自动回收
+            return worktrees.preview(target).files().isEmpty();
+        } catch (RuntimeException e) {
+            log.debug("跳过清理周期任务 {} 隔离 worktree（无法确认改动状态）：{}", job.id(), e.getMessage());
+            return false;
         }
     }
 

@@ -133,20 +133,24 @@ public class PipelineRunner {
         RunContext ctx = new RunContext("pipe_" + UUID.randomUUID(), request, effectiveApprovals, effectiveEvents);
 
         // 若配置了运行前审批卡点，必须获批后才允许进入步骤调度
-        if (definition.requireApproval()) {
-            ApprovalOutcome preGate = approvalGate.requestApproval(ctx, 0, "运行前审批", "pipeline", 0,
-                PipelineApprovalGate.preRunApprovalSpec(definition));
-            if (!preGate.isApproved()) {
-                String cancelMsg = preGate.message("流水线运行前审批被拒绝，已取消执行");
-                liveState.publishUpdate(ctx, ctx.pipelineEvent(STATUS_CANCELLED, 0, "运行前审批", "pipeline",
-                    elapsed(ctx.getStartedAtMs()), cancelMsg, ""), false);
-                return new PipelineReport(definition.name(), false, List.of(),
-                    "## 流水线 `" + definition.name() + "` 已取消\n\n" + cancelMsg);
-            }
-        }
+        PipelineReport cancelledReport = checkPreRunApproval(ctx);
+        if (cancelledReport != null) return cancelledReport;
         liveState.publishUpdate(ctx,
             ctx.pipelineEvent(STATUS_RUNNING, 0, "", "pipeline", 0L, "启动流水线：" + definition.name(), ""), false);
         return executeSteps(ctx, request);
+    }
+
+    private PipelineReport checkPreRunApproval(RunContext ctx) {
+        PipelineDefinition definition = ctx.getDefinition();
+        if (!definition.requireApproval()) return null;
+        ApprovalOutcome preGate = approvalGate.requestApproval(ctx, 0, "运行前审批", "pipeline", 0,
+            PipelineApprovalGate.preRunApprovalSpec(definition));
+        if (preGate.isApproved()) return null;
+        String cancelMsg = preGate.message("流水线运行前审批被拒绝，已取消执行");
+        liveState.publishUpdate(ctx, ctx.pipelineEvent(STATUS_CANCELLED, 0, "运行前审批", "pipeline",
+            elapsed(ctx.getStartedAtMs()), cancelMsg, ""), false);
+        return new PipelineReport(definition.name(), false, List.of(),
+            "## 流水线 `" + definition.name() + "` 已取消\n\n" + cancelMsg);
     }
 
     private PipelineReport executeSteps(RunContext ctx, ExecutionRequest request) {
@@ -185,16 +189,8 @@ public class PipelineRunner {
 
     private StepOutcome executeSingleStep(RunContext ctx, ExecutionRequest request, PipelineDefinition.Step step,
         int stepIndex, long stepStartMs) {
-        if (step.requireApproval()) {
-            ApprovalOutcome gate = approvalGate.requestApproval(ctx, stepIndex, step.displayName(), step.kind(), 0,
-                PipelineApprovalGate.stepApprovalSpec(ctx.getDefinition(), step, stepIndex));
-            if (!gate.isApproved()) {
-                StepOutcome denied = new StepOutcome(step.id(), step.kind(), false, 0, gate.message("步骤审批被拒绝"));
-                liveState.publishUpdate(ctx, ctx.stepEvent(STATUS_RUNNING, stepIndex, step, STATUS_FAILED, 0,
-                    elapsed(stepStartMs), denied.summary()), true);
-                return denied;
-            }
-        }
+        StepOutcome denied = checkStepApproval(ctx, step, stepIndex, stepStartMs);
+        if (denied != null) return denied;
         liveState.publishUpdate(ctx,
             ctx.stepEvent(STATUS_RUNNING, stepIndex, step, STATUS_RUNNING, 1, 0L, "开始执行步骤：" + step.displayName()),
             true);
@@ -213,6 +209,18 @@ public class PipelineRunner {
                 outcome.attempts(), elapsed(stepStartMs), briefSummary(outcome.summary())),
             true);
         return outcome;
+    }
+
+    private StepOutcome checkStepApproval(RunContext ctx, PipelineDefinition.Step step, int stepIndex,
+        long stepStartMs) {
+        if (!step.requireApproval()) return null;
+        ApprovalOutcome gate = approvalGate.requestApproval(ctx, stepIndex, step.displayName(), step.kind(), 0,
+            PipelineApprovalGate.stepApprovalSpec(ctx.getDefinition(), step, stepIndex));
+        if (gate.isApproved()) return null;
+        StepOutcome denied = new StepOutcome(step.id(), step.kind(), false, 0, gate.message("步骤审批被拒绝"));
+        liveState.publishUpdate(ctx, ctx.stepEvent(STATUS_RUNNING, stepIndex, step, STATUS_FAILED, 0,
+            elapsed(stepStartMs), denied.summary()), true);
+        return denied;
     }
 
     private StepOutcome runTestThenFix(RunContext ctx, PipelineDefinition.Step step, int stepIndex, long stepStartMs,

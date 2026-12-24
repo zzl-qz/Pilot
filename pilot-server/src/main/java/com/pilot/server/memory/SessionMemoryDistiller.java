@@ -130,41 +130,25 @@ public class SessionMemoryDistiller {
         for (Message msg : conversation) {
             // 文本协议每轮都会从 text_call_1 重新编号，结果只与前序调用配对
             if ("assistant".equals(msg.role())) {
-                for (ToolCall call : msg.toolCalls()) {
-                    callsById.put(call.callId(), call);
-                }
+                recordAssistantCalls(msg, callsById);
                 continue;
             }
-            if (!"tool".equals(msg.role())) {
-                continue;
-            }
+            if (!"tool".equals(msg.role())) continue;
             ToolCall call = callsById.remove(msg.toolCallId());
-            if (call == null) {
-                continue;
-            }
+            if (call == null) continue;
             String toolName = call.name();
             String body = msg.content() == null ? "" : msg.content();
-            if (ToolResults.isDenied(body) || ToolResults.isSkipped(body)) {
-                continue;
-            }
+            if (ToolResults.isDenied(body) || ToolResults.isSkipped(body)) continue;
             String command = ToolNames.RUN_COMMAND.equals(toolName) && call.args() != null
                 && call.args().get("command") instanceof String text ? text : "";
             String target = command.isBlank() ? ""
                 : VerificationCheck.commandKey(command) + "\n" + call.args().getOrDefault("workdir", ".");
 
             if (isToolFailure(toolName, body)) {
-                if (TEMPORARY.matcher(body).find() || ToolResults.isResultUnknown(body)
-                    || ToolResults.isNestedSandboxFailure(body)) {
-                    pending = null;
-                    continue;
-                }
-                String detail = Texts.oneLine(SecretScrubber.scrub(body), 140);
-                pending = new PendingFailure(target, describeCall(call) + " 失败（" + detail + "）", null);
+                pending = recordToolFailure(call, target, body);
                 continue;
             }
-            if (pending == null || READ_ONLY_TOOLS.contains(toolName)) {
-                continue;
-            }
+            if (pending == null || READ_ONLY_TOOLS.contains(toolName)) continue;
             if (isFixTool(toolName)) {
                 pending = pending.withFix(describeCall(call));
                 continue;
@@ -179,17 +163,34 @@ public class SessionMemoryDistiller {
                 continue;
             }
             VerificationCheck.Kind kind = VerificationCheck.classifyCommand(command);
-            if (kind.qualifies() && (kind != VerificationCheck.Kind.TEST
-                || VerificationCheck.passingKind(VerifyCoordinator.testCheck(command, 0, body)).qualifies())) {
-                pitfalls.add(
-                    pending.getSummary() + " → 经 " + pending.getFixStep() + " 修复并通过 " + describeCall(call) + " 恢复成功");
-                pending = null;
-                if (pitfalls.size() >= MAX_PITFALLS_PER_RUN) {
-                    break;
-                }
-            }
+            if (!isQualifyingRecovery(kind, command, body)) continue;
+            pitfalls.add(
+                pending.getSummary() + " → 经 " + pending.getFixStep() + " 修复并通过 " + describeCall(call) + " 恢复成功");
+            pending = null;
+            if (pitfalls.size() >= MAX_PITFALLS_PER_RUN) break;
         }
         return List.copyOf(pitfalls);
+    }
+
+    private static void recordAssistantCalls(Message msg, Map<String, ToolCall> callsById) {
+        for (ToolCall call : msg.toolCalls()) {
+            callsById.put(call.callId(), call);
+        }
+    }
+
+    private static PendingFailure recordToolFailure(ToolCall call, String target, String body) {
+        if (TEMPORARY.matcher(body).find() || ToolResults.isResultUnknown(body)
+            || ToolResults.isNestedSandboxFailure(body)) {
+            return null;
+        }
+        String detail = Texts.oneLine(SecretScrubber.scrub(body), 140);
+        return new PendingFailure(target, describeCall(call) + " 失败（" + detail + "）", null);
+    }
+
+    private static boolean isQualifyingRecovery(VerificationCheck.Kind kind, String command, String body) {
+        if (!kind.qualifies()) return false;
+        return kind != VerificationCheck.Kind.TEST
+            || VerificationCheck.passingKind(VerifyCoordinator.testCheck(command, 0, body)).qualifies();
     }
 
     private static boolean isToolFailure(String toolName, String body) {
@@ -275,18 +276,17 @@ public class SessionMemoryDistiller {
     private static List<String> buildTags(String goal, List<String> changedFiles, String kind) {
         LinkedHashSet<String> tags = new LinkedHashSet<>();
         tags.add(kind);
-        if (changedFiles != null) {
-            for (String file : changedFiles) {
-                if (tags.size() >= MAX_TAGS) {
-                    break;
-                }
-                int slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
-                tags.add(slash >= 0 ? file.substring(slash + 1) : file);
-            }
-        }
-        if (goal != null && !goal.isBlank()) {
-            tags.add(Texts.oneLine(goal, 30));
-        }
+        addFileTags(changedFiles, tags);
+        if (goal != null && !goal.isBlank()) tags.add(Texts.oneLine(goal, 30));
         return List.copyOf(tags);
+    }
+
+    private static void addFileTags(List<String> changedFiles, LinkedHashSet<String> tags) {
+        if (changedFiles == null) return;
+        for (String file : changedFiles) {
+            if (tags.size() >= MAX_TAGS) break;
+            int slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
+            tags.add(slash >= 0 ? file.substring(slash + 1) : file);
+        }
     }
 }

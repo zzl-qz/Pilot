@@ -179,14 +179,17 @@ public class ScheduleService {
             }
             return get(prepared.getId());
         } catch (RuntimeException e) {
-            if (isolated != null) {
-                try {
-                    workspaces.removeIsolated(isolated);
-                } catch (RuntimeException cleanup) {
-                    e.addSuppressed(cleanup);
-                }
-            }
+            removeIsolatedSuppressing(isolated, e);
             throw e;
+        }
+    }
+
+    private void removeIsolatedSuppressing(Created isolated, RuntimeException primary) {
+        if (isolated == null) return;
+        try {
+            workspaces.removeIsolated(isolated);
+        } catch (RuntimeException cleanup) {
+            primary.addSuppressed(cleanup);
         }
     }
 

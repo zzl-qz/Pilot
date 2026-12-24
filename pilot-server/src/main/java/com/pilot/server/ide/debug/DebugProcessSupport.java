@@ -60,15 +60,17 @@ final class DebugProcessSupport {
             line -> emitConsole(console, events, "stdout", line));
         startOutputPump("pilot-dbg-" + debugId + "-err", process.getErrorStream(), line -> {
             emitConsole(console, events, "stderr", line);
-            if (stderrTail != null) {
-                synchronized (stderrTail) {
-                    if (stderrTail.length() < STDERR_TAIL_LIMIT) {
-                        stderrTail.append(line).append('\n');
-                    }
-                }
-            }
+            appendStderrTail(stderrTail, line);
         });
         return new ProcessContext(process, console, events);
+    }
+
+    private static void appendStderrTail(StringBuilder stderrTail, String line) {
+        if (stderrTail == null) return;
+        synchronized (stderrTail) {
+            if (stderrTail.length() >= STDERR_TAIL_LIMIT) return;
+            stderrTail.append(line).append('\n');
+        }
     }
 
     static void emitConsole(ConsoleRingBuffer console, EventDispatcher events, String stream, String text) {
@@ -117,28 +119,35 @@ final class DebugProcessSupport {
     static <T> T waitWithRetry(String label, int timeoutMs, Process proc, StringBuilder stderr, RetryProbe<T> probe) {
         long deadline = System.currentTimeMillis() + Math.max(500, timeoutMs);
         long delayMs = INITIAL_RETRY_DELAY_MS;
-        Exception last = null;
+        Exception[] lastError = new Exception[1];
         while (System.currentTimeMillis() < deadline) {
-            if (proc != null && !proc.isAlive()) {
-                String tail = stderr == null ? "" : stderr.toString().strip();
-                throw new IllegalStateException(
-                    label + " 调试进程提前退出（exit=" + proc.exitValue() + "）" + (tail.isEmpty() ? "" : ": " + tail));
-            }
-            try {
-                T result = probe.attempt();
-                if (result != null) {
-                    return result;
-                }
-            } catch (Exception e) {
-                last = e;
-            }
+            ensureProcessAlive(label, proc, stderr);
+            T result = attemptProbe(probe, lastError);
+            if (result != null) return result;
             sleepQuietly(Math.min(delayMs, Math.max(20L, deadline - System.currentTimeMillis())));
             delayMs = Math.min(delayMs + RETRY_DELAY_STEP_MS, MAX_RETRY_DELAY_MS);
         }
+        Exception last = lastError[0];
         String detail = "timeout";
         if (last != null) {
             detail = last.getMessage() == null ? last.getClass().getSimpleName() : last.getMessage();
         }
         throw new IllegalStateException(label + " 连接超时（" + timeoutMs + "ms）: " + detail, last);
+    }
+
+    private static void ensureProcessAlive(String label, Process proc, StringBuilder stderr) {
+        if (proc == null || proc.isAlive()) return;
+        String tail = stderr == null ? "" : stderr.toString().strip();
+        throw new IllegalStateException(
+            label + " 调试进程提前退出（exit=" + proc.exitValue() + "）" + (tail.isEmpty() ? "" : ": " + tail));
+    }
+
+    private static <T> T attemptProbe(RetryProbe<T> probe, Exception[] lastError) {
+        try {
+            return probe.attempt();
+        } catch (Exception e) {
+            lastError[0] = e;
+            return null;
+        }
     }
 }

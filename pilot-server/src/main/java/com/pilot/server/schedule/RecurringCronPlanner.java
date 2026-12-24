@@ -151,18 +151,17 @@ class RecurringCronPlanner {
         Checks.isTrue(!offsets.isEmpty(), "该时区在夏令时切换中不存在此时间，请选择其他时间");
 
         Instant first = local.atOffset(offsets.getFirst()).toInstant();
+        if (cron == null || cron.isBlank()) {
+            return new RecurringScheduleService.Times(first, List.of(first), timezone);
+        }
         List<Instant> next = new ArrayList<>();
         next.add(first);
-        if (cron != null && !cron.isBlank()) {
-            var expr = CronExpression.parse(validateCron(cron, first, zone));
-            var at = first.atZone(zone);
-            for (int i = 0; i < ScheduleLimits.PREVIEW_OCCURRENCES; i++) {
-                at = nextTime(expr, at);
-                if (at == null) {
-                    break;
-                }
-                next.add(at.toInstant());
-            }
+        var expr = CronExpression.parse(validateCron(cron, first, zone));
+        var at = first.atZone(zone);
+        for (int i = 0; i < ScheduleLimits.PREVIEW_OCCURRENCES; i++) {
+            at = nextTime(expr, at);
+            if (at == null) break;
+            next.add(at.toInstant());
         }
         return new RecurringScheduleService.Times(first, List.copyOf(next), timezone);
     }

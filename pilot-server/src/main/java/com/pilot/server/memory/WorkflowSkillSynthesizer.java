@@ -108,13 +108,7 @@ public class WorkflowSkillSynthesizer {
                 log.warn("跳过写入符号链接技能路径: {}", skillFile);
                 return Optional.empty();
             }
-            if (Files.isRegularFile(skillFile)) {
-                String existing = Files.readString(skillFile, StandardCharsets.UTF_8);
-                // 绝不覆盖用户手工编写的同名 SKILL.md
-                if (!existing.contains(AUTO_MARKER_PREFIX)) {
-                    return Optional.empty();
-                }
-            }
+            if (!canOverwriteSkillFile(skillFile)) return Optional.empty();
             FileTrees.writeAtomic(skillFile, renderSkillMarkdown(pattern, marker));
             indexStore.markWorkflowSkill(pattern, workspace.relativize(skillFile).toString().replace('\\', '/'));
             log.info("已根据跨会话重复流程（{} 次）自动沉淀/更新技能：{}", pattern.sessionIds().size(), skillFile);
@@ -123,6 +117,12 @@ public class WorkflowSkillSynthesizer {
             log.warn("自动写入重复流程技能 {} 失败: {}", skillFile, e.getMessage());
             return Optional.empty();
         }
+    }
+
+    private static boolean canOverwriteSkillFile(Path skillFile) throws IOException {
+        if (!Files.isRegularFile(skillFile)) return true;
+        // 绝不覆盖用户手工编写的同名 SKILL.md
+        return Files.readString(skillFile, StandardCharsets.UTF_8).contains(AUTO_MARKER_PREFIX);
     }
 
     static String renderSkillMarkdown(MemoryIndexStore.WorkflowPattern pattern, String marker) {
@@ -147,54 +147,39 @@ public class WorkflowSkillSynthesizer {
         for (int i = 0; i < pattern.toolSequence().size(); i++) {
             body.append(i + 1).append(". 调用 `").append(pattern.toolSequence().get(i)).append("` 完成对应阶段操作。\n");
         }
-        if (!pattern.sampleCommands().isEmpty()) {
-            body.append("\n## 已验证常用命令\n");
-            for (String cmd : pattern.sampleCommands()) {
-                body.append("- `").append(sanitizeOneLine(SecretScrubber.scrub(cmd), 140)).append("`\n");
-            }
-        }
-        if (!pattern.pitfalls().isEmpty()) {
-            body.append("\n## 历史踩坑与避坑要点\n");
-            for (String pitfall : pattern.pitfalls().stream().limit(MAX_RENDERED_PITFALLS).toList()) {
-                body.append("- ").append(sanitizeOneLine(SecretScrubber.scrub(pitfall), 180)).append('\n');
-            }
-        }
+        appendVerifiedCommands(body, pattern.sampleCommands());
+        appendHistoricalPitfalls(body, pattern.pitfalls());
         return body.toString();
     }
 
+    private static void appendVerifiedCommands(StringBuilder body, List<String> commands) {
+        if (commands.isEmpty()) return;
+        body.append("\n## 已验证常用命令\n");
+        for (String cmd : commands) {
+            body.append("- `").append(sanitizeOneLine(SecretScrubber.scrub(cmd), 140)).append("`\n");
+        }
+    }
+
+    private static void appendHistoricalPitfalls(StringBuilder body, List<String> pitfalls) {
+        if (pitfalls.isEmpty()) return;
+        body.append("\n## 历史踩坑与避坑要点\n");
+        for (String pitfall : pitfalls.stream().limit(MAX_RENDERED_PITFALLS).toList()) {
+            body.append("- ").append(sanitizeOneLine(SecretScrubber.scrub(pitfall), 180)).append('\n');
+        }
+    }
+
     private static ExtractedWorkflow extractWorkflow(List<Message> conversation) {
-        List<String> normalizedSteps = new ArrayList<>();
-        LinkedHashSet<String> commands = new LinkedHashSet<>();
-        boolean hasSubstantiveWork = false;
-        String lastTool = "";
+        WorkflowAccumulator draft = new WorkflowAccumulator();
         for (Message msg : conversation) {
-            if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) {
-                continue;
-            }
+            if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) continue;
             for (ToolCall call : msg.toolCalls()) {
-                String tool = call.name();
-                if (ToolNames.FILE_EDITS.contains(tool) || ToolNames.RUN_COMMAND.equals(tool)) {
-                    hasSubstantiveWork = true;
-                }
-                if (ToolNames.RUN_COMMAND.equals(tool) && call.args() != null) {
-                    Object cmd = call.args().get("command");
-                    if (cmd != null && !cmd.toString().isBlank()) {
-                        commands.add(normalizeCommand(SecretScrubber.scrub(cmd.toString())));
-                    }
-                }
-                // 合并连续重复工具调用，抽取高层流程骨架
-                if (!tool.equals(lastTool)) {
-                    normalizedSteps.add(tool);
-                    lastTool = tool;
-                }
+                draft.record(call);
             }
         }
-        if (!hasSubstantiveWork || normalizedSteps.size() < 3) {
-            return null;
-        }
-        List<String> boundedSteps = normalizedSteps.size() > MAX_WORKFLOW_STEPS
-            ? List.copyOf(normalizedSteps.subList(0, MAX_WORKFLOW_STEPS)) : List.copyOf(normalizedSteps);
-        List<String> cmdList = List.copyOf(commands);
+        if (!draft.substantive || draft.steps.size() < 3) return null;
+        List<String> boundedSteps = draft.steps.size() > MAX_WORKFLOW_STEPS
+            ? List.copyOf(draft.steps.subList(0, MAX_WORKFLOW_STEPS)) : List.copyOf(draft.steps);
+        List<String> cmdList = List.copyOf(draft.commands);
         String primaryVerb = cmdList.isEmpty() ? boundedSteps.getFirst() : WHITESPACE.split(cmdList.getFirst())[0];
         String signatureSource = String.join(">", boundedSteps) + "|" + primaryVerb.toLowerCase(Locale.ROOT);
         String fp = Sha256.hex(signatureSource).substring(0, 12);
@@ -202,6 +187,30 @@ public class WorkflowSkillSynthesizer {
         String title = "自动沉淀工作流："
             + (cmdList.isEmpty() ? String.join(" → ", boundedSteps) : SecretScrubber.scrub(cmdList.getFirst()));
         return new ExtractedWorkflow(fp, slug, title, boundedSteps, cmdList);
+    }
+
+    private static class WorkflowAccumulator {
+        private final List<String> steps = new ArrayList<>(); // 合并连续调用后的工具骨架
+        private final LinkedHashSet<String> commands = new LinkedHashSet<>(); // 脱敏归一化后的命令样例
+        private boolean substantive; // 是否包含写文件或命令执行等实质操作
+        private String lastTool = ""; // 上一次记录的工具名
+
+        void record(ToolCall call) {
+            String tool = call.name();
+            if (ToolNames.FILE_EDITS.contains(tool) || ToolNames.RUN_COMMAND.equals(tool)) substantive = true;
+            recordCommand(call, tool);
+            // 合并连续重复工具调用，抽取高层流程骨架
+            if (tool.equals(lastTool)) return;
+            steps.add(tool);
+            lastTool = tool;
+        }
+
+        private void recordCommand(ToolCall call, String tool) {
+            if (!ToolNames.RUN_COMMAND.equals(tool) || call.args() == null) return;
+            Object cmd = call.args().get("command");
+            if (cmd == null || cmd.toString().isBlank()) return;
+            commands.add(normalizeCommand(SecretScrubber.scrub(cmd.toString())));
+        }
     }
 
     static String buildSlug(String primaryVerb, String fingerprint) {
@@ -230,24 +239,27 @@ public class WorkflowSkillSynthesizer {
         StringBuilder out = new StringBuilder(text.length() + 4);
         out.append('"');
         for (int i = 0; i < text.length(); i++) {
-            char ch = text.charAt(i);
-            switch (ch) {
-                case '\\' -> out.append("\\\\");
-                case '"' -> out.append("\\\"");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                default -> {
-                    if (ch < 0x20 || ch == 0x7f || ch == '\u0085' || ch == '\u2028' || ch == '\u2029') {
-                        out.append(String.format(Locale.ROOT, "\\u%04x", (int)ch));
-                    } else {
-                        out.append(ch);
-                    }
-                }
-            }
+            appendYamlChar(out, text.charAt(i));
         }
         out.append('"');
         return out.toString();
+    }
+
+    private static void appendYamlChar(StringBuilder out, char ch) {
+        switch (ch) {
+            case '\\' -> out.append("\\\\");
+            case '"' -> out.append("\\\"");
+            case '\n' -> out.append("\\n");
+            case '\r' -> out.append("\\r");
+            case '\t' -> out.append("\\t");
+            default -> {
+                if (ch < 0x20 || ch == 0x7f || ch == '\u0085' || ch == '\u2028' || ch == '\u2029') {
+                    out.append(String.format(Locale.ROOT, "\\u%04x", (int)ch));
+                } else {
+                    out.append(ch);
+                }
+            }
+        }
     }
 
     private static boolean isSafePlainYamlScalar(String text) {

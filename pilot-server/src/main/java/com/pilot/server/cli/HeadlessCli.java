@@ -108,14 +108,12 @@ public final class HeadlessCli {
             err.println("参数错误：工作区目录不存在：" + options.workspace());
             return EXIT_INVALID_ARGS;
         }
-        JsonNode schemaNode = null;
-        if (options.jsonSchema() != null && !options.jsonSchema().isBlank()) {
-            try {
-                schemaNode = HeadlessOutputFormatter.loadSchema(options.jsonSchema(), mapper);
-            } catch (IOException | RuntimeException e) {
-                err.println("参数错误：无法解析 --json-schema：" + e.getMessage());
-                return EXIT_INVALID_ARGS;
-            }
+        JsonNode schemaNode;
+        try {
+            schemaNode = loadOptionalSchema(options.jsonSchema(), mapper);
+        } catch (IOException | RuntimeException e) {
+            err.println("参数错误：无法解析 --json-schema：" + e.getMessage());
+            return EXIT_INVALID_ARGS;
         }
         ModelClient client;
         try {
@@ -168,15 +166,9 @@ public final class HeadlessCli {
         // 4. 校验结构化输出、映射退出码并按目标格式输出结果
         long durationMs = (System.nanoTime() - startedAt) / 1_000_000L;
         String finalText = result.finalText() == null ? "" : result.finalText();
-        JsonNode structuredOutput = null;
-        String schemaError = null;
-        if (!result.failed() && schemaNode != null) {
-            try {
-                structuredOutput = extractAndValidateJson(finalText, schemaNode, mapper);
-            } catch (IllegalArgumentException e) {
-                schemaError = e.getMessage();
-            }
-        }
+        SchemaCheck schemaCheck = checkStructuredOutput(result, finalText, schemaNode, mapper);
+        JsonNode structuredOutput = schemaCheck.output;
+        String schemaError = schemaCheck.error;
 
         int exitCode = classifyExitCode(result, schemaError);
         String effectiveFailure =
@@ -185,6 +177,33 @@ public final class HeadlessCli {
         HeadlessOutputFormatter.emitResult(options, result, exitCode, effectiveFailure, effectiveError,
             structuredOutput, latestUsage.get(), durationMs, mapper, out, err);
         return exitCode;
+    }
+
+    private static JsonNode loadOptionalSchema(String rawSchema, ObjectMapper mapper) throws IOException {
+        if (rawSchema == null || rawSchema.isBlank()) return null;
+        return HeadlessOutputFormatter.loadSchema(rawSchema, mapper);
+    }
+
+    private static SchemaCheck checkStructuredOutput(AgentLoop.Result result, String finalText, JsonNode schemaNode,
+        ObjectMapper mapper) {
+        if (result.failed() || schemaNode == null) return SchemaCheck.NONE;
+        try {
+            return new SchemaCheck(extractAndValidateJson(finalText, schemaNode, mapper), null);
+        } catch (IllegalArgumentException e) {
+            return new SchemaCheck(null, e.getMessage());
+        }
+    }
+
+    private static class SchemaCheck {
+        private static final SchemaCheck NONE = new SchemaCheck(null, null); // 无需校验占位结果
+
+        private final JsonNode output; // 校验通过后的结构化 JSON 节点
+        private final String error; // 校验失败原因（通过时为 null）
+
+        SchemaCheck(JsonNode output, String error) {
+            this.output = output;
+            this.error = error;
+        }
     }
 
     static Options parseOptions(String[] args, InputStream in, Map<String, String> env) throws IOException {

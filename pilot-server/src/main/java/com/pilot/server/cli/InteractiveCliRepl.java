@@ -147,17 +147,15 @@ public final class InteractiveCliRepl {
                 break;
             }
             String trimmed = line.strip();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
-            if (trimmed.startsWith("/")) {
-                if (!CliReplCommands.handle(state, trimmed)) {
-                    break;
-                }
-                continue;
-            }
-            executeTurn(state, trimmed, cancelled::get);
+            if (trimmed.isEmpty()) continue;
+            if (!dispatchInputLine(state, trimmed, cancelled)) break;
         }
+    }
+
+    private static boolean dispatchInputLine(CliReplSession state, String trimmed, AtomicBoolean cancelled) {
+        if (trimmed.startsWith("/")) return CliReplCommands.handle(state, trimmed);
+        executeTurn(state, trimmed, cancelled::get);
+        return true;
     }
 
     private static void executeTurn(CliReplSession state, String prompt, Cancellation cancellation) {

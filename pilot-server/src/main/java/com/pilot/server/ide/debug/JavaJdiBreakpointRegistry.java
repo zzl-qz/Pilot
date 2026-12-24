@@ -81,18 +81,17 @@ class JavaJdiBreakpointRegistry {
             results.add(bp.toResult());
         }
 
-        if (!created.isEmpty()) {
-            breakpointsByPath.put(normRel, created);
-            ClassPrepareRequest req = erm.createClassPrepareRequest();
-            if (vm.canUseSourceNameFilters()) {
-                req.addSourceNameFilter(meta.getFileName());
-            } else {
-                req.addClassFilter(meta.getFqn() + "*");
-            }
-            req.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-            req.enable();
-            prepareByPath.put(normRel, req);
+        if (created.isEmpty()) return List.copyOf(results);
+        breakpointsByPath.put(normRel, created);
+        ClassPrepareRequest req = erm.createClassPrepareRequest();
+        if (vm.canUseSourceNameFilters()) {
+            req.addSourceNameFilter(meta.getFileName());
+        } else {
+            req.addClassFilter(meta.getFqn() + "*");
         }
+        req.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        req.enable();
+        prepareByPath.put(normRel, req);
         return List.copyOf(results);
     }
 

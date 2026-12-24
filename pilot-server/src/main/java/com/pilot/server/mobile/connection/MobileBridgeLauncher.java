@@ -128,14 +128,15 @@ class MobileBridgeLauncher {
         if (environment != null && environment.prepared() != null && environment.prepared().libraries() != null) {
             return environment.prepared().libraries();
         }
-        if (!configuredLibraries.isBlank()) {
-            Path path = Path.of(configuredLibraries).toAbsolutePath().normalize();
-            Checks.isTrue(Files.isDirectory(path),
-                () -> new IllegalStateException("配置的手机连接组件目录不存在，请检查 pilot.mobile.libraries"));
-            return path;
+        if (configuredLibraries.isBlank()) {
+            return Checks.isNotNull(SourceLayout.mobileLibraries(SourceLayout.workingDirectory()),
+                () -> new IllegalStateException(
+                    "未找到手机连接组件，源码运行请先执行 node scripts/mobile.mjs build-bridge；安装版请更新完整安装包"));
         }
-        return Checks.isNotNull(SourceLayout.mobileLibraries(SourceLayout.workingDirectory()),
-            () -> new IllegalStateException("未找到手机连接组件，源码运行请先执行 node scripts/mobile.mjs build-bridge；安装版请更新完整安装包"));
+        Path path = Path.of(configuredLibraries).toAbsolutePath().normalize();
+        Checks.isTrue(Files.isDirectory(path),
+            () -> new IllegalStateException("配置的手机连接组件目录不存在，请检查 pilot.mobile.libraries"));
+        return path;
     }
 
     private static Process startProcess(ProcessBuilder builder) {
@@ -166,21 +167,25 @@ class MobileBridgeLauncher {
 
     private static CompletableFuture<URI> awaitAdminAddress(Process child) {
         CompletableFuture<URI> ready = new CompletableFuture<>();
-        Thread.startVirtualThread(() -> {
-            try (BufferedReader reader =
-                new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.startsWith(ADMIN_PREFIX)) {
-                        ready.complete(validateAdmin(line.substring(ADMIN_PREFIX.length())));
-                    }
-                }
-                ready.completeExceptionally(new IllegalStateException("连接组件已退出，请检查安装包是否支持当前系统"));
-            } catch (Exception e) {
-                ready.completeExceptionally(e);
-            }
-        });
+        Thread.startVirtualThread(() -> readAdminAddress(child, ready));
         return ready;
+    }
+
+    private static void readAdminAddress(Process child, CompletableFuture<URI> ready) {
+        try (BufferedReader reader =
+            new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
+            scanAdminAddressLines(reader, ready);
+            ready.completeExceptionally(new IllegalStateException("连接组件已退出，请检查安装包是否支持当前系统"));
+        } catch (Exception e) {
+            ready.completeExceptionally(e);
+        }
+    }
+
+    private static void scanAdminAddressLines(BufferedReader reader, CompletableFuture<URI> ready) throws IOException {
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.startsWith(ADMIN_PREFIX)) ready.complete(validateAdmin(line.substring(ADMIN_PREFIX.length())));
+        }
     }
 
     private static void waitDiagnostics(CompletableFuture<Void> errorsRead) {

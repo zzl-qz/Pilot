@@ -119,14 +119,17 @@ public class InteractiveTerminalService {
             Thread.ofVirtual().name("pilot-pty-read-" + id).start(() -> readLoop(session));
 
             // 部分降级管道模式需要发送首条初始化指令（例如 PowerShell UTF-8 编码设置）
-            if (launched.initInput() != null && !launched.initInput().isEmpty()) {
-                try {
-                    writeInput(id, launched.initInput());
-                } catch (IOException | RuntimeException e) {
-                    log.debug("写入终端初始化指令失败 {}: {}", id, e.getMessage());
-                }
-            }
+            writeInitInputQuietly(id, launched.initInput());
             return session.snapshot();
+        }
+    }
+
+    private void writeInitInputQuietly(String id, String initInput) {
+        if (initInput == null || initInput.isEmpty()) return;
+        try {
+            writeInput(id, initInput);
+        } catch (IOException | RuntimeException e) {
+            log.debug("写入终端初始化指令失败 {}: {}", id, e.getMessage());
         }
     }
 
@@ -188,17 +191,12 @@ public class InteractiveTerminalService {
         emitter.onError(err -> cleanup.run());
 
         client.sendInitial(session, afterSeq, cleanup);
-        if (!closed.get()) {
-            ScheduledFuture<?> scheduled = heartbeat.scheduleAtFixedRate(() -> {
-                if (closed.get() || !client.send(SseEmitter.event().comment("ping"))) {
-                    cleanup.run();
-                }
-            }, SSE_HEARTBEAT_SECONDS, SSE_HEARTBEAT_SECONDS, TimeUnit.SECONDS);
-            pingRef.set(scheduled);
-            if (closed.get()) {
-                scheduled.cancel(false);
-            }
-        }
+        if (closed.get()) return emitter;
+        ScheduledFuture<?> scheduled = heartbeat.scheduleAtFixedRate(() -> {
+            if (closed.get() || !client.send(SseEmitter.event().comment("ping"))) cleanup.run();
+        }, SSE_HEARTBEAT_SECONDS, SSE_HEARTBEAT_SECONDS, TimeUnit.SECONDS);
+        pingRef.set(scheduled);
+        if (closed.get()) scheduled.cancel(false);
         return emitter;
     }
 
@@ -226,29 +224,29 @@ public class InteractiveTerminalService {
     }
 
     private void readLoop(TerminalSession session) {
-        byte[] buf = new byte[READ_CHUNK_SIZE];
-        byte[] carry = new byte[0];
         StringBuilder oscCarry = new StringBuilder();
         try (InputStream in = session.getLaunched().process().getInputStream()) {
-            int read;
-            while ((read = in.read(buf)) != -1) {
-                byte[] combined = Arrays.copyOf(carry, carry.length + read);
-                System.arraycopy(buf, 0, combined, carry.length, read);
-                int validLen = combined.length - TerminalOutputParser.trailingIncompleteUtf8(combined);
-                carry =
-                    validLen < combined.length ? Arrays.copyOfRange(combined, validLen, combined.length) : new byte[0];
-                if (validLen > 0) {
-                    onOutput(session, ProcessSupport.decode(Arrays.copyOf(combined, validLen)), oscCarry);
-                }
-            }
-            if (carry.length > 0) {
-                onOutput(session, ProcessSupport.decode(carry), oscCarry);
-            }
+            pumpOutputStream(session, in, oscCarry);
         } catch (IOException e) {
             log.debug("终端 {} 输出读取结束: {}", session.getId(), e.getMessage());
         } finally {
             finishProcess(session, false);
         }
+    }
+
+    private void pumpOutputStream(TerminalSession session, InputStream in, StringBuilder oscCarry) throws IOException {
+        byte[] buf = new byte[READ_CHUNK_SIZE];
+        byte[] carry = new byte[0];
+        int read;
+        while ((read = in.read(buf)) != -1) {
+            byte[] combined = Arrays.copyOf(carry, carry.length + read);
+            System.arraycopy(buf, 0, combined, carry.length, read);
+            int validLen = combined.length - TerminalOutputParser.trailingIncompleteUtf8(combined);
+            carry =
+                validLen < combined.length ? Arrays.copyOfRange(combined, validLen, combined.length) : new byte[0];
+            if (validLen > 0) onOutput(session, ProcessSupport.decode(Arrays.copyOf(combined, validLen)), oscCarry);
+        }
+        if (carry.length > 0) onOutput(session, ProcessSupport.decode(carry), oscCarry);
     }
 
     private void onOutput(TerminalSession session, String text, StringBuilder oscCarry) {

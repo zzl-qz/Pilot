@@ -76,15 +76,14 @@ final class DapProtocolMapper {
         String caught = defaultCaught;
         String uncaught = defaultUncaught;
         JsonNode filters = caps.path("exceptionBreakpointFilters");
-        if (filters.isArray()) {
-            for (JsonNode item : filters) {
-                String id = item.path("filter").asString("");
-                String lower = id.toLowerCase(Locale.ROOT);
-                if ("all".equals(lower) || "raised".equals(lower) || "caught".equals(lower)) {
-                    caught = id;
-                } else if ("uncaught".equals(lower) || "unhandled".equals(lower)) {
-                    uncaught = id;
-                }
+        if (!filters.isArray()) return new ExceptionFilters(caught, uncaught);
+        for (JsonNode item : filters) {
+            String id = item.path("filter").asString("");
+            String lower = id.toLowerCase(Locale.ROOT);
+            if ("all".equals(lower) || "raised".equals(lower) || "caught".equals(lower)) {
+                caught = id;
+            } else if ("uncaught".equals(lower) || "unhandled".equals(lower)) {
+                uncaught = id;
             }
         }
         return new ExceptionFilters(caught, uncaught);
@@ -145,15 +144,23 @@ final class DapProtocolMapper {
     }
 
     static int findScopeRef(List<ScopeRef> scopes, String scopeName) {
-        if (scopeName != null && !scopeName.isBlank()) {
-            for (ScopeRef s : scopes) {
-                if (s.getVariablesReference() > 0 && s.getName().equalsIgnoreCase(scopeName.strip())) {
-                    return s.getVariablesReference();
-                }
+        int matched = findNamedScopeRef(scopes, scopeName);
+        if (matched > 0) return matched;
+        for (ScopeRef scope : scopes) {
+            if (scope.getVariablesReference() > 0) return scope.getVariablesReference();
+        }
+        return -1;
+    }
+
+    private static int findNamedScopeRef(List<ScopeRef> scopes, String scopeName) {
+        if (scopeName == null || scopeName.isBlank()) return -1;
+        String target = scopeName.strip();
+        for (ScopeRef scope : scopes) {
+            if (scope.getVariablesReference() > 0 && scope.getName().equalsIgnoreCase(target)) {
+                return scope.getVariablesReference();
             }
         }
-        return scopes.stream().filter(s -> s.getVariablesReference() > 0).mapToInt(ScopeRef::getVariablesReference)
-            .findFirst().orElse(-1);
+        return -1;
     }
 
     static List<BreakpointResult> mapBreakpointResults(String normRel, List<BreakpointSpec> enabled, JsonNode returned,

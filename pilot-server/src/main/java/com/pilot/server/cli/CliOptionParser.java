@@ -53,41 +53,25 @@ final class CliOptionParser {
     static Options parseHeadlessOptions(String[] args, InputStream in, Map<String, String> env) throws IOException {
         Map<String, String> safeEnv = env == null ? Map.of() : env;
         int start = args.length > 0 && "exec".equals(args[0]) ? 1 : 0;
-        String prompt = null;
-        boolean readStdin = false;
-        Path workspace = Path.of("").toAbsolutePath().normalize();
-        String model = firstNonBlank(safeEnv.get("PILOT_MODEL"), safeEnv.get("OPENAI_MODEL"),
-            safeEnv.get("ANTHROPIC_MODEL"));
-        String endpoint = firstNonBlank(safeEnv.get("PILOT_MODEL_ENDPOINT"), safeEnv.get("OPENAI_BASE_URL"),
-            safeEnv.get("ANTHROPIC_BASE_URL"));
-        String apiKey = firstNonBlank(safeEnv.get("PILOT_MODEL_API_KEY"), safeEnv.get("OPENAI_API_KEY"),
-            safeEnv.get("ANTHROPIC_API_KEY"));
-        String protocol = firstNonBlank(safeEnv.get("PILOT_MODEL_PROTOCOL"), "auto");
-        PermissionMode permissionMode = PermissionMode.READ_ONLY;
-        int maxSteps = DEFAULT_MAX_STEPS;
-        int timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
-        OutputFormat format = OutputFormat.TEXT;
-        String jsonSchema = null;
-        boolean completionChecks = false;
-        boolean help = false;
+        HeadlessParseState state = new HeadlessParseState(safeEnv);
         List<String> positionals = new ArrayList<>();
 
         for (int i = start; i < args.length; i++) {
             String arg = args[i];
             if ("-h".equals(arg) || "--help".equals(arg) || ("help".equals(arg) && start == 1 && i == 1)) {
-                help = true;
+                state.help = true;
                 continue;
             }
             if ("--stdin".equals(arg)) {
-                readStdin = true;
+                state.readStdin = true;
                 continue;
             }
             if ("--completion-checks".equals(arg)) {
-                completionChecks = true;
+                state.completionChecks = true;
                 continue;
             }
             if ("--no-completion-checks".equals(arg)) {
-                completionChecks = false;
+                state.completionChecks = false;
                 continue;
             }
 
@@ -104,21 +88,7 @@ final class CliOptionParser {
             }
 
             if (flagName != null) {
-                switch (flagName) {
-                    case "-p", "--prompt" -> prompt = value;
-                    case "-C", "--workspace" -> workspace = Path.of(value).toAbsolutePath().normalize();
-                    case "--model" -> model = value;
-                    case "--endpoint" -> endpoint = value;
-                    case "--api-key" -> apiKey = value;
-                    case "--protocol" -> protocol = value;
-                    case "--permission-mode" -> permissionMode = parsePermissionMode(value);
-                    case "--max-steps" -> maxSteps = parseBoundedInt(value, 1, MAX_ALLOWED_STEPS, "--max-steps");
-                    case "--timeout-seconds" ->
-                        timeoutSeconds = parseBoundedInt(value, 5, MAX_TIMEOUT_SECONDS, "--timeout-seconds");
-                    case "--output-format" -> format = parseOutputFormat(value);
-                    case "--json-schema" -> jsonSchema = value;
-                    default -> throw new IllegalArgumentException("不支持的参数：" + flagName);
-                }
+                applyHeadlessValueFlag(state, flagName, value);
                 continue;
             }
 
@@ -128,21 +98,67 @@ final class CliOptionParser {
         }
 
         // 合并位置参数与标准输入提示词
-        if (prompt == null && !positionals.isEmpty()) {
-            prompt = String.join(" ", positionals);
+        if (state.prompt == null && !positionals.isEmpty()) state.prompt = String.join(" ", positionals);
+        if ("-".equals(state.prompt)) {
+            state.prompt = "";
+            state.readStdin = true;
         }
-        if ("-".equals(prompt)) {
-            prompt = "";
-            readStdin = true;
+        String finalPrompt = mergeStdinPrompt(state.prompt, state.readStdin, in);
+        return new Options(finalPrompt, state.workspace, state.model, state.endpoint, state.apiKey, state.protocol,
+            state.permissionMode, state.maxSteps, state.timeoutSeconds, state.format, state.jsonSchema,
+            state.completionChecks, state.help);
+    }
+
+    private static void applyHeadlessValueFlag(HeadlessParseState state, String flagName, String value) {
+        switch (flagName) {
+            case "-p", "--prompt" -> state.prompt = value;
+            case "-C", "--workspace" -> state.workspace = Path.of(value).toAbsolutePath().normalize();
+            case "--model" -> state.model = value;
+            case "--endpoint" -> state.endpoint = value;
+            case "--api-key" -> state.apiKey = value;
+            case "--protocol" -> state.protocol = value;
+            case "--permission-mode" -> state.permissionMode = parsePermissionMode(value);
+            case "--max-steps" -> state.maxSteps = parseBoundedInt(value, 1, MAX_ALLOWED_STEPS, "--max-steps");
+            case "--timeout-seconds" ->
+                state.timeoutSeconds = parseBoundedInt(value, 5, MAX_TIMEOUT_SECONDS, "--timeout-seconds");
+            case "--output-format" -> state.format = parseOutputFormat(value);
+            case "--json-schema" -> state.jsonSchema = value;
+            default -> throw new IllegalArgumentException("不支持的参数：" + flagName);
         }
-        if (readStdin && in != null) {
-            String stdinText = readBoundedStdin(in).strip();
-            if (!stdinText.isEmpty()) {
-                prompt = (prompt == null || prompt.isBlank()) ? stdinText : prompt + "\n\n" + stdinText;
-            }
+    }
+
+    private static String mergeStdinPrompt(String prompt, boolean readStdin, InputStream in) throws IOException {
+        if (!readStdin || in == null) return prompt == null ? "" : prompt.strip();
+        String stdinText = readBoundedStdin(in).strip();
+        if (stdinText.isEmpty()) return prompt == null ? "" : prompt.strip();
+        String merged = (prompt == null || prompt.isBlank()) ? stdinText : prompt + "\n\n" + stdinText;
+        return merged.strip();
+    }
+
+    private static class HeadlessParseState {
+        private String prompt; // 任务提示词
+        private boolean readStdin; // 是否从标准输入读取提示词
+        private Path workspace = Path.of("").toAbsolutePath().normalize(); // 工作区根目录
+        private String model; // 模型名称
+        private String endpoint; // 模型端点
+        private String apiKey; // 模型密钥
+        private String protocol; // 模型协议
+        private PermissionMode permissionMode = PermissionMode.READ_ONLY; // 权限档位
+        private int maxSteps = DEFAULT_MAX_STEPS; // 单轮最大步数
+        private int timeoutSeconds = DEFAULT_TIMEOUT_SECONDS; // 模型请求超时秒数
+        private OutputFormat format = OutputFormat.TEXT; // 输出格式
+        private String jsonSchema; // 结构化输出 Schema
+        private boolean completionChecks; // 是否开启收尾门禁
+        private boolean help; // 是否展示帮助信息
+
+        HeadlessParseState(Map<String, String> env) {
+            this.model = firstNonBlank(env.get("PILOT_MODEL"), env.get("OPENAI_MODEL"), env.get("ANTHROPIC_MODEL"));
+            this.endpoint = firstNonBlank(env.get("PILOT_MODEL_ENDPOINT"), env.get("OPENAI_BASE_URL"),
+                env.get("ANTHROPIC_BASE_URL"));
+            this.apiKey =
+                firstNonBlank(env.get("PILOT_MODEL_API_KEY"), env.get("OPENAI_API_KEY"), env.get("ANTHROPIC_API_KEY"));
+            this.protocol = firstNonBlank(env.get("PILOT_MODEL_PROTOCOL"), "auto");
         }
-        return new Options(prompt == null ? "" : prompt.strip(), workspace, model, endpoint, apiKey, protocol,
-            permissionMode, maxSteps, timeoutSeconds, format, jsonSchema, completionChecks, help);
     }
 
     static String nextValue(String[] args, int index, String flag) {

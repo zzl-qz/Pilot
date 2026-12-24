@@ -99,37 +99,48 @@ final class DebugSnapshotBuilder {
             sb.append("- Location: `").append(location.sourcePath()).append(':').append(location.line())
                 .append("` in `").append(location.name()).append("`\n");
         }
-        if (!snap.sourceContext().isEmpty()) {
-            sb.append("\n#### Source Context\n```\n");
-            for (SourceContextLine line : snap.sourceContext()) {
-                sb.append(line.current() ? ">>> " : "    ")
-                    .append(String.format("%4d | %s%n", line.line(), line.text()));
-            }
-            sb.append("```\n");
-        }
-        if (!snap.locals().isEmpty()) {
-            sb.append("\n#### Local Variables\n");
-            for (VariableInfo var : snap.locals()) {
-                sb.append("- `").append(var.name()).append("` (").append(var.type()).append(") = ").append(var.value())
-                    .append('\n');
-            }
-        }
-        if (!snap.callStack().isEmpty()) {
-            sb.append("\n#### Call Stack\n");
-            for (int i = 0; i < Math.min(snap.callStack().size(), MAX_STACK_FRAMES); i++) {
-                StackFrameInfo f = snap.callStack().get(i);
-                sb.append(i).append(". `").append(f.name()).append("` at `").append(f.sourcePath()).append(':')
-                    .append(f.line()).append("`\n");
-            }
-        }
-        if (!snap.recentOutput().isEmpty()) {
-            sb.append("\n#### Recent Console Output\n```\n");
-            for (ConsoleEntry entry : snap.recentOutput()) {
-                sb.append('[').append(entry.stream()).append("] ").append(entry.text()).append('\n');
-            }
-            sb.append("```\n");
-        }
+        appendSourceContext(sb, snap.sourceContext());
+        appendLocalVariables(sb, snap.locals());
+        appendCallStack(sb, snap.callStack());
+        appendRecentOutput(sb, snap.recentOutput());
         sb.append("\n请结合上述断点现场、局部变量与调用栈分析当前执行状态并给出排查或修复建议。");
         return sb.toString();
+    }
+
+    private static void appendSourceContext(StringBuilder sb, List<SourceContextLine> sourceContext) {
+        if (sourceContext.isEmpty()) return;
+        sb.append("\n#### Source Context\n```\n");
+        for (SourceContextLine line : sourceContext) {
+            sb.append(line.current() ? ">>> " : "    ").append(String.format("%4d | %s%n", line.line(), line.text()));
+        }
+        sb.append("```\n");
+    }
+
+    private static void appendLocalVariables(StringBuilder sb, List<VariableInfo> locals) {
+        if (locals.isEmpty()) return;
+        sb.append("\n#### Local Variables\n");
+        for (VariableInfo var : locals) {
+            sb.append("- `").append(var.name()).append("` (").append(var.type()).append(") = ").append(var.value())
+                .append('\n');
+        }
+    }
+
+    private static void appendCallStack(StringBuilder sb, List<StackFrameInfo> callStack) {
+        if (callStack.isEmpty()) return;
+        sb.append("\n#### Call Stack\n");
+        for (int i = 0; i < Math.min(callStack.size(), MAX_STACK_FRAMES); i++) {
+            StackFrameInfo f = callStack.get(i);
+            sb.append(i).append(". `").append(f.name()).append("` at `").append(f.sourcePath()).append(':')
+                .append(f.line()).append("`\n");
+        }
+    }
+
+    private static void appendRecentOutput(StringBuilder sb, List<ConsoleEntry> recentOutput) {
+        if (recentOutput.isEmpty()) return;
+        sb.append("\n#### Recent Console Output\n```\n");
+        for (ConsoleEntry entry : recentOutput) {
+            sb.append('[').append(entry.stream()).append("] ").append(entry.text()).append('\n');
+        }
+        sb.append("```\n");
     }
 }

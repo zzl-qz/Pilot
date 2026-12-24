@@ -272,22 +272,20 @@ public class DebugController {
     }
 
     private boolean isAllowedDirectRoot(Path target) {
-        if (properties != null && isInsideRoot(target, properties.workspace())) {
-            return true;
-        }
+        if (properties != null && isInsideRoot(target, properties.workspace())) return true;
         for (Session session : sessions.list()) {
-            if (isInsideRoot(target, session.workspace())) {
-                return true;
-            }
+            if (isInsideRoot(target, session.workspace())) return true;
         }
-        if (projects != null) {
-            for (Project project : projects.list()) {
-                for (String folder : project.folders()) {
-                    if (isInsideRoot(target, folder)) {
-                        return true;
-                    }
-                }
-            }
+        if (projects == null) return false;
+        for (Project project : projects.list()) {
+            if (isInsideProjectFolders(target, project)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isInsideProjectFolders(Path target, Project project) {
+        for (String folder : project.folders()) {
+            if (isInsideRoot(target, folder)) return true;
         }
         return false;
     }

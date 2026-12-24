@@ -127,28 +127,27 @@ public class SelectorStore {
     }
 
     private static void loadDir(Path dir, String source, Map<String, SelectorDefinition> target) {
-        if (dir == null || !Files.isDirectory(dir)) {
-            return;
-        }
+        if (dir == null || !Files.isDirectory(dir)) return;
         Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
         try (Stream<Path> stream = Files.list(dir)) {
             for (Path file : stream.filter(Files::isRegularFile).sorted().toList()) {
-                String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) {
-                    continue;
-                }
-                try {
-                    SelectorDefinition parsed =
-                        parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
-                    if (parsed != null) {
-                        target.put(parsed.name(), parsed);
-                    }
-                } catch (RuntimeException | IOException e) {
-                    log.warn("跳过损坏的选择器配置 {}: {}", file, e.getMessage());
-                }
+                loadSelectorFile(yaml, file, source, target);
             }
         } catch (IOException e) {
             log.debug("读取选择器目录 {} 失败: {}", dir, e.getMessage());
+        }
+    }
+
+    private static void loadSelectorFile(Yaml yaml, Path file, String source, Map<String, SelectorDefinition> target) {
+        String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) return;
+        try {
+            SelectorDefinition parsed =
+                parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
+            if (parsed == null) return;
+            target.put(parsed.name(), parsed);
+        } catch (RuntimeException | IOException e) {
+            log.warn("跳过损坏的选择器配置 {}: {}", file, e.getMessage());
         }
     }
 

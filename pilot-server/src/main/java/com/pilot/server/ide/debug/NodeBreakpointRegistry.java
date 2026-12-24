@@ -30,17 +30,7 @@ class NodeBreakpointRegistry {
     List<BreakpointResult> replaceBreakpoints(NodeCdpTransport transport, Path resolvedFile, String relativePath,
         List<BreakpointSpec> specs) {
         String normRel = relativePath.replace('\\', '/');
-        List<NodeBp> prev = breakpointsByPath.remove(normRel);
-        if (prev != null) {
-            prev.forEach(old -> {
-                breakpointsByCdpId.remove(old.getCdpId());
-                try {
-                    transport.send("Debugger.removeBreakpoint", Map.of("breakpointId", old.getCdpId()));
-                } catch (RuntimeException e) {
-                    log.debug("移除旧 Node 断点失败 {}: {}", old.getCdpId(), e.getMessage());
-                }
-            });
-        }
+        clearPreviousBreakpoints(transport, normRel);
 
         List<NodeBp> created = new ArrayList<>();
         List<BreakpointResult> results = new ArrayList<>();
@@ -83,11 +73,27 @@ class NodeBreakpointRegistry {
     /** 处理 Debugger.breakpointResolved 事件，更新实际绑定行号并推送验证事件 */
     void onBreakpointResolved(JsonNode params, EventDispatcher events) {
         NodeBp bp = breakpointsByCdpId.get(params.path("breakpointId").asString(""));
-        if (bp != null && bp.getVerified().compareAndSet(false, true)) {
-            int resolvedLine = params.path("location").path("lineNumber").asInt(bp.getLine().get() - 1) + 1;
-            bp.getLine().set(resolvedLine);
-            events.emit("breakpoint_verified", "script_parsed", null, null,
-                Map.of("id", bp.getCdpId(), "path", bp.getRelativePath(), "line", resolvedLine, "verified", true));
+        if (bp == null || !bp.getVerified().compareAndSet(false, true)) return;
+        int resolvedLine = params.path("location").path("lineNumber").asInt(bp.getLine().get() - 1) + 1;
+        bp.getLine().set(resolvedLine);
+        events.emit("breakpoint_verified", "script_parsed", null, null,
+            Map.of("id", bp.getCdpId(), "path", bp.getRelativePath(), "line", resolvedLine, "verified", true));
+    }
+
+    private void clearPreviousBreakpoints(NodeCdpTransport transport, String normRel) {
+        List<NodeBp> prev = breakpointsByPath.remove(normRel);
+        if (prev == null) return;
+        for (NodeBp old : prev) {
+            breakpointsByCdpId.remove(old.getCdpId());
+            removeBreakpointQuietly(transport, old.getCdpId());
+        }
+    }
+
+    private static void removeBreakpointQuietly(NodeCdpTransport transport, String cdpId) {
+        try {
+            transport.send("Debugger.removeBreakpoint", Map.of("breakpointId", cdpId));
+        } catch (RuntimeException e) {
+            log.debug("移除旧 Node 断点失败 {}: {}", cdpId, e.getMessage());
         }
     }
 

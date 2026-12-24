@@ -132,33 +132,31 @@ public class PipelineStore {
     }
 
     private static void loadDir(Path dir, String source, Map<String, PipelineDefinition> target) {
-        if (dir == null || !Files.isDirectory(dir)) {
-            return;
-        }
+        if (dir == null || !Files.isDirectory(dir)) return;
         Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
         try (Stream<Path> stream = Files.list(dir)) {
             for (Path file : stream.filter(Files::isRegularFile).sorted().toList()) {
-                String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) {
-                    continue;
-                }
-                try {
-                    PipelineDefinition parsed =
-                        parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
-                    if (parsed == null) {
-                        continue;
-                    }
-                    if ("project".equals(source) && isBuiltinName(parsed.name())) {
-                        log.warn("忽略工作区流水线 {}：不允许不受信任的工作区配置静默覆盖内置流水线 `{}`", file, parsed.name());
-                        continue;
-                    }
-                    target.put(parsed.name(), parsed);
-                } catch (RuntimeException | IOException e) {
-                    log.warn("跳过损坏的流水线配置文件 {}: {}", file, e.getMessage());
-                }
+                loadPipelineFile(yaml, file, source, target);
             }
         } catch (IOException e) {
             log.debug("读取流水线目录 {} 失败: {}", dir, e.getMessage());
+        }
+    }
+
+    private static void loadPipelineFile(Yaml yaml, Path file, String source, Map<String, PipelineDefinition> target) {
+        String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) return;
+        try {
+            PipelineDefinition parsed =
+                parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
+            if (parsed == null) return;
+            if ("project".equals(source) && isBuiltinName(parsed.name())) {
+                log.warn("忽略工作区流水线 {}：不允许不受信任的工作区配置静默覆盖内置流水线 `{}`", file, parsed.name());
+                return;
+            }
+            target.put(parsed.name(), parsed);
+        } catch (RuntimeException | IOException e) {
+            log.warn("跳过损坏的流水线配置文件 {}: {}", file, e.getMessage());
         }
     }
 
@@ -257,17 +255,13 @@ public class PipelineStore {
     }
 
     static int parseInt(Object value, int fallback) {
-        if (value instanceof Number n) {
-            return n.intValue();
+        if (value instanceof Number n) return n.intValue();
+        if (!(value instanceof String s) || s.isBlank()) return fallback;
+        try {
+            return Integer.parseInt(s.strip());
+        } catch (NumberFormatException ignored) {
+            return fallback;
         }
-        if (value instanceof String s && !s.isBlank()) {
-            try {
-                return Integer.parseInt(s.strip());
-            } catch (NumberFormatException ignored) {
-                return fallback;
-            }
-        }
-        return fallback;
     }
 
     private static boolean boolField(Map<?, ?> map, String key, boolean fallback) {

@@ -115,21 +115,12 @@ class JavaJdiEvaluator {
     }
 
     private List<VariableInfo> tryExpandStructured(ThreadReference thread, ObjectReference obj, ReferenceType type) {
-        if (!(type instanceof ClassType ct)) {
-            return null;
-        }
+        if (!(type instanceof ClassType ct)) return null;
         try {
             if (ct.allInterfaces().stream().anyMatch(i -> MAP_TYPE_NAME.equals(i.name()))
                 && invoke(thread, obj, "entrySet", List.of()) instanceof ObjectReference sr
                 && invoke(thread, sr, "toArray", List.of()) instanceof ArrayReference entries) {
-                List<VariableInfo> out = new ArrayList<>();
-                for (int i = 0; i < Math.min(entries.length(), MAX_CHILDREN); i++) {
-                    if (entries.getValue(i) instanceof ObjectReference e) {
-                        out.add(toVar("[" + formatAny(invoke(thread, e, "getKey", List.of())) + "]",
-                            invoke(thread, e, "getValue", List.of())));
-                    }
-                }
-                return finishSlice(out, entries.length(), "entries");
+                return expandMapEntries(thread, entries);
             }
             if (ct.allInterfaces().stream().anyMatch(i -> COLLECTION_TYPE_NAME.equals(i.name()))
                 && invoke(thread, obj, "toArray", List.of()) instanceof ArrayReference arr) {
@@ -139,6 +130,16 @@ class JavaJdiEvaluator {
             log.debug("集合/Map 展开失败，回退字段视图: {}", e.getMessage());
         }
         return null;
+    }
+
+    private List<VariableInfo> expandMapEntries(ThreadReference thread, ArrayReference entries) {
+        List<VariableInfo> out = new ArrayList<>();
+        for (int i = 0; i < Math.min(entries.length(), MAX_CHILDREN); i++) {
+            if (!(entries.getValue(i) instanceof ObjectReference entry)) continue;
+            out.add(toVar("[" + formatAny(invoke(thread, entry, "getKey", List.of())) + "]",
+                invoke(thread, entry, "getValue", List.of())));
+        }
+        return finishSlice(out, entries.length(), "entries");
     }
 
     private List<VariableInfo> expandArray(ArrayReference array) {
@@ -206,14 +207,13 @@ class JavaJdiEvaluator {
 
     static Value invoke(ThreadReference thread, ObjectReference target, String name, List<Value> args) {
         for (Method m : target.referenceType().methodsByName(name)) {
-            if (m.argumentTypeNames().size() == args.size()) {
-                try {
-                    return target.invokeMethod(thread, m, args, ObjectReference.INVOKE_SINGLE_THREADED);
-                } catch (InvalidTypeException e) {
-                    log.debug("跳过重载方法 {}({}): {}", name, m.argumentTypeNames(), e.getMessage());
-                } catch (Exception e) {
-                    throw new IllegalStateException("调用方法 ." + name + "() 失败: " + e.getMessage(), e);
-                }
+            if (m.argumentTypeNames().size() != args.size()) continue;
+            try {
+                return target.invokeMethod(thread, m, args, ObjectReference.INVOKE_SINGLE_THREADED);
+            } catch (InvalidTypeException e) {
+                log.debug("跳过重载方法 {}({}): {}", name, m.argumentTypeNames(), e.getMessage());
+            } catch (Exception e) {
+                throw new IllegalStateException("调用方法 ." + name + "() 失败: " + e.getMessage(), e);
             }
         }
         throw new IllegalArgumentException("未找到匹配方法: ." + name + "(" + args.size() + " args)");

@@ -84,21 +84,24 @@ final class MapReduceReducer {
             ModelResponse reduced = model
                 .chat(List.of(Message.system(REDUCER_SYSTEM_PROMPT), Message.user(reducerInput.toString())), List.of());
             if (reduced != null && reduced.content() != null && !reduced.content().isBlank()) {
-                StringBuilder header = new StringBuilder();
-                header.append("## Agentic MapReduce 汇总（`").append(selection.selectorName()).append("` v")
-                    .append(selection.selectorVersion()).append(" · 候选 ").append(selection.candidates().size())
-                    .append(" / 分片 ").append(ctx.getShardCount()).append(" / 去重后 ")
-                    .append(ctx.getDeduplicated().size()).append(" 项）\n");
-                if (!selection.engineNote().isBlank()) {
-                    header.append("> ").append(selection.engineNote()).append('\n');
-                }
-                header.append(warnings).append('\n');
-                return header + reduced.content().strip();
+                return formatReducedReport(ctx, warnings, reduced.content().strip());
             }
         } catch (RuntimeException e) {
             log.warn("Reducer Agent 调用失败，回退确定性汇总: {}", e.getMessage());
         }
         return fallbackReducedMarkdown(ctx, warnings);
+    }
+
+    private static String formatReducedReport(ReduceContext ctx, String warnings, String content) {
+        SelectionResult selection = ctx.getSelection();
+        StringBuilder header = new StringBuilder();
+        header.append("## Agentic MapReduce 汇总（`").append(selection.selectorName()).append("` v")
+            .append(selection.selectorVersion()).append(" · 候选 ").append(selection.candidates().size())
+            .append(" / 分片 ").append(ctx.getShardCount()).append(" / 去重后 ")
+            .append(ctx.getDeduplicated().size()).append(" 项）\n");
+        if (!selection.engineNote().isBlank()) header.append("> ").append(selection.engineNote()).append('\n');
+        header.append(warnings).append('\n');
+        return header + content;
     }
 
     private static String formatEmptyFindingsReport(ReduceContext ctx, String warnings) {

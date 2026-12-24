@@ -271,16 +271,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
 
     private void runEventLoop() {
         try {
-            while (!closed.get()) {
-                EventSet set = vm.eventQueue().remove();
-                boolean resume;
-                synchronized (jdiLock) {
-                    resume = handleEventSetLocked(set);
-                }
-                if (resume) {
-                    set.resume();
-                }
-            }
+            drainEventQueue();
         } catch (VMDisconnectedException e) {
             markJdiTerminated("vm_disconnected");
         } catch (InterruptedException e) {
@@ -290,6 +281,17 @@ class JavaJdiDebugAdapter extends DebugAdapter {
             log.warn("JDI 事件循环异常 debugId={}: {}", debugId, e.getMessage());
             errorMessage = e.getMessage();
             markJdiTerminated("error");
+        }
+    }
+
+    private void drainEventQueue() throws InterruptedException {
+        while (!closed.get()) {
+            EventSet set = vm.eventQueue().remove();
+            boolean resume;
+            synchronized (jdiLock) {
+                resume = handleEventSetLocked(set);
+            }
+            if (resume) set.resume();
         }
     }
 
@@ -324,17 +326,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
 
     private boolean handleBreakpointEventLocked(EventSet set, BreakpointEvent event) {
         ManagedBp bp = breakpointRegistry.resolveEventBreakpoint(event);
-        if (bp != null && bp.getSpec().hasCondition()) {
-            try {
-                if (!evaluator.evaluateCondition(event.thread(), 0, bp.getSpec().condition(), true)) {
-                    return true;
-                }
-            } catch (RuntimeException e) {
-                appendOutput("stderr",
-                    "[断点条件求值失败 " + bp.getRelativePath() + ":" + bp.getSpec().line() + "] " + e.getMessage());
-                return true;
-            }
-        }
+        if (!passesBreakpointCondition(bp, event)) return true;
         if (bp != null && bp.getSpec().hasLogMessage()) {
             appendOutput("logpoint", interpolateLogMessage(bp.getSpec().logMessage(),
                 expr -> evaluator.evaluate(event.thread(), 0, expr, true)));
@@ -343,6 +335,17 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         JavaJdiSupport.deleteStepRequests(vm);
         enterPausedLocked(set, event.thread(), "breakpoint", true, Map.of());
         return false;
+    }
+
+    private boolean passesBreakpointCondition(ManagedBp bp, BreakpointEvent event) {
+        if (bp == null || !bp.getSpec().hasCondition()) return true;
+        try {
+            return evaluator.evaluateCondition(event.thread(), 0, bp.getSpec().condition(), true);
+        } catch (RuntimeException e) {
+            appendOutput("stderr",
+                "[断点条件求值失败 " + bp.getRelativePath() + ":" + bp.getSpec().line() + "] " + e.getMessage());
+            return false;
+        }
     }
 
     private void enterPausedLocked(EventSet set, ThreadReference thread, String reason, boolean byEvent,

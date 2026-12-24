@@ -70,37 +70,30 @@ final class SelectorFileFilter {
     }
 
     static String normalizeRelativePath(Path root, String rawPath) {
-        if (rawPath == null || rawPath.isBlank()) {
-            return null;
-        }
+        if (rawPath == null || rawPath.isBlank()) return null;
         String normalized = rawPath.strip().replace('\\', '/');
         while (normalized.startsWith("./")) {
             normalized = normalized.substring(2);
         }
-        if (root != null) {
-            String rootSlash = root.toAbsolutePath().normalize().toString().replace('\\', '/');
-            if (!rootSlash.endsWith("/")) {
-                rootSlash = rootSlash + "/";
-            }
-            if (normalized.regionMatches(HostOs.isWindows(), 0, rootSlash, 0, rootSlash.length())) {
-                normalized = normalized.substring(rootSlash.length());
-            } else if (normalized.startsWith("/") || normalized.matches("^[A-Za-z]:/.*")) {
-                return null;
-            }
-        }
-        if (normalized.isEmpty()) {
-            return null;
-        }
+        normalized = stripRootPrefix(root, normalized);
+        if (normalized == null || normalized.isEmpty()) return null;
         String[] segments = normalized.split("/");
         for (int i = 0; i < segments.length; i++) {
             String seg = segments[i];
-            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
-                return null;
-            }
-            if (i < segments.length - 1 && SKIPPED_DIRS.contains(seg)) {
-                return null;
-            }
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) return null;
+            if (i < segments.length - 1 && SKIPPED_DIRS.contains(seg)) return null;
         }
+        return normalized;
+    }
+
+    private static String stripRootPrefix(Path root, String normalized) {
+        if (root == null) return normalized;
+        String rootSlash = root.toAbsolutePath().normalize().toString().replace('\\', '/');
+        if (!rootSlash.endsWith("/")) rootSlash = rootSlash + "/";
+        if (normalized.regionMatches(HostOs.isWindows(), 0, rootSlash, 0, rootSlash.length())) {
+            return normalized.substring(rootSlash.length());
+        }
+        if (normalized.startsWith("/") || normalized.matches("^[A-Za-z]:/.*")) return null;
         return normalized;
     }
 

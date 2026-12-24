@@ -299,38 +299,35 @@ public class TerminalPtyLauncher {
 
     private String resolvePython3() {
         String cached = cachedPython3.get();
-        if (cached != null) {
-            return cached;
-        }
+        if (cached != null) return cached;
         Path found = findOnPath("python3", System.getenv("PATH"));
-        String detected = "";
-        if (found != null) {
-            try {
-                int exit = ProcessSupport.runDiscarded(
-                    new ProcessBuilder(found.toString(), "-c", "import pty,fcntl,termios,select,struct"),
-                    PYTHON_PROBE_TIMEOUT);
-                detected = exit == 0 ? found.toString() : "";
-            } catch (IOException | TimeoutException e) {
-                log.debug("探测 python3 PTY 支持失败 {}: {}", found, e.getMessage());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        String detected = probePython3Pty(found);
         cachedPython3.compareAndSet(null, detected);
         return cachedPython3.get();
     }
 
-    private static Path findOnPath(String executable, String pathEnv) {
-        if (pathEnv == null || pathEnv.isBlank()) {
-            return null;
+    private static String probePython3Pty(Path found) {
+        if (found == null) return "";
+        try {
+            int exit = ProcessSupport.runDiscarded(
+                new ProcessBuilder(found.toString(), "-c", "import pty,fcntl,termios,select,struct"),
+                PYTHON_PROBE_TIMEOUT);
+            return exit == 0 ? found.toString() : "";
+        } catch (IOException | TimeoutException e) {
+            log.debug("探测 python3 PTY 支持失败 {}: {}", found, e.getMessage());
+            return "";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "";
         }
+    }
+
+    private static Path findOnPath(String executable, String pathEnv) {
+        if (pathEnv == null || pathEnv.isBlank()) return null;
         for (String segment : pathEnv.split(Pattern.quote(File.pathSeparator))) {
-            if (segment != null && !segment.isBlank()) {
-                Path candidate = Path.of(segment.strip()).resolve(executable);
-                if (isExecutableFile(candidate)) {
-                    return candidate;
-                }
-            }
+            if (segment == null || segment.isBlank()) continue;
+            Path candidate = Path.of(segment.strip()).resolve(executable);
+            if (isExecutableFile(candidate)) return candidate;
         }
         return null;
     }

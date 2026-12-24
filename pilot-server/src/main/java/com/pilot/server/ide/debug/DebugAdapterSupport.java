@@ -93,16 +93,20 @@ final class DebugAdapterSupport {
     }
 
     static List<String> resolveDapCommand(LaunchDebugRequest req) {
-        if (req.dapCommand() != null && !req.dapCommand().isEmpty()) {
-            List<String> cleaned = req.dapCommand().stream().filter(s -> s != null && !s.isBlank()).toList();
-            if (!cleaned.isEmpty()) {
-                return cleaned;
-            }
-        }
-        if (req.command() != null && !req.command().isBlank()) {
-            return ProcessSupport.shell(req.command().strip());
-        }
+        List<String> explicit = cleanCommandTokens(req.dapCommand());
+        if (!explicit.isEmpty()) return explicit;
+        if (req.command() != null && !req.command().isBlank()) return ProcessSupport.shell(req.command().strip());
         throw new IllegalArgumentException("DAP 模式必须提供 dapCommand 或 command");
+    }
+
+    private static List<String> cleanCommandTokens(List<String> raw) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        List<String> cleaned = new ArrayList<>();
+        for (String token : raw) {
+            if (token == null || token.isBlank()) continue;
+            cleaned.add(token);
+        }
+        return List.copyOf(cleaned);
     }
 
     /** 跨运行时日志断点插值：将模板中的 {expr} 交给求值回调并替换为文本 */
@@ -110,40 +114,46 @@ final class DebugAdapterSupport {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < template.length(); i++) {
             char ch = template.charAt(i);
-            if (ch == '\\' && i + 1 < template.length()
-                && (template.charAt(i + 1) == '{' || template.charAt(i + 1) == '}')) {
+            if (isEscapedBrace(template, i)) {
                 out.append(template.charAt(++i));
-            } else if (ch == '{') {
-                int end = findClosingBrace(template, i + 1);
-                if (end > i) {
-                    EvaluateResult res = evaluator.apply(template.substring(i + 1, end).strip());
-                    out.append(res.ok() ? unquoteText(res.value()) : "<error: " + res.error() + ">");
-                    i = end;
-                } else {
-                    out.append(ch);
-                }
-            } else {
-                out.append(ch);
+                continue;
             }
+            int end = ch == '{' ? findClosingBrace(template, i + 1) : -1;
+            if (end <= i) {
+                out.append(ch);
+                continue;
+            }
+            EvaluateResult res = evaluator.apply(template.substring(i + 1, end).strip());
+            out.append(res.ok() ? unquoteText(res.value()) : "<error: " + res.error() + ">");
+            i = end;
         }
         return out.toString();
+    }
+
+    private static boolean isEscapedBrace(String template, int index) {
+        if (template.charAt(index) != '\\' || index + 1 >= template.length()) return false;
+        char next = template.charAt(index + 1);
+        return next == '{' || next == '}';
     }
 
     private static int findClosingBrace(String text, int start) {
         char quote = 0;
         for (int i = start; i < text.length(); i++) {
             char ch = text.charAt(i);
-            if (quote != 0) {
-                if (ch == '\\') {
-                    i++;
-                } else if (ch == quote) {
-                    quote = 0;
-                }
-            } else if (ch == '"' || ch == '\'') {
-                quote = ch;
-            } else if (ch == '}') {
-                return i;
+            if (quote != 0 && ch == '\\') {
+                i++;
+                continue;
             }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                continue;
+            }
+            if (quote != 0) continue;
+            if (ch == '"' || ch == '\'') {
+                quote = ch;
+                continue;
+            }
+            if (ch == '}') return i;
         }
         return -1;
     }

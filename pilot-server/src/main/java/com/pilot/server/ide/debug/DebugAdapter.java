@@ -257,23 +257,22 @@ public abstract class DebugAdapter implements AutoCloseable {
     }
 
     protected void installInitialBreakpoints(Map<String, List<BreakpointSpec>> raw, Map<Path, String> resolvedToRel) {
-        if (raw == null || raw.isEmpty() || resolvedToRel == null) {
-            return;
-        }
+        if (raw == null || raw.isEmpty() || resolvedToRel == null) return;
         for (Map.Entry<Path, String> entry : resolvedToRel.entrySet()) {
-            List<BreakpointSpec> specs = raw.get(entry.getValue());
-            if (specs == null) {
-                for (Map.Entry<String, List<BreakpointSpec>> candidate : raw.entrySet()) {
-                    if (entry.getValue().equals(candidate.getKey().replace('\\', '/'))) {
-                        specs = candidate.getValue();
-                        break;
-                    }
-                }
-            }
-            if (specs != null) {
-                setBreakpoints(entry.getKey(), entry.getValue(), specs);
-            }
+            List<BreakpointSpec> specs = findBreakpointSpecs(raw, entry.getValue());
+            if (specs == null) continue;
+            setBreakpoints(entry.getKey(), entry.getValue(), specs);
         }
+    }
+
+    private static List<BreakpointSpec> findBreakpointSpecs(Map<String, List<BreakpointSpec>> raw,
+        String relativePath) {
+        List<BreakpointSpec> direct = raw.get(relativePath);
+        if (direct != null) return direct;
+        for (Map.Entry<String, List<BreakpointSpec>> candidate : raw.entrySet()) {
+            if (relativePath.equals(candidate.getKey().replace('\\', '/'))) return candidate.getValue();
+        }
+        return null;
     }
 
     protected void ensureActive() {

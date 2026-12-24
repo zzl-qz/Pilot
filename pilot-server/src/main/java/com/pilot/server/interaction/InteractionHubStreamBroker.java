@@ -88,23 +88,9 @@ class InteractionHubStreamBroker {
         // 快照组装放在重放锁外，避免会话/协调器查询阻塞事件发布
         String snapshotJson = snapshotJsonSupplier.get();
         List<Subscriber> evicted = new ArrayList<>();
-        boolean registered = false;
+        boolean registered;
         synchronized (attentionHistory) {
-            if (!closed.get()) {
-                long latest = eventIds.get();
-                Long parsedLast = parseLastEventId(lastEventId, latest);
-                List<SseFrame> replay = collectReplayFrames(parsedLast);
-                long snapshotWatermark = parsedLast != null && !replay.isEmpty() ? parsedLast : latest;
-                enqueue(subscriber, SseFrame.event(snapshotWatermark, EVENT_SNAPSHOT, snapshotJson));
-                for (SseFrame frame : replay) {
-                    enqueue(subscriber, frame);
-                }
-                if (!subscriber.isClosed()) {
-                    collectOverflowSubscribers(evicted);
-                    subscribers.put(emitter, subscriber);
-                    registered = true;
-                }
-            }
+            registered = registerSubscriberLocked(lastEventId, emitter, subscriber, snapshotJson, evicted);
         }
         // 在锁外完成被驱逐连接的回调清理，避免 Servlet 容器回调引发锁顺序反转
         for (Subscriber oldest : evicted) {
@@ -155,6 +141,23 @@ class InteractionHubStreamBroker {
             closeSubscriber(subscriber, true);
         }
         delivery.shutdownNow();
+        return true;
+    }
+
+    private boolean registerSubscriberLocked(String lastEventId, SseEmitter emitter, Subscriber subscriber,
+        String snapshotJson, List<Subscriber> evicted) {
+        if (closed.get()) return false;
+        long latest = eventIds.get();
+        Long parsedLast = parseLastEventId(lastEventId, latest);
+        List<SseFrame> replay = collectReplayFrames(parsedLast);
+        long snapshotWatermark = parsedLast != null && !replay.isEmpty() ? parsedLast : latest;
+        enqueue(subscriber, SseFrame.event(snapshotWatermark, EVENT_SNAPSHOT, snapshotJson));
+        for (SseFrame frame : replay) {
+            enqueue(subscriber, frame);
+        }
+        if (subscriber.isClosed()) return false;
+        collectOverflowSubscribers(evicted);
+        subscribers.put(emitter, subscriber);
         return true;
     }
 
@@ -216,40 +219,39 @@ class InteractionHubStreamBroker {
 
     private void drain(Subscriber subscriber) {
         try {
-            while (!subscriber.isClosed()) {
-                SseFrame frame = subscriber.getQueue().take();
-                if (frame.isClose() || subscriber.isClosed()) {
-                    break;
-                }
-                sendFrame(subscriber, frame);
-            }
+            drainQueue(subscriber);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
             boolean shouldComplete = subscriber.markClosed();
             subscribers.remove(subscriber.getEmitter(), subscriber);
             subscriber.getQueue().clear();
-            if (shouldComplete) {
-                completeQuietly(subscriber.getEmitter());
-            }
+            if (shouldComplete) completeQuietly(subscriber.getEmitter());
+        }
+    }
+
+    private void drainQueue(Subscriber subscriber) throws InterruptedException {
+        while (!subscriber.isClosed()) {
+            SseFrame frame = subscriber.getQueue().take();
+            if (frame.isClose() || subscriber.isClosed()) break;
+            sendFrame(subscriber, frame);
         }
     }
 
     private void sendFrame(Subscriber subscriber, SseFrame frame) {
         try {
-            if (frame.isHeartbeat()) {
-                subscriber.getEmitter().send(SseEmitter.event().comment(HEARTBEAT_COMMENT));
-            } else {
-                SseEmitter.SseEventBuilder builder = SseEmitter.event();
-                if (frame.getId() >= 0) {
-                    builder.id(Long.toString(frame.getId()));
-                }
-                builder.name(frame.getName()).data(frame.getData());
-                subscriber.getEmitter().send(builder);
-            }
+            SseEmitter.SseEventBuilder event =
+                frame.isHeartbeat() ? SseEmitter.event().comment(HEARTBEAT_COMMENT) : buildEventFrame(frame);
+            subscriber.getEmitter().send(event);
         } catch (IOException | IllegalStateException error) {
             closeSubscriber(subscriber, false);
         }
+    }
+
+    private static SseEmitter.SseEventBuilder buildEventFrame(SseFrame frame) {
+        SseEmitter.SseEventBuilder builder = SseEmitter.event();
+        if (frame.getId() >= 0) builder.id(Long.toString(frame.getId()));
+        return builder.name(frame.getName()).data(frame.getData());
     }
 
     private void sendHeartbeat() {

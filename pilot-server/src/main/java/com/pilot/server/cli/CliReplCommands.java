@@ -5,7 +5,6 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-import com.pilot.kit.util.Checks;
 import com.pilot.server.cli.CliSessionStore.CliSessionRecord;
 import com.pilot.server.cli.CliSessionStore.Compaction;
 import com.pilot.server.tool.CoreWorkspaceTools;
@@ -73,15 +72,10 @@ final class CliReplCommands {
     }
 
     private static void handleRewind(CliReplSession state, String arg) {
-        int turns = 1;
-        if (!arg.isBlank()) {
-            try {
-                turns = Integer.parseInt(arg);
-                Checks.isTrue(turns >= 1, "回退轮数必须大于等于 1");
-            } catch (IllegalArgumentException e) {
-                state.getIo().getOut().println("用法：/rewind [轮数]，例如 /rewind 1");
-                return;
-            }
+        int turns = parseRewindTurns(arg);
+        if (turns < 1) {
+            state.getIo().getOut().println("用法：/rewind [轮数]，例如 /rewind 1");
+            return;
         }
         int before = state.getSession().turns().size();
         if (before == 0) {
@@ -96,6 +90,16 @@ final class CliReplCommands {
                 "已回退 " + dropped + " 轮对话，当前保留 " + state.getSession().turns().size() + " 轮。"));
         } catch (IOException e) {
             state.getIo().getErr().println("回退会话失败：" + e.getMessage());
+        }
+    }
+
+    private static int parseRewindTurns(String arg) {
+        if (arg.isBlank()) return 1;
+        try {
+            int turns = Integer.parseInt(arg);
+            return turns >= 1 ? turns : -1;
+        } catch (NumberFormatException e) {
+            return -1;
         }
     }
 
