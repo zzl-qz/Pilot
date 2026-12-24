@@ -1,8 +1,8 @@
 # Pilot 全仓分层风格重构（断网交接与续跑计划）
 
-> 状态：已验收（`pilot-kit`、`pilot-core`、`pilot-server` 全部 17 波次、前置审计修复与全仓「取反熔断与深嵌套清零」专项全部通过实机全量验收并推送至 `origin/master`） ｜ 更新时间：2026-12-24 10:25+08:00
+> 截至 2026-12-24 12:11（UTC+8），三个 Java 模块的分层重构和中文注释补充均已验收。最新回归共 4,825 项，4,800 项通过，25 项跳过，失败和错误均为 0。步骤 4 记录了审查入口、测试计数差异和两个已复现的问题。
 
-## 一、一句话进展总览
+## 一、分层重构阶段回顾
 
 本轮已按自底向上的分层路线、`E:\aero-mq` 真实风格基准及全仓「取反熔断与深嵌套清零」硬标准，**100% 完成**全仓三个 Java 后端模块（1,440 个主类，含 `package-info.java` 共 1,564 个主源码 `.java` 文件）的分层重构与质量收口，并全部通过 macOS ARM64 JDK 25.0.5 编译、全量 4,833 项单元测试（含实机原生加速库与真实 Chromium E2E）、三大架构/契约守卫、前后端协议单源校验与静态终审，合入 `master` 并推送至 Gitee（`origin/master`）：
 
@@ -43,6 +43,7 @@
 | 全仓取反熔断 (`pilot-core`) | 5 切片（Core-S5/S1/S4/S3/S2，含 `VerificationLoopTracker`）775 文件清零（1,975 -> 0 块），`pilot-core` 2,676/2,676（18 OS/opt-in 跳过）+ 三大守卫 17/17 | `b3a0002e` .. `b80dda8a` |
 | 全仓取反熔断 (`pilot-server`) | 7 切片（Server-S1..S7 含 `agent`）624 文件清零（1,231 -> 0 块），全仓 1,440/1,440 主类 0 命中 | `fb78094c` .. `08e5e0da` |
 | 最终验收修复 | 补回 `AgentRunPreparation` 反射测试兼容方法 `sessionTools`/`reviewTools`（`f405b402`，`WorkProductsApiTest` 4/4）；消除 `PreFlightLocatorTest` 虚拟线程回调顺序竞态（`0933b5de`）；三模块全量 **4,833 跑 / 0 失败 / 0 错误** + 终审风格债/深嵌套全 0 | `f405b402` .. `0933b5de` |
+| 中文注释补充 | 说明三个模块里容易误读的操作顺序、失败处理和边界条件，逐文件核对代码与字面量 | `f0a526b0` .. `fa5ad4f4` |
 
 ---
 
@@ -133,6 +134,46 @@
   - `@RestController` 方法级 `@*Mapping` 间距超限（`>= 180` / `220` 字符）= **0**
   - 全仓控制流深嵌套（`>= 3` 层）= **0 块**，正向大块 `if` 包裹（`>= 4` 行）= **0 块**（`pilot-kit` 41/41、`pilot-core` 775/775、`pilot-server` 624/624 全部 0 命中）
 - [x] 已将本文档状态更新为 `已验收` 并勾选全部待办项，中文提交并推送 `master` 至 `origin`（Gitee；本机仅配置 `origin` 远端，未配置 `github`）
+
+---
+
+### 步骤 4　补齐三个模块的中文注释
+
+本轮从 `2472cb7d` 开始，只改了 1,238 份 Java 主源码的注释和排版。审查时可以从下面三处看起。
+
+- [GeminiGenerateContentAdapter](../../pilot-kit/src/main/java/com/pilot/kit/provider/gemini/GeminiGenerateContentAdapter.java) 解释密钥为什么放进请求头，以及如何避免模型名里的 `models/` 被拼两次。
+- [BrowserToolExecutor](../../pilot-core/src/main/java/com/pilot/core/browser/BrowserToolExecutor.java) 解释点击提交后截图失败时，为什么要先看页面再决定下一步。表单可能已经提交，直接重试会重复操作。
+- [GoalExecutionReviewer](../../pilot-server/src/main/java/com/pilot/server/agent/GoalExecutionReviewer.java) 说明核验期间用户改了要求怎么办，以及如何区分引用编号有误和确实缺少验证。
+
+前后两次都用同一份脚本扫描三个模块的主源码，排除 `package-info.java`。方法头覆盖率不计简单取值和短转发等方法。下表的长方法指方法体至少 15 行，步骤说明按独立成行的中文注释计数。
+
+| 模块 | 修改文件 | 方法头中文说明覆盖率 | 独立步骤说明行数 | 体内没有中文说明的长方法 |
+| --- | ---: | ---: | ---: | ---: |
+| `pilot-kit` | 29 | 22.3% → 84.3% | 28 → 135 | 26 → 0 |
+| `pilot-core` | 658 | 21.2% → 80.8% | 893 → 4,058 | 1,745 → 0 |
+| `pilot-server` | 551 | 19.2% → 71.5% | 594 → 3,335 | 1,343 → 0 |
+| **合计** | **1,238** | **20.3% → 76.6%** | **1,515 → 7,528** | **3,114 → 0** |
+
+另用 JDK 25 的 `javac` 解析全部方法，包括匿名类回调和枚举里的方法。按修改后的实际行数计算，3,944 个长方法都有独立的中文步骤说明。逐一比对 1,564 份 Java 源文件，排除注释和空白后，所有词法单元及其原文都与原提交一致。最长文件为 `ServiceHarness.java`，共 500 行。1,440 份非包说明文件的嵌套、注释格式和接口注解间距检查均通过。
+
+**全量回归与验证范围**
+
+在 macOS ARM64、JDK 25.0.5 上离线运行三模块 Maven 测试。共收集 4,825 项，**4,800 项通过，25 项按平台或配置跳过，失败和错误均为 0**。`pilot-kit` 通过 26 项，`pilot-core` 通过 2,650 项、跳过 18 项，`pilot-server` 通过 2,124 项、跳过 7 项。
+
+其中浏览器集成测试 18 项、真实 Chromium 端到端测试 2 项、原生库一致性测试 2 项、架构及契约检查 17 项均通过。`node scripts/gen-schema.mjs --check` 确认 7 份生成文件一致。路径、命令解释器和工具链查找沿用现有跨平台逻辑，测试模拟了 Windows 和 Linux 的路径与运行环境，本轮未在这两个系统上实机运行。
+
+**测试环境对结果的影响**
+
+本轮从空的 Java 构建目录编译。旧的增量构建还会加载四个已不在源码中的测试类。其中 `GeminiGenerateContentAdapterTest` 换过包名，旧包里的 4 项会重复执行。`DevFlowEngineTest`、`LedgerRecordingMiddlewareTest` 和 `ToolPipelineTest` 早在 `541d8654` 就已删除，旧构建目录里还留着 8 项。步骤 3 的历史记录保留原统计，本轮按现有源码计数。
+
+全量测试使用项目原生库，并移除 Codex 为子进程注入的 Git 配置和随附的 `rg` 路径。保留这两项环境设置时，原提交和本轮都出现 9 项 Git 测试失败和 1 项大文件搜索测试失败。另行关闭原生库、只用外部 `rg` 时，两版也都未通过子目录 `.gitignore` 用例。
+
+**审查中发现的两个问题**
+
+两项都用原提交和本轮源码分别复现，结果一致。本轮只补充说明，保留现有行为。
+
+- [WorkspaceDirectoryDiff.compute](../../pilot-server/src/main/java/com/pilot/server/session/history/WorkspaceDirectoryDiff.java) 在左侧超过 4,000 个文件时跳过右侧扫描。两边各有 4,000 个相同文件时差异为零，增至 4,001 个时误报 100 个删除项。
+- [SubagentServiceRegistry.cancelDescendants](../../pilot-server/src/main/java/com/pilot/server/multi/SubagentServiceRegistry.java) 查第一层时就把更深层的编号记为已访问。在三层子任务的独立测试中，只有第一层收到了取消信号。
 
 ---
 
