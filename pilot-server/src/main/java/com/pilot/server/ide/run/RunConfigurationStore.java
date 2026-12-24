@@ -145,13 +145,11 @@ public class RunConfigurationStore {
                 log.info("已删除自定义运行配置 id={}, resetToAuto={}", targetId, isAuto);
                 return isAuto ? DeleteAction.RESET_TO_AUTO : DeleteAction.DELETED;
             }
-            if (isAuto && !hidden.contains(targetId)) {
-                hidden.add(targetId);
-                writeStateAtomically(file, new StoredState(SCHEMA_VERSION, current.configs(), List.copyOf(hidden)));
-                log.info("已隐藏自动探测运行配置 id={}", targetId);
-                return DeleteAction.HIDDEN;
-            }
-            return DeleteAction.NOT_FOUND;
+            if (!isAuto || hidden.contains(targetId)) return DeleteAction.NOT_FOUND;
+            hidden.add(targetId);
+            writeStateAtomically(file, new StoredState(SCHEMA_VERSION, current.configs(), List.copyOf(hidden)));
+            log.info("已隐藏自动探测运行配置 id={}", targetId);
+            return DeleteAction.HIDDEN;
         }
     }
 

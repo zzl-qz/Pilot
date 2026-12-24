@@ -176,18 +176,18 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
     private void restoreCache() {
         try {
             String saved = store.find(CACHE_KEY).orElse("{}");
-            JsonNode entries = mapper.readTree(saved);
-            for (var property : entries.properties()) {
-                if (cache.size() >= MAX_ENTRIES) {
-                    break;
-                }
-                Report value = mapper.treeToValue(property.getValue(), Report.class);
-                if (value.expiresAt() > clock.millis() && !Report.CHECKING.equals(value.state())) {
-                    cache.put(property.getKey(), value);
-                }
-            }
+            restoreCacheEntries(mapper.readTree(saved));
         } catch (RuntimeException ignored) {
             // 缓存损坏只影响加速，不影响正常任务与下一轮自动验证
+        }
+    }
+
+    private void restoreCacheEntries(JsonNode entries) {
+        for (var property : entries.properties()) {
+            if (cache.size() >= MAX_ENTRIES) break;
+            Report value = mapper.treeToValue(property.getValue(), Report.class);
+            if (value.expiresAt() <= clock.millis() || Report.CHECKING.equals(value.state())) continue;
+            cache.put(property.getKey(), value);
         }
     }
 

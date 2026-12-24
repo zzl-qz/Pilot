@@ -71,53 +71,62 @@ class ModelCapabilityProber {
         List<String> protocols = resolveProtocolOrder(hint, path, metadata);
 
         // 3. 逐协议发送最小结构化工具调用请求，核验服务端真实执行能力
-        int requests = 0;
-        long input = 0;
-        long output = 0;
-        boolean allRejected = true;
+        ProbeStats stats = new ProbeStats();
         for (String protocol : protocols) {
-            Set<NativeCapability> verified = EnumSet.noneOf(NativeCapability.class);
-            List<NativeCapability> candidates = ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol)
-                ? List.of(NativeCapability.WEB_SEARCH, NativeCapability.WEB_FETCH)
-                : List.of(NativeCapability.WEB_SEARCH);
-            for (NativeCapability capability : candidates) {
-                if (isWebSearchExplicitlyUnsupported(metadata, protocol, capability)) {
-                    continue;
-                }
-                HttpResponse<byte[]> response =
-                    send(target, protocol, buildProbePayload(target.model(), protocol, capability));
-                requests++;
-                JsonNode body = read(response);
-                int code = response.statusCode();
-                if (isAbortStatus(code)) {
-                    return new ProbeOutcome(ModelCapabilityDiscovery.Report.UNKNOWN, "", Set.of(),
-                        "服务端验证暂不可用或受账号限制，当前使用 Pilot 工具", requests, input, output);
-                }
-                input += body.path("usage").path("input_tokens").asLong(0);
-                output += body.path("usage").path("output_tokens").asLong(0);
-                if (code >= 200 && code < 300) {
-                    allRejected = false;
-                    if (executed(body, protocol, capability)) {
-                        verified.add(capability);
-                    }
-                } else if (!NativeToolRejectedException.rejected(code, body.toString())) {
-                    allRejected = false;
-                }
-                // 没有该协议路由时无需再探测同一协议的另一个原生工具
-                if (code == 404 || code == 405) {
-                    break;
-                }
-            }
-            if (!verified.isEmpty()) {
-                return new ProbeOutcome(ModelCapabilityDiscovery.Report.VERIFIED, protocol, verified,
-                    "已通过结构化工具执行结果自动验证，优先使用服务端能力", requests, input, output);
-            }
+            ProbeOutcome outcome = probeProtocol(target, metadata, protocol, stats);
+            if (outcome != null) return outcome;
         }
 
         return new ProbeOutcome(
-            allRejected ? ModelCapabilityDiscovery.Report.UNSUPPORTED : ModelCapabilityDiscovery.Report.UNKNOWN, "",
-            Set.of(), allRejected ? "当前接口未接受已适配的原生工具，自动使用 Pilot 工具" : "接口未返回可验证的工具执行结果，自动使用 Pilot 工具",
-            requests, input, output);
+            stats.allRejected ? ModelCapabilityDiscovery.Report.UNSUPPORTED : ModelCapabilityDiscovery.Report.UNKNOWN,
+            "", Set.of(),
+            stats.allRejected ? "当前接口未接受已适配的原生工具，自动使用 Pilot 工具" : "接口未返回可验证的工具执行结果，自动使用 Pilot 工具",
+            stats.requests, stats.input, stats.output);
+    }
+
+    private ProbeOutcome probeProtocol(ModelSettings.Snapshot target, JsonNode metadata, String protocol,
+        ProbeStats stats) throws Exception {
+        Set<NativeCapability> verified = EnumSet.noneOf(NativeCapability.class);
+        List<NativeCapability> candidates = ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol)
+            ? List.of(NativeCapability.WEB_SEARCH, NativeCapability.WEB_FETCH)
+            : List.of(NativeCapability.WEB_SEARCH);
+        for (NativeCapability capability : candidates) {
+            if (isWebSearchExplicitlyUnsupported(metadata, protocol, capability)) continue;
+            HttpResponse<byte[]> response =
+                send(target, protocol, buildProbePayload(target.model(), protocol, capability));
+            stats.requests++;
+            JsonNode body = read(response);
+            int code = response.statusCode();
+            if (isAbortStatus(code)) {
+                return new ProbeOutcome(ModelCapabilityDiscovery.Report.UNKNOWN, "", Set.of(),
+                    "服务端验证暂不可用或受账号限制，当前使用 Pilot 工具", stats.requests, stats.input, stats.output);
+            }
+            stats.input += body.path("usage").path("input_tokens").asLong(0);
+            stats.output += body.path("usage").path("output_tokens").asLong(0);
+            recordCapabilityResult(protocol, capability, code, body, verified, stats);
+            // 没有该协议路由时无需再探测同一协议的另一个原生工具
+            if (code == 404 || code == 405) break;
+        }
+        if (verified.isEmpty()) return null;
+        return new ProbeOutcome(ModelCapabilityDiscovery.Report.VERIFIED, protocol, verified,
+            "已通过结构化工具执行结果自动验证，优先使用服务端能力", stats.requests, stats.input, stats.output);
+    }
+
+    private static void recordCapabilityResult(String protocol, NativeCapability capability, int code, JsonNode body,
+        Set<NativeCapability> verified, ProbeStats stats) {
+        if (code >= 200 && code < 300) {
+            stats.allRejected = false;
+            if (executed(body, protocol, capability)) verified.add(capability);
+            return;
+        }
+        if (!NativeToolRejectedException.rejected(code, body.toString())) stats.allRejected = false;
+    }
+
+    private static class ProbeStats {
+        int requests;
+        long input;
+        long output;
+        boolean allRejected = true;
     }
 
     /** 将配置端点改写为目标协议对应的实际路径，保留原有显式前缀与查询参数 */
@@ -144,18 +153,7 @@ class ModelCapabilityProber {
 
     /** 校验探测响应中是否包含匹配的工具调用与结构化执行结果，排除纯文本伪装 */
     static boolean executed(JsonNode body, String protocol, NativeCapability capability) {
-        if (ModelProtocols.OPENAI_RESPONSES.equals(protocol)) {
-            if ("failed".equals(body.path("status").asString()) || body.hasNonNull("error")) {
-                return false;
-            }
-            for (JsonNode item : body.path("output")) {
-                if ("web_search_call".equals(item.path("type").asString())
-                    && "completed".equals(item.path("status").asString())) {
-                    return true;
-                }
-            }
-            return false;
-        }
+        if (ModelProtocols.OPENAI_RESPONSES.equals(protocol)) return openAiResponsesExecuted(body);
         String name = capability == NativeCapability.WEB_SEARCH ? "web_search" : "web_fetch";
         Set<String> calls = new HashSet<>();
         for (JsonNode block : body.path("content")) {
@@ -165,16 +163,26 @@ class ModelCapabilityProber {
             }
         }
         for (JsonNode block : body.path("content")) {
-            if ((name + "_tool_result").equals(block.path("type").asString())
-                && calls.contains(block.path("tool_use_id").asString())) {
-                JsonNode result = block.path("content");
-                if (capability == NativeCapability.WEB_SEARCH && result.isArray()) {
-                    return true;
-                }
-                if (capability == NativeCapability.WEB_FETCH
-                    && "web_fetch_result".equals(result.path("type").asString())) {
-                    return true;
-                }
+            if (!(name + "_tool_result").equals(block.path("type").asString())
+                || !calls.contains(block.path("tool_use_id").asString())) {
+                continue;
+            }
+            JsonNode result = block.path("content");
+            if (capability == NativeCapability.WEB_SEARCH && result.isArray()) return true;
+            if (capability == NativeCapability.WEB_FETCH
+                && "web_fetch_result".equals(result.path("type").asString())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean openAiResponsesExecuted(JsonNode body) {
+        if ("failed".equals(body.path("status").asString()) || body.hasNonNull("error")) return false;
+        for (JsonNode item : body.path("output")) {
+            if ("web_search_call".equals(item.path("type").asString())
+                && "completed".equals(item.path("status").asString())) {
+                return true;
             }
         }
         return false;
@@ -221,13 +229,7 @@ class ModelCapabilityProber {
         throws Exception {
         HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint(target.endpoint(), protocol)).timeout(timeout)
             .header("Accept", "application/json");
-        if (target.hasApiKey()) {
-            builder.header("Authorization", "Bearer " + target.apiKey());
-            // 仅发送到同一用户配置站点，不跟随重定向、不使用元数据给出的第三方 URL
-            if (ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol) || ModelProtocols.MODELS.equals(protocol)) {
-                builder.header("x-api-key", target.apiKey());
-            }
-        }
+        applyAuthHeaders(builder, target, protocol);
         builder.header("anthropic-version", "2023-06-01");
         if (body == null) {
             builder.GET();
@@ -241,6 +243,15 @@ class ModelCapabilityProber {
         } catch (InterruptedException | TimeoutException failure) {
             pending.cancel(true);
             throw failure;
+        }
+    }
+
+    private static void applyAuthHeaders(HttpRequest.Builder builder, ModelSettings.Snapshot target, String protocol) {
+        if (!target.hasApiKey()) return;
+        builder.header("Authorization", "Bearer " + target.apiKey());
+        // 仅发送到同一用户配置站点，不跟随重定向、不使用元数据给出的第三方 URL
+        if (ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol) || ModelProtocols.MODELS.equals(protocol)) {
+            builder.header("x-api-key", target.apiKey());
         }
     }
 

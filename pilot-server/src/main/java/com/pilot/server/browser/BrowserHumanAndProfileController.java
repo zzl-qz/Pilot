@@ -107,14 +107,16 @@ public class BrowserHumanAndProfileController {
     @GetMapping("/sessions/{id}/browser/downloads")
     public Map<String, Object> listDownloads(@PathVariable String id) {
         SessionLookup.require(sessions, id);
-        List<BrowserProfileService.DownloadRecord> items = profiles.listDownloads(id);
-        if (Boolean.TRUE.equals(browser.status(id).get("available"))) {
-            Map<String, Object> reply = browser.userAction(id, "", "list_downloads", Map.of());
-            if (Boolean.TRUE.equals(reply.get("ok"))) {
-                items = profiles.mergeSidecarDownloadsJson(id, str(reply.get("text")));
-            }
-        }
+        List<BrowserProfileService.DownloadRecord> items = mergeLiveDownloads(id, profiles.listDownloads(id));
         return Map.of("ok", true, "downloads", items, "count", items.size());
+    }
+
+    private List<BrowserProfileService.DownloadRecord> mergeLiveDownloads(String id,
+        List<BrowserProfileService.DownloadRecord> items) {
+        if (!Boolean.TRUE.equals(browser.status(id).get("available"))) return items;
+        Map<String, Object> reply = browser.userAction(id, "", "list_downloads", Map.of());
+        if (!Boolean.TRUE.equals(reply.get("ok"))) return items;
+        return profiles.mergeSidecarDownloadsJson(id, str(reply.get("text")));
     }
 
     /** 安全保存页面 http(s) 图片到会话下载目录并记入下载抽屉 */
@@ -130,13 +132,12 @@ public class BrowserHumanAndProfileController {
             Object> res = unwrapReply(browser.userAction(id, "", "save_image",
                 Map.of("imageUrl", imageUrl, "browserHome", profiles.browserHomeDirectory().toString(), "downloadsDir",
                     profiles.sessionDownloadsDir(id).toString())));
-        if (Boolean.TRUE.equals(res.get("ok"))) {
-            long bytes = res.get("bytes") instanceof Number n ? n.longValue() : 0L;
-            profiles.recordDownload(id,
-                new BrowserProfileService.DownloadRecord("img-" + Instant.now().toEpochMilli(),
-                    str(res.get("filename")), imageUrl, str(res.get("path")), bytes, str(res.get("mime")), "completed",
-                    "allowed", "图片安全校验通过", Instant.now().toString()));
-        }
+        if (!Boolean.TRUE.equals(res.get("ok"))) return res;
+        long bytes = res.get("bytes") instanceof Number n ? n.longValue() : 0L;
+        profiles.recordDownload(id,
+            new BrowserProfileService.DownloadRecord("img-" + Instant.now().toEpochMilli(),
+                str(res.get("filename")), imageUrl, str(res.get("path")), bytes, str(res.get("mime")), "completed",
+                "allowed", "图片安全校验通过", Instant.now().toString()));
         return res;
     }
 
@@ -152,44 +153,50 @@ public class BrowserHumanAndProfileController {
             .orElse(pending.isEmpty() ? null : pending.getFirst());
         String target = matched != null ? matched.browserSessionId() : id;
 
-        String profileId = "";
-        boolean stateSaved = false;
-        boolean siteBound = false;
-        String boundHost = "";
-        if (!rawProfile.isEmpty()) {
-            profileId = withProfileErrors(() -> profiles.requireExistingProfileId(rawProfile));
-            stateSaved = Boolean.TRUE.equals(browser
-                .userAction(id, target, "export_profile_state",
-                    Map.of("profileId", profileId, "browserHome", profiles.browserHomeDirectory().toString()))
-                .get("ok"));
-            profiles.setActiveProfile(profileId);
-            if (body != null && Boolean.TRUE.equals(body.get("bindSite"))) {
-                boundHost = List
-                    .of(str(body.get("host")), matched == null ? "" : matched.url(), str(browser.status(id).get("url")))
-                    .stream().map(BrowserProfileService::normalizeHost).filter(s -> !s.isEmpty()).findFirst()
-                    .orElse("");
-                if (!boundHost.isEmpty()) {
-                    profiles.bindSite(profileId, boundHost);
-                    siteBound = true;
-                }
-            }
-        }
+        ProfileResumeOutcome outcome = applyProfileOnResume(id, target, rawProfile, body, matched);
 
         String userNote = body == null ? "" : str(body.get("note"));
         String note = userNote;
-        if (!profileId.isEmpty()) {
-            String suffix = (stateSaved ? "已保存账号档案 " : "使用账号档案 ") + profileId + " 并继续当前标签";
+        if (!outcome.profileId.isEmpty()) {
+            String suffix = (outcome.stateSaved ? "已保存账号档案 " : "使用账号档案 ") + outcome.profileId + " 并继续当前标签";
             note = userNote.isEmpty() ? suffix : userNote + "（" + suffix + "）";
         }
         boolean resolved =
             handoffs == null ? Boolean.TRUE.equals(browser.resumeHandoff(id, target, note).get("resolved"))
                 : handoffs.resume(target, note);
-        if (!resolved && handoffs != null && target.equals(id)) {
-            browser.setPaused(id, false);
-        }
-        return Map.of("ok", true, "handoffId", handoffId, "resolved", resolved, "profileId", profileId, "stateSaved",
-            stateSaved, "siteBound", siteBound, "boundHost", boundHost, "handoffs",
-            handoffs == null ? List.of() : handoffs.pending(id));
+        if (!resolved && handoffs != null && target.equals(id)) browser.setPaused(id, false);
+        return Map.of("ok", true, "handoffId", handoffId, "resolved", resolved, "profileId", outcome.profileId,
+            "stateSaved", outcome.stateSaved, "siteBound", outcome.siteBound, "boundHost", outcome.boundHost,
+            "handoffs", handoffs == null ? List.of() : handoffs.pending(id));
+    }
+
+    private ProfileResumeOutcome applyProfileOnResume(String id, String target, String rawProfile,
+        Map<String, Object> body, BrowserHandoffBroker.PendingHandoff matched) {
+        ProfileResumeOutcome outcome = new ProfileResumeOutcome();
+        if (rawProfile.isEmpty()) return outcome;
+        outcome.profileId = withProfileErrors(() -> profiles.requireExistingProfileId(rawProfile));
+        outcome.stateSaved = Boolean.TRUE.equals(browser
+            .userAction(id, target, "export_profile_state",
+                Map.of("profileId", outcome.profileId, "browserHome", profiles.browserHomeDirectory().toString()))
+            .get("ok"));
+        profiles.setActiveProfile(outcome.profileId);
+        if (body == null || !Boolean.TRUE.equals(body.get("bindSite"))) return outcome;
+        String boundHost = List
+            .of(str(body.get("host")), matched == null ? "" : matched.url(), str(browser.status(id).get("url")))
+            .stream().map(BrowserProfileService::normalizeHost).filter(s -> !s.isEmpty()).findFirst()
+            .orElse("");
+        if (boundHost.isEmpty()) return outcome;
+        profiles.bindSite(outcome.profileId, boundHost);
+        outcome.siteBound = true;
+        outcome.boundHost = boundHost;
+        return outcome;
+    }
+
+    private static class ProfileResumeOutcome {
+        String profileId = "";
+        boolean stateSaved;
+        boolean siteBound;
+        String boundHost = "";
     }
 
     private static <T> T withProfileErrors(Supplier<T> action) {

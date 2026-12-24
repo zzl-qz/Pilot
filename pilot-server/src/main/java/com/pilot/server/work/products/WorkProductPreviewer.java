@@ -71,20 +71,20 @@ final class WorkProductPreviewer {
     /** 规范化内联产物文件名，拦截控制字符与路径穿越，并补齐默认 Markdown 扩展名。 */
     static String sanitizeInlineFilename(String rawFilename, String artifactKind) {
         String candidate = Copies.trimmed(rawFilename);
-        if (candidate.isEmpty()) {
-            candidate = switch (artifactKind) {
-                case WorkProductService.ARTIFACT_IMPLEMENTATION_PLAN -> "implementation-plan.md";
-                case WorkProductService.ARTIFACT_WALKTHROUGH -> "walkthrough.md";
-                case WorkProductService.ARTIFACT_TASK_LIST -> "task-list.md";
-                default -> "artifact.md";
-            };
-        }
+        if (candidate.isEmpty()) candidate = defaultInlineFilename(artifactKind);
         String base = Path.of(candidate.replace('\\', '/')).getFileName().toString();
         Checks.isTrue(base.chars().noneMatch(Character::isISOControl) && !base.contains(".."), "文件名非法");
-        if (!MEDIA_TYPES.containsKey(FileNames.extension(base))) {
-            base = base + ".md";
-        }
+        if (!MEDIA_TYPES.containsKey(FileNames.extension(base))) base = base + ".md";
         return base;
+    }
+
+    private static String defaultInlineFilename(String artifactKind) {
+        return switch (artifactKind) {
+            case WorkProductService.ARTIFACT_IMPLEMENTATION_PLAN -> "implementation-plan.md";
+            case WorkProductService.ARTIFACT_WALKTHROUGH -> "walkthrough.md";
+            case WorkProductService.ARTIFACT_TASK_LIST -> "task-list.md";
+            default -> "artifact.md";
+        };
     }
 
     /** 按成果文件扩展名将快照字节流渲染为受限长度的预览对象。 */

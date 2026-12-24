@@ -286,14 +286,12 @@ final class ModelRuntimeResolver {
             }
             return actual.effort().isBlank() ? "auto" : actual.effort();
         }
-        if (ModelProtocols.OPENAI_RESPONSES.equals(wire) && requestedEffort(options).isBlank()
-            && ModelProfile.PROVIDER_OPENAI.equals(adapter.provider())) {
-            String fallback = DiscoveredModelClient.resolveOpenAiReasoningEffort(model, options, true);
-            if (!fallback.isBlank()) {
-                return fallback;
-            }
+        if (!ModelProtocols.OPENAI_RESPONSES.equals(wire) || !requestedEffort(options).isBlank()
+            || !ModelProfile.PROVIDER_OPENAI.equals(adapter.provider())) {
+            return adapter.effectiveEffort();
         }
-        return adapter.effectiveEffort();
+        String fallback = DiscoveredModelClient.resolveOpenAiReasoningEffort(model, options, true);
+        return fallback.isBlank() ? adapter.effectiveEffort() : fallback;
     }
 
     /** 当所选协议仅支持关闭思考时，将显式思考配置规范为 off 后再落盘 */

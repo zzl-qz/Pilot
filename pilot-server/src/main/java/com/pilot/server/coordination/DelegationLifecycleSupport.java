@@ -109,26 +109,25 @@ class DelegationLifecycleSupport {
             () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, master.id(), null,
                 "主会话活跃委派数已达上限（" + SessionDelegationService.MAX_ACTIVE_DELEGATIONS_PER_MASTER + "）"));
 
-        String targetWorkspace = master.workspace();
-        Path createdWorktree = null;
-        boolean isolated = false;
-        if (request.isolatedWorktree()) {
-            GitWorktrees wt = worktrees.get();
-            Checks.isTrue(wt != null && master.workspace() != null && !master.workspace().isBlank(),
-                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, master.id(), null,
-                    "无法启用隔离 worktree：主会话未绑定工作区或工作树服务不可用"));
-            Path repoPath = Path.of(master.workspace());
-            Checks.isTrue(wt.isGitRepository(repoPath),
-                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, master.id(), null,
-                    "当前工作区不是 Git 仓库，无法启用隔离 worktree：" + master.workspace()));
-            GitWorktrees.Created created = wt.create(repoPath, "HEAD");
-            targetWorkspace = created.path();
-            createdWorktree = Path.of(created.path());
-            isolated = true;
-        }
+        GitWorktrees.Created created = request.isolatedWorktree() ? createIsolatedWorktree(master) : null;
+        boolean isolated = created != null;
+        String targetWorkspace = isolated ? created.path() : master.workspace();
+        Path createdWorktree = isolated ? Path.of(created.path()) : null;
         String workerTitle = DelegationPromptSupport.deriveSessionTitle(request.title(), request.objective());
         Session worker = sessions.createSession(workerTitle, targetWorkspace, master.projectId(), false, null);
         return new WorkerTarget(worker, Copies.trimmed(targetWorkspace), isolated, true, createdWorktree);
+    }
+
+    private GitWorktrees.Created createIsolatedWorktree(Session master) {
+        GitWorktrees wt = worktrees.get();
+        Checks.isTrue(wt != null && master.workspace() != null && !master.workspace().isBlank(),
+            () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, master.id(), null,
+                "无法启用隔离 worktree：主会话未绑定工作区或工作树服务不可用"));
+        Path repoPath = Path.of(master.workspace());
+        Checks.isTrue(wt.isGitRepository(repoPath),
+            () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, master.id(), null,
+                "当前工作区不是 Git 仓库，无法启用隔离 worktree：" + master.workspace()));
+        return wt.create(repoPath, "HEAD");
     }
 
     SessionDelegation createDelegationSafely(Session master, WorkerTarget target, DispatchRequest request) {
@@ -226,12 +225,11 @@ class DelegationLifecycleSupport {
             log.debug("回滚未生效的委派会话 {} 失败：{}", target.getWorker().id(), e.getMessage());
         }
         GitWorktrees wt = worktrees.get();
-        if (target.getCreatedWorktree() != null && wt != null) {
-            try {
-                wt.remove(target.getCreatedWorktree(), true);
-            } catch (RuntimeException e) {
-                log.debug("回滚未生效的隔离 worktree {} 失败：{}", target.getCreatedWorktree(), e.getMessage());
-            }
+        if (target.getCreatedWorktree() == null || wt == null) return;
+        try {
+            wt.remove(target.getCreatedWorktree(), true);
+        } catch (RuntimeException e) {
+            log.debug("回滚未生效的隔离 worktree {} 失败：{}", target.getCreatedWorktree(), e.getMessage());
         }
     }
 

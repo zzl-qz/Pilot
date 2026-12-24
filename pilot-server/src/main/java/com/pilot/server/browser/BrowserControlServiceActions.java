@@ -139,16 +139,7 @@ class BrowserControlServiceActions {
         if (event.eventKind() == BrowserHandoffBroker.EventKind.REQUESTED) {
             runtime.setInteractionsPaused(target, true);
             streamHub.submitControl(() -> runtime.clearOverlay(target));
-            BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(sessionId);
-            if (state != null) {
-                synchronized (state) {
-                    if (!target.equals(state.activeLane)) {
-                        String previous = state.activeLane;
-                        state.activeLane = target;
-                        streamHub.switchMirrorLane(state, previous, target);
-                    }
-                }
-            }
+            switchLaneOnHandoffRequested(sessionId, target);
         } else {
             BrowserHandoffBroker broker = handoffsSupplier.get();
             if (broker == null || broker.pendingForBrowser(target).isEmpty()) {
@@ -158,14 +149,24 @@ class BrowserControlServiceActions {
             }
         }
         BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(sessionId);
-        if (state != null) {
-            String eventType = switch (event.eventKind()) {
-                case REQUESTED -> "requested";
-                case RESUMED -> "resumed";
-                case CANCELLED -> "cancelled";
-            };
-            streamHub.broadcast(state, "handoff", handoffSnapshotJson(sessionId, eventType, handoff, event.note()));
-            streamHub.broadcast(state, "state", statePayload(sessionId));
+        if (state == null) return;
+        String eventType = switch (event.eventKind()) {
+            case REQUESTED -> "requested";
+            case RESUMED -> "resumed";
+            case CANCELLED -> "cancelled";
+        };
+        streamHub.broadcast(state, "handoff", handoffSnapshotJson(sessionId, eventType, handoff, event.note()));
+        streamHub.broadcast(state, "state", statePayload(sessionId));
+    }
+
+    private void switchLaneOnHandoffRequested(String sessionId, String target) {
+        BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(sessionId);
+        if (state == null) return;
+        synchronized (state) {
+            if (target.equals(state.activeLane)) return;
+            String previous = state.activeLane;
+            state.activeLane = target;
+            streamHub.switchMirrorLane(state, previous, target);
         }
     }
 
@@ -228,22 +229,20 @@ class BrowserControlServiceActions {
 
     Map<String, Object> stopControl(String sessionId, String targetBrowserSessionId) {
         String target = resolveTargetBrowserSession(sessionId, targetBrowserSessionId);
-        if (target == null) {
-            return Map.of("ok", false, "error", FOREIGN_LANE_ERROR);
-        }
+        if (target == null) return Map.of("ok", false, "error", FOREIGN_LANE_ERROR);
         runtime.stopControl(target);
+        Map<String, Object> result = Map.of("ok", true, "browserSessionId", target, "paused", true, "agentControlled", false);
         BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(sessionId);
-        if (state != null) {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("event", "control-stopped");
-            body.put("session", target);
-            body.put("browserSessionId", target);
-            body.put("agentControlled", false);
-            body.put("controlStatus", "");
-            streamHub.broadcast(state, "control-stopped", mapper.writeValueAsString(body));
-            streamHub.broadcast(state, "state", statePayload(sessionId));
-        }
-        return Map.of("ok", true, "browserSessionId", target, "paused", true, "agentControlled", false);
+        if (state == null) return result;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("event", "control-stopped");
+        body.put("session", target);
+        body.put("browserSessionId", target);
+        body.put("agentControlled", false);
+        body.put("controlStatus", "");
+        streamHub.broadcast(state, "control-stopped", mapper.writeValueAsString(body));
+        streamHub.broadcast(state, "state", statePayload(sessionId));
+        return result;
     }
 
     Map<String, Object> stopLane(String sessionId, String lane) {
@@ -349,18 +348,15 @@ class BrowserControlServiceActions {
     }
 
     private String resolveLaneTarget(String sessionId, String cleanLane) {
-        if (cleanLane.equals(sessionId)) {
-            return sessionId;
-        }
+        if (cleanLane.equals(sessionId)) return sessionId;
         if (cleanLane.contains("::browser::")) {
             return sessionId.equals(runtime.parentSessionOf(cleanLane)) ? cleanLane : null;
         }
         List<BrowserRuntime.LaneInfo> lanes = runtime.activeLanes(sessionId);
-        if (lanes != null) {
-            for (BrowserRuntime.LaneInfo info : lanes) {
-                if (cleanLane.equals(info.browserSessionId()) || cleanLane.equals(info.agentId())) {
-                    return info.browserSessionId();
-                }
+        if (lanes == null) return sessionId;
+        for (BrowserRuntime.LaneInfo info : lanes) {
+            if (cleanLane.equals(info.browserSessionId()) || cleanLane.equals(info.agentId())) {
+                return info.browserSessionId();
             }
         }
         return sessionId;
@@ -371,12 +367,11 @@ class BrowserControlServiceActions {
             return resolveTargetBrowserSession(sessionId, requestedBrowserSessionId);
         }
         BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(sessionId);
-        if (state != null) {
-            synchronized (state) {
-                for (Map.Entry<String, JsonNode> entry : state.laneTabs.entrySet()) {
-                    if (BrowserControlServiceNavState.containsTabId(entry.getValue(), cleanTabId)) {
-                        return entry.getKey();
-                    }
+        if (state == null) return activeLaneOf(sessionId);
+        synchronized (state) {
+            for (Map.Entry<String, JsonNode> entry : state.laneTabs.entrySet()) {
+                if (BrowserControlServiceNavState.containsTabId(entry.getValue(), cleanTabId)) {
+                    return entry.getKey();
                 }
             }
         }

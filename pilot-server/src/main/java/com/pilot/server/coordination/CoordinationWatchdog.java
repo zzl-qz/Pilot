@@ -113,12 +113,7 @@ public class CoordinationWatchdog {
         Instant now = clock.instant();
         long effectiveIntervalMs = currentIntervalMs();
         synchronized (stateLock) {
-            if (lastScheduledPatrolAt != null) {
-                Duration elapsed = Duration.between(lastScheduledPatrolAt, now);
-                if (!elapsed.isNegative() && elapsed.toMillis() < effectiveIntervalMs) {
-                    return;
-                }
-            }
+            if (withinPatrolCooldown(now, effectiveIntervalMs)) return;
             lastScheduledPatrolAt = now;
         }
         try {
@@ -126,6 +121,12 @@ public class CoordinationWatchdog {
         } catch (RuntimeException e) {
             log.warn("协调看门狗巡检失败", e);
         }
+    }
+
+    private boolean withinPatrolCooldown(Instant now, long effectiveIntervalMs) {
+        if (lastScheduledPatrolAt == null) return false;
+        Duration elapsed = Duration.between(lastScheduledPatrolAt, now);
+        return !elapsed.isNegative() && elapsed.toMillis() < effectiveIntervalMs;
     }
 
     /** 立即触发一次完整巡检并返回最新巡检记录。 */
@@ -238,21 +239,22 @@ public class CoordinationWatchdog {
     private Set<ScopeTarget> collectEventTargets(List<String> affectedWorkspaces) {
         Set<ScopeTarget> targets = new LinkedHashSet<>();
         Set<String> coveredDirs = new LinkedHashSet<>();
-        if (delegations != null) {
-            for (SessionDelegation item : delegations.listActive()) {
-                String dir = item.workspace().isBlank() ? null : item.workspace();
-                targets.add(new ScopeTarget(item.projectId(), item.masterSessionId(), dir));
-                if (dir != null) {
-                    coveredDirs.add(dir);
-                }
-            }
-        }
+        collectActiveDelegationTargets(targets, coveredDirs);
         for (String workspace : affectedWorkspaces) {
             if (workspace != null && !workspace.isBlank() && !coveredDirs.contains(workspace)) {
                 targets.add(new ScopeTarget(null, "watchdog", workspace));
             }
         }
         return targets;
+    }
+
+    private void collectActiveDelegationTargets(Set<ScopeTarget> targets, Set<String> coveredDirs) {
+        if (delegations == null) return;
+        for (SessionDelegation item : delegations.listActive()) {
+            String dir = item.workspace().isBlank() ? null : item.workspace();
+            targets.add(new ScopeTarget(item.projectId(), item.masterSessionId(), dir));
+            if (dir != null) coveredDirs.add(dir);
+        }
     }
 
     private void publishQuietly(WorkspaceEventDraft draft) {

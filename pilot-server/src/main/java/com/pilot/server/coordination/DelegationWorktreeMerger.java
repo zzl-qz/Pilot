@@ -85,13 +85,13 @@ final class DelegationWorktreeMerger {
         List<String> conflictFiles = collectUnmergedFiles(masterTop);
         boolean mergeInProgress =
             runGit(masterTop, List.of("rev-parse", "--verify", "-q", "MERGE_HEAD")).getExitCode() == 0;
-        if (mergeInProgress || !conflictFiles.isEmpty()) {
-            abortMergeCleanly(masterTop);
-            String summary = "合并分支 " + workerBranch + " 至 " + targetBranch + " 存在 " + conflictFiles.size()
-                + " 个冲突文件，已自动执行 git merge --abort 恢复主工作区干净状态";
-            return new WorktreeMergeOutcome(false, workerBranch, targetBranch, summary, conflictFiles);
+        if (!mergeInProgress && conflictFiles.isEmpty()) {
+            throw new IllegalStateException("合并分支失败：" + firstGitError(mergeRes.getOutput(), "git merge 失败"));
         }
-        throw new IllegalStateException("合并分支失败：" + firstGitError(mergeRes.getOutput(), "git merge 失败"));
+        abortMergeCleanly(masterTop);
+        String summary = "合并分支 " + workerBranch + " 至 " + targetBranch + " 存在 " + conflictFiles.size()
+            + " 个冲突文件，已自动执行 git merge --abort 恢复主工作区干净状态";
+        return new WorktreeMergeOutcome(false, workerBranch, targetBranch, summary, conflictFiles);
     }
 
     private static Path resolveGitTopLevel(Path dir, String label) {

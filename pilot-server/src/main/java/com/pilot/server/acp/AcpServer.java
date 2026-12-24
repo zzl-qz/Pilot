@@ -82,26 +82,30 @@ public class AcpServer implements AutoCloseable {
         BufferedInputStream buffered =
             in instanceof BufferedInputStream existing ? existing : new BufferedInputStream(in);
         try {
-            while (!closed.get()) {
-                AcpProtocol.Frame frame;
-                try {
-                    frame = AcpProtocol.readFrame(buffered);
-                } catch (AcpProtocol.RpcException e) {
-                    writeSafely(out, AcpProtocol.errorResponse(null, e.code(), e.getMessage(), e.data()));
-                    continue;
-                }
-                if (frame == null) {
-                    eofReached = true;
-                    break;
-                }
-                activeFraming = frame.framing();
-                processFrame(frame.payload(), out);
-            }
+            serveLoop(buffered, out);
         } finally {
             eofReached = true;
             failAllPendingClientRequests("ACP input stream closed");
             drainActivePrompts();
             close();
+        }
+    }
+
+    private void serveLoop(BufferedInputStream buffered, OutputStream out) throws IOException {
+        while (!closed.get()) {
+            AcpProtocol.Frame frame;
+            try {
+                frame = AcpProtocol.readFrame(buffered);
+            } catch (AcpProtocol.RpcException e) {
+                writeSafely(out, AcpProtocol.errorResponse(null, e.code(), e.getMessage(), e.data()));
+                continue;
+            }
+            if (frame == null) {
+                eofReached = true;
+                break;
+            }
+            activeFraming = frame.framing();
+            processFrame(frame.payload(), out);
         }
     }
 

@@ -149,15 +149,12 @@ class ModelClientFailover implements ModelClient {
         if (RETRYABLE_FAILOVER_KINDS.contains(kind)) {
             return true;
         }
-        if (failure instanceof ModelClientException mce) {
-            int status = mce.statusCode();
-            if (status == 400 || status == 422) {
-                return false;
-            }
-            if (FAILOVER_HTTP_STATUSES.contains(status) || status >= 500) {
-                return true;
-            }
+        if (!(failure instanceof ModelClientException mce)) {
+            return ModelFailureSignals.billingOrQuota(failure.getMessage());
         }
+        int status = mce.statusCode();
+        if (status == 400 || status == 422) return false;
+        if (FAILOVER_HTTP_STATUSES.contains(status) || status >= 500) return true;
         return ModelFailureSignals.billingOrQuota(failure.getMessage());
     }
 
@@ -189,12 +186,9 @@ class ModelClientFailover implements ModelClient {
         if (fromPrimary != null) {
             candidates.addAll(fromPrimary);
         }
-        if (activeTargetSnapshot != null) {
-            List<ModelProfileStore.FallbackTarget> fromActive = provider.fallbackTargets(activeTargetSnapshot);
-            if (fromActive != null) {
-                candidates.addAll(fromActive);
-            }
-        }
+        if (activeTargetSnapshot == null) return candidates;
+        List<ModelProfileStore.FallbackTarget> fromActive = provider.fallbackTargets(activeTargetSnapshot);
+        if (fromActive != null) candidates.addAll(fromActive);
         return candidates;
     }
 
@@ -216,40 +210,39 @@ class ModelClientFailover implements ModelClient {
     private ModelResponse callWithOptionalFailback(Function<ModelClient, ModelResponse> invocation,
         AtomicBoolean emitted) {
         ModelClient activeBackup = backup;
-        if (activeBackup == null) {
-            return invocation.apply(primarySupplier.get());
-        }
-        if (allowFailback && provider.clock().millis() >= nextFailbackProbeMs) {
-            ModelClient primary = primarySupplier.get();
-            try {
-                ModelResponse recovered = invocation.apply(primary);
-                synchronized (this) {
-                    if (backup == activeBackup) {
-                        backup = null;
-                        activeTargetSnapshot = null;
-                        triedTargets.clear();
-                        allowFailback = false;
-                        log.info("主模型已恢复健康，本次运行自动切回主模型");
-                    }
-                }
-                return recovered;
-            } catch (RuntimeException probeFailure) {
-                ModelProfile primaryProfile = primary.profile();
-                // 主模型回探已流出局部增量后绝不再改用备模型重放，避免前后两段流式输出拼接串台
-                if ((emitted != null && emitted.get()) || !isFailoverEligible(probeFailure, primaryProfile)) {
-                    throw probeFailure;
-                }
-                synchronized (this) {
-                    if (backup == activeBackup) {
-                        allowFailback = isTransientFailbackEligible(probeFailure, primaryProfile);
-                        nextFailbackProbeMs =
-                            provider.clock().millis() + Math.max(0L, provider.failbackCooldown().toMillis());
-                    }
-                }
-                log.debug("主模型冷却期探测仍未恢复，继续使用备用预设：{}", probeFailure.getMessage());
+        if (activeBackup == null) return invocation.apply(primarySupplier.get());
+        if (!allowFailback || provider.clock().millis() < nextFailbackProbeMs) return invocation.apply(activeBackup);
+        ModelClient primary = primarySupplier.get();
+        try {
+            ModelResponse recovered = invocation.apply(primary);
+            markPrimaryRecovered(activeBackup);
+            return recovered;
+        } catch (RuntimeException probeFailure) {
+            ModelProfile primaryProfile = primary.profile();
+            // 主模型回探已流出局部增量后绝不再改用备模型重放，避免前后两段流式输出拼接串台
+            if ((emitted != null && emitted.get()) || !isFailoverEligible(probeFailure, primaryProfile)) {
+                throw probeFailure;
             }
+            recordFailbackProbeFailure(activeBackup, probeFailure, primaryProfile);
+            log.debug("主模型冷却期探测仍未恢复，继续使用备用预设：{}", probeFailure.getMessage());
         }
         return invocation.apply(activeBackup);
+    }
+
+    private synchronized void markPrimaryRecovered(ModelClient activeBackup) {
+        if (backup != activeBackup) return;
+        backup = null;
+        activeTargetSnapshot = null;
+        triedTargets.clear();
+        allowFailback = false;
+        log.info("主模型已恢复健康，本次运行自动切回主模型");
+    }
+
+    private synchronized void recordFailbackProbeFailure(ModelClient activeBackup, RuntimeException probeFailure,
+        ModelProfile primaryProfile) {
+        if (backup != activeBackup) return;
+        allowFailback = isTransientFailbackEligible(probeFailure, primaryProfile);
+        nextFailbackProbeMs = provider.clock().millis() + Math.max(0L, provider.failbackCooldown().toMillis());
     }
 
     private static ModelFailureKind classifyFailure(Throwable failure, ModelProfile profile) {

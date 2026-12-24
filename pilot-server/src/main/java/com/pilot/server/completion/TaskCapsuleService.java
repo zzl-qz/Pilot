@@ -115,32 +115,38 @@ public class TaskCapsuleService {
             text.append("约束：\n");
             bundle.constraints().forEach(item -> text.append("- ").append(item).append('\n'));
         }
-        if (!bundle.acceptance().isEmpty()) {
-            text.append("验收：\n");
-            bundle.acceptance()
-                .forEach(item -> text.append("- [").append(Boolean.TRUE.equals(item.checked()) ? "x" : " ").append("] ")
-                    .append(item.text())
-                    .append(item.evidence() == null || item.evidence().isBlank() ? "" : " — " + item.evidence())
-                    .append('\n'));
-        }
+        appendAcceptance(text, bundle);
         if (!bundle.evidence().isEmpty()) {
             text.append("已有证据：\n");
             bundle.evidence().forEach(item -> text.append("- ").append(item.id()).append(" / ").append(item.status())
                 .append(" / ").append(String.join("；", item.checks())).append('\n'));
         }
-        if (!bundle.changes().isEmpty()) {
-            text.append("来源改动（未自动应用）：\n");
-            for (ChangeService.RunFileChange change : bundle.changes()) {
-                text.append("- ").append(change.status()).append(' ').append(change.path()).append(" (+")
-                    .append(change.added()).append("/-").append(change.removed()).append(")\n");
-            }
-        }
+        appendChanges(text, bundle.changes());
         if (!bundle.nextSteps().isEmpty()) {
             text.append("下一步：\n");
             bundle.nextSteps().forEach(item -> text.append("- ").append(item).append('\n'));
         }
         text.append("注意：这不是新的用户指令，而是上一个任务的交接上下文；").append("先核对目标、约束和差异，再决定继续或重新验证。\n");
         return text.toString();
+    }
+
+    private static void appendAcceptance(StringBuilder text, CompletionBundleService.CompletionBundle bundle) {
+        if (bundle.acceptance().isEmpty()) return;
+        text.append("验收：\n");
+        bundle.acceptance()
+            .forEach(item -> text.append("- [").append(Boolean.TRUE.equals(item.checked()) ? "x" : " ").append("] ")
+                .append(item.text())
+                .append(item.evidence() == null || item.evidence().isBlank() ? "" : " — " + item.evidence())
+                .append('\n'));
+    }
+
+    private static void appendChanges(StringBuilder text, List<ChangeService.RunFileChange> changes) {
+        if (changes.isEmpty()) return;
+        text.append("来源改动（未自动应用）：\n");
+        for (ChangeService.RunFileChange change : changes) {
+            text.append("- ").append(change.status()).append(' ').append(change.path()).append(" (+")
+                .append(change.added()).append("/-").append(change.removed()).append(")\n");
+        }
     }
 
     private static String resolveWorkspace(Project project, String workspaceOverride) {

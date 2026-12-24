@@ -89,20 +89,22 @@ class RunExecutionTracker {
     Set<Integer> activeDebugPorts() {
         Set<Integer> ports = new HashSet<>();
         for (Map.Entry<String, CopyOnWriteArrayList<TrackedRun>> entry : runsBySession.entrySet()) {
-            String sessionId = entry.getKey();
-            CopyOnWriteArrayList<TrackedRun> list = entry.getValue();
-            List<TrackedRun> stale = new ArrayList<>();
-            for (TrackedRun run : list) {
-                CommandTaskManager.Task task = commands.get(sessionId, run.getTaskId());
-                if (task == null || !CommandTaskStatus.active(task.status())) {
-                    stale.add(run);
-                } else if (run.getDebugPort() != null) {
-                    ports.add(run.getDebugPort());
-                }
-            }
-            pruneStale(sessionId, list, stale);
+            collectSessionDebugPorts(entry.getKey(), entry.getValue(), ports);
         }
         return ports;
+    }
+
+    private void collectSessionDebugPorts(String sessionId, CopyOnWriteArrayList<TrackedRun> list, Set<Integer> ports) {
+        List<TrackedRun> stale = new ArrayList<>();
+        for (TrackedRun run : list) {
+            CommandTaskManager.Task task = commands.get(sessionId, run.getTaskId());
+            if (task == null || !CommandTaskStatus.active(task.status())) {
+                stale.add(run);
+            } else if (run.getDebugPort() != null) {
+                ports.add(run.getDebugPort());
+            }
+        }
+        pruneStale(sessionId, list, stale);
     }
 
     /** 停止匹配目标配置 ID（或其父级复合配置 ID）的全部活跃运行任务。 */

@@ -220,20 +220,22 @@ public class EgoBrowserBackend implements BrowserBackend {
         try {
             CommandOutput out = runner.run(List.of(bin.toString(), "nodejs"), script, effectiveTimeout);
             JsonNode payload = EgoBrowserProcessSupport.parseResultPayload(mapper, out);
-            if (!payload.path("ok").asBoolean(false)) {
-                if (payload.path("userTookOver").asBoolean(false)) {
-                    sessions.put(sid, new EgoSessionState(state.getSpaceName(), state.getSpaceId(),
-                        state.getActivePageLabel(), state.getLastUrl(), SpacePhase.HANDED_OFF, false));
-                }
-                throw new BrowserException(payload.path("error").asString("Ego Lite 执行失败"));
-            }
-            return toReply(sid, state, safeCommand, payload);
+            if (payload.path("ok").asBoolean(false)) return toReply(sid, state, safeCommand, payload);
+            throw buildExecutionFailure(sid, state, payload);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new BrowserException("等待 Ego Lite 响应被中断");
         } catch (IOException e) {
             throw new BrowserException("调用 Ego Lite 失败：" + e.getMessage());
         }
+    }
+
+    private BrowserException buildExecutionFailure(String sid, EgoSessionState state, JsonNode payload) {
+        if (payload.path("userTookOver").asBoolean(false)) {
+            sessions.put(sid, new EgoSessionState(state.getSpaceName(), state.getSpaceId(),
+                state.getActivePageLabel(), state.getLastUrl(), SpacePhase.HANDED_OFF, false));
+        }
+        return new BrowserException(payload.path("error").asString("Ego Lite 执行失败"));
     }
 
     @Override

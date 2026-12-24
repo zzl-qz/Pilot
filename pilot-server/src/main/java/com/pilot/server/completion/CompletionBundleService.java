@@ -199,20 +199,8 @@ public class CompletionBundleService {
     private static List<String> nextSteps(TaskControlService.TaskContract task, ValidationSnapshot verification,
         VerificationPolicyService.PolicyReport policy) {
         Set<String> steps = new LinkedHashSet<>();
-        if (task != null && task.execution() != null) {
-            if (task.execution().gap() != null && !task.execution().gap().isBlank()) {
-                steps.add(task.execution().gap());
-            }
-            task.execution().unknowns().stream().filter(item -> item != null && !item.isBlank()).forEach(steps::add);
-        }
-        if (policy.configured() && !policy.passed()) {
-            if (!policy.missing().isEmpty()) {
-                steps.add("补跑策略要求的检查：" + String.join("、", policy.missing()));
-            }
-            if (!policy.error().isBlank()) {
-                steps.add("修复验证策略文件：" + policy.error());
-            }
-        }
+        appendExecutionNextSteps(task, steps);
+        appendPolicyNextSteps(policy, steps);
         if (verification.stale()) {
             steps.add("产物已变化，重新运行验证后再导出凭证。");
         } else if (!verification.verified() && !verification.reason().isBlank()) {
@@ -222,6 +210,24 @@ public class CompletionBundleService {
             steps.add("任务状态为 " + task.status() + "，完成后重新生成凭证。");
         }
         return List.copyOf(new ArrayList<>(steps));
+    }
+
+    private static void appendExecutionNextSteps(TaskControlService.TaskContract task, Set<String> steps) {
+        if (task == null || task.execution() == null) return;
+        if (task.execution().gap() != null && !task.execution().gap().isBlank()) {
+            steps.add(task.execution().gap());
+        }
+        for (String item : task.execution().unknowns()) {
+            if (item != null && !item.isBlank()) steps.add(item);
+        }
+    }
+
+    private static void appendPolicyNextSteps(VerificationPolicyService.PolicyReport policy, Set<String> steps) {
+        if (!policy.configured() || policy.passed()) return;
+        if (!policy.missing().isEmpty()) {
+            steps.add("补跑策略要求的检查：" + String.join("、", policy.missing()));
+        }
+        if (!policy.error().isBlank()) steps.add("修复验证策略文件：" + policy.error());
     }
 
     private static List<String> fallbackFiles(TaskControlService.TaskContract task) {

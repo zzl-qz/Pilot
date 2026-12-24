@@ -102,16 +102,19 @@ class DelegationPatrolEngine {
         }
 
         // 定时巡检时兜底补扫历史上仍需主会话关注但尚未成功唤醒的委派
-        if (evaluateStall) {
-            for (SessionDelegation item : deps.getDelegations().listAll()) {
-                if (DelegationPromptSupport.requiresMasterAttention(item.status())) {
-                    mastersToWake.add(item.masterSessionId());
-                }
-            }
-        }
+        collectPendingAttentionMasters(evaluateStall, mastersToWake);
 
         int wakeups = autoWakeMaster ? wakeAffectedMasters(mastersToWake, notes) : 0;
         return new PatrolSummary(checked, nudges, retries, wakeups, List.copyOf(workspaces), List.copyOf(notes));
+    }
+
+    private void collectPendingAttentionMasters(boolean evaluateStall, Set<String> mastersToWake) {
+        if (!evaluateStall) return;
+        for (SessionDelegation item : deps.getDelegations().listAll()) {
+            if (DelegationPromptSupport.requiresMasterAttention(item.status())) {
+                mastersToWake.add(item.masterSessionId());
+            }
+        }
     }
 
     DeliveryMode deliverPrompt(String sessionId, String prompt, String skill, String modelProfileId,

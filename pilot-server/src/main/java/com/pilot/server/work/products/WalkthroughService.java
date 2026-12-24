@@ -124,17 +124,19 @@ public class WalkthroughService {
                 md.append(ev.checks().isEmpty() ? "未关联命令" : String.join("；", ev.checks())).append('\n');
             }
         }
-        if (bundle.policy() != null && !bundle.policy().missing().isEmpty()) {
-            md.append("\n### 待补跑策略检查\n\n");
-            for (String missing : bundle.policy().missing()) {
-                md.append("- `").append(missing).append("`\n");
-            }
+        appendMissingPolicyChecks(md, bundle);
+        if (bundle.nextSteps().isEmpty()) return;
+        md.append("\n### 人工复核建议\n\n");
+        for (String step : bundle.nextSteps()) {
+            md.append("- ").append(step).append('\n');
         }
-        if (!bundle.nextSteps().isEmpty()) {
-            md.append("\n### 人工复核建议\n\n");
-            for (String step : bundle.nextSteps()) {
-                md.append("- ").append(step).append('\n');
-            }
+    }
+
+    private static void appendMissingPolicyChecks(StringBuilder md, CompletionBundleService.CompletionBundle bundle) {
+        if (bundle.policy() == null || bundle.policy().missing().isEmpty()) return;
+        md.append("\n### 待补跑策略检查\n\n");
+        for (String missing : bundle.policy().missing()) {
+            md.append("- `").append(missing).append("`\n");
         }
     }
 

@@ -148,30 +148,31 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
     private String handleStatus() {
         List<DelegationView> views = orchestrator.listMasterViews(masterSessionId);
         StringBuilder sb = new StringBuilder("主会话委派态势（master=").append(masterSessionId).append("）：\n");
+        appendDelegationViews(sb, views);
+        if (watchdog == null) return sb.toString().strip();
+        WatchdogStatus ws = watchdog.status();
+        sb.append("看门狗健康：enabled=").append(ws.enabled()).append(", intervalMs=").append(ws.intervalMs())
+            .append(", stallTimeoutSeconds=").append(ws.stallTimeoutSeconds()).append(", totalPatrols=")
+            .append(ws.totalPatrols()).append(", activeDelegations=").append(ws.activeDelegations())
+            .append(", stalledDelegations=").append(ws.stalledDelegations()).append(", totalNudges=")
+            .append(ws.totalNudges()).append(", totalAutoRetries=").append(ws.totalAutoRetries())
+            .append(", totalMasterWakeups=").append(ws.totalMasterWakeups());
+        return sb.toString().strip();
+    }
+
+    private static void appendDelegationViews(StringBuilder sb, List<DelegationView> views) {
         if (views.isEmpty()) {
             sb.append("- 当前无委派记录。\n");
-        } else {
-            for (DelegationView view : views) {
-                sb.append("- [").append(view.id()).append("] 「").append(view.title()).append("」→ ")
-                    .append(view.workerSessionId()).append(" | 状态=").append(view.status().name()).append(" | 重试=")
-                    .append(view.retryCount()).append('/').append(view.maxRetries()).append(" | 催办=")
-                    .append(view.nudgeCount()).append('/').append(view.maxNudges());
-                if (view.errorDetail() != null) {
-                    sb.append(" | 说明=").append(view.errorDetail());
-                }
-                sb.append('\n');
-            }
+            return;
         }
-        if (watchdog != null) {
-            WatchdogStatus ws = watchdog.status();
-            sb.append("看门狗健康：enabled=").append(ws.enabled()).append(", intervalMs=").append(ws.intervalMs())
-                .append(", stallTimeoutSeconds=").append(ws.stallTimeoutSeconds()).append(", totalPatrols=")
-                .append(ws.totalPatrols()).append(", activeDelegations=").append(ws.activeDelegations())
-                .append(", stalledDelegations=").append(ws.stalledDelegations()).append(", totalNudges=")
-                .append(ws.totalNudges()).append(", totalAutoRetries=").append(ws.totalAutoRetries())
-                .append(", totalMasterWakeups=").append(ws.totalMasterWakeups());
+        for (DelegationView view : views) {
+            sb.append("- [").append(view.id()).append("] 「").append(view.title()).append("」→ ")
+                .append(view.workerSessionId()).append(" | 状态=").append(view.status().name()).append(" | 重试=")
+                .append(view.retryCount()).append('/').append(view.maxRetries()).append(" | 催办=")
+                .append(view.nudgeCount()).append('/').append(view.maxNudges());
+            if (view.errorDetail() != null) sb.append(" | 说明=").append(view.errorDetail());
+            sb.append('\n');
         }
-        return sb.toString().strip();
     }
 
     private String handleCollect(Args args) {

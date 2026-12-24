@@ -304,27 +304,23 @@ public class BrowserSettings {
 
     private static boolean isLoopbackIpv4(String host) {
         String[] parts = DOT_SPLIT.split(host, -1);
-        if (parts.length != 4 || !"127".equals(parts[0])) {
-            return false;
-        }
+        if (parts.length != 4 || !"127".equals(parts[0])) return false;
         for (int i = 1; i < 4; i++) {
-            String part = parts[i];
-            if (part.isEmpty() || part.length() > 3) {
-                return false;
-            }
-            int value = 0;
-            for (int j = 0; j < part.length(); j++) {
-                char c = part.charAt(j);
-                if (c < '0' || c > '9') {
-                    return false;
-                }
-                value = value * 10 + (c - '0');
-            }
-            // 拒绝前导零（例如 01）与越界八位组，避免与各平台解析差异产生绕过
-            if (value > 255 || (part.length() > 1 && part.charAt(0) == '0')) {
-                return false;
-            }
+            if (!isValidIpv4Octet(parts[i])) return false;
         }
         return true;
+    }
+
+    private static boolean isValidIpv4Octet(String part) {
+        if (part.isEmpty() || part.length() > 3) return false;
+        // 拒绝前导零（例如 01）与越界八位组，避免与各平台解析差异产生绕过
+        if (part.length() > 1 && part.charAt(0) == '0') return false;
+        int value = 0;
+        for (int j = 0; j < part.length(); j++) {
+            char c = part.charAt(j);
+            if (c < '0' || c > '9') return false;
+            value = value * 10 + (c - '0');
+        }
+        return value <= 255;
     }
 }

@@ -276,15 +276,11 @@ public class TaskDiagnosticsService {
                 sawTerminalWithChanges = true;
             }
         }
-        if (!sawTerminalWithChanges && snapshots != null && effectiveRunId != null) {
-            RunSnapshotService.SnapshotMeta meta = snapshots.meta(effectiveRunId);
-            if (meta != null) {
-                for (RunSnapshotService.SnapshotEntry entry : meta.files()) {
-                    if (entry.path() != null && !entry.path().isBlank()) {
-                        files.add(entry.path());
-                    }
-                }
-            }
+        if (sawTerminalWithChanges || snapshots == null || effectiveRunId == null) return List.copyOf(files);
+        RunSnapshotService.SnapshotMeta meta = snapshots.meta(effectiveRunId);
+        if (meta == null) return List.copyOf(files);
+        for (RunSnapshotService.SnapshotEntry entry : meta.files()) {
+            if (entry.path() != null && !entry.path().isBlank()) files.add(entry.path());
         }
         return List.copyOf(files);
     }

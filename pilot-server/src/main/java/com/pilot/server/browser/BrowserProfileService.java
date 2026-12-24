@@ -313,28 +313,37 @@ public class BrowserProfileService {
 
     private void loadCatalog() {
         synchronized (lock) {
-            if (Files.isRegularFile(catalogFile)) {
-                try {
-                    ProfileCatalog s =
-                        mapper.readValue(Files.readString(catalogFile, StandardCharsets.UTF_8), ProfileCatalog.class);
-                    Copies.list(s.profiles()).stream().filter(p -> SAFE_ID.matcher(Copies.trimmed(p.id())).matches())
-                        .forEach(p -> profiles.put(Copies.trimmed(p.id()),
-                            new BrowserProfile(Copies.trimmed(p.id()), Copies.trimmedOr(p.label(), p.id()),
-                                p.createdAt() == null ? Instant.now() : p.createdAt(),
-                                p.lastUsedAt() == null ? Instant.now() : p.lastUsedAt(), false)));
-                    Copies.map(s.siteBindings()).forEach((k, v) -> {
-                        String normalizedHost = normalizeHost(k);
-                        if (!normalizedHost.isEmpty() && profiles.containsKey(Copies.trimmed(v))) {
-                            siteBindings.put(normalizedHost, Copies.trimmed(v));
-                        }
-                    });
-                    activeProfileId = Copies.trimmedOr(s.activeProfileId(), DEFAULT_PROFILE_ID);
-                } catch (IOException | RuntimeException e) {
-                    log.warn("读取浏览器档案清单失败，回落至默认档案（{}）：{}", catalogFile, e.getMessage());
-                }
-            }
+            readCatalogLocked();
             ensureDefault();
         }
+    }
+
+    private void readCatalogLocked() {
+        if (!Files.isRegularFile(catalogFile)) return;
+        try {
+            ProfileCatalog s =
+                mapper.readValue(Files.readString(catalogFile, StandardCharsets.UTF_8), ProfileCatalog.class);
+            applyLoadedCatalogLocked(s);
+        } catch (IOException | RuntimeException e) {
+            log.warn("读取浏览器档案清单失败，回落至默认档案（{}）：{}", catalogFile, e.getMessage());
+        }
+    }
+
+    private void applyLoadedCatalogLocked(ProfileCatalog s) {
+        for (BrowserProfile p : Copies.list(s.profiles())) {
+            String id = Copies.trimmed(p.id());
+            if (!SAFE_ID.matcher(id).matches()) continue;
+            profiles.put(id, new BrowserProfile(id, Copies.trimmedOr(p.label(), p.id()),
+                p.createdAt() == null ? Instant.now() : p.createdAt(),
+                p.lastUsedAt() == null ? Instant.now() : p.lastUsedAt(), false));
+        }
+        for (Map.Entry<String, String> entry : Copies.map(s.siteBindings()).entrySet()) {
+            String normalizedHost = normalizeHost(entry.getKey());
+            String targetProfile = Copies.trimmed(entry.getValue());
+            if (normalizedHost.isEmpty() || !profiles.containsKey(targetProfile)) continue;
+            siteBindings.put(normalizedHost, targetProfile);
+        }
+        activeProfileId = Copies.trimmedOr(s.activeProfileId(), DEFAULT_PROFILE_ID);
     }
 
     private void touchLocked(String id) {

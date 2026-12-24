@@ -141,43 +141,34 @@ final class AcpCliBridgeFactory {
             return memory;
         }
         try (SqliteStore sqlite = SqliteStore.openPooled(dbPath)) {
-            JdbcSettingsStore jdbc = new JdbcSettingsStore(sqlite);
-            for (String key : MODEL_SETTING_KEYS) {
-                Optional<String> value = jdbc.find(key);
-                if (value.isPresent()) {
-                    memory.save(key, value.get());
-                }
-            }
-            String endpoint = memory.find("model.endpoint").orElse("");
-            String model = memory.find("model.name").orElse("");
-            if (!endpoint.isBlank() && !model.isBlank()) {
-                String runtimeKey = "model.runtime." + MeteredModelClient.hash(endpoint.strip() + "\n" + model);
-                Optional<String> runtimeJson = jdbc.find(runtimeKey);
-                if (runtimeJson.isPresent()) {
-                    memory.save(runtimeKey, runtimeJson.get());
-                }
-            }
+            copyModelSettings(new JdbcSettingsStore(sqlite), memory);
         } catch (RuntimeException e) {
             err.println("[pilot-acp] 读取持久化设置失败，回退环境配置：" + e.getMessage());
         }
         return memory;
     }
 
+    private static void copyModelSettings(JdbcSettingsStore jdbc, InMemorySettingsStore memory) {
+        for (String key : MODEL_SETTING_KEYS) {
+            Optional<String> value = jdbc.find(key);
+            if (value.isPresent()) memory.save(key, value.get());
+        }
+        String endpoint = memory.find("model.endpoint").orElse("");
+        String model = memory.find("model.name").orElse("");
+        if (endpoint.isBlank() || model.isBlank()) return;
+        String runtimeKey = "model.runtime." + MeteredModelClient.hash(endpoint.strip() + "\n" + model);
+        Optional<String> runtimeJson = jdbc.find(runtimeKey);
+        if (runtimeJson.isPresent()) memory.save(runtimeKey, runtimeJson.get());
+    }
+
     private static Path resolveExistingDbPath(Path workspace, Map<String, String> env) {
         String configuredDir = firstNonBlank(System.getProperty("pilot.data.dir"), env.get("PILOT_DATA_DIR"));
-        if (!configuredDir.isBlank()) {
-            Path candidate = Path.of(configuredDir).toAbsolutePath().normalize().resolve("pilot.db");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-        }
-        if (workspace != null) {
-            Path workspaceDb = workspace.resolve(".pilot").resolve("pilot.db");
-            if (Files.isRegularFile(workspaceDb)) {
-                return workspaceDb;
-            }
-        }
-        return null;
+        Path configuredDb = configuredDir.isBlank() ? null
+            : Path.of(configuredDir).toAbsolutePath().normalize().resolve("pilot.db");
+        if (configuredDb != null && Files.isRegularFile(configuredDb)) return configuredDb;
+        if (workspace == null) return null;
+        Path workspaceDb = workspace.resolve(".pilot").resolve("pilot.db");
+        return Files.isRegularFile(workspaceDb) ? workspaceDb : null;
     }
 
     private static PermissionMode resolvePermissionMode(PermissionMode explicit, Map<String, String> env,

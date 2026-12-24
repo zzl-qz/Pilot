@@ -75,18 +75,13 @@ class BrowserControlServiceNavState {
     /** 必须在持有 state 锁时调用，恢复该会话先前选中的泳道及各泳道导航快照。 */
     void restoreCachedNavs(String sessionId, BrowserControlServiceStreamHub.SessionState state) {
         String preferredLane = activeLanes.get(sessionId);
-        if (preferredLane != null && !preferredLane.isBlank()) {
-            state.activeLane = preferredLane;
-        }
+        if (preferredLane != null && !preferredLane.isBlank()) state.activeLane = preferredLane;
         ConcurrentMap<String, NavSnapshot> cached = navCaches.get(sessionId);
-        if (cached != null) {
-            cached.forEach((laneId, snapshot) -> {
-                if (snapshot.getPayload() != null) {
-                    state.laneNavs.put(laneId, snapshot.getPayload());
-                }
-            });
-            state.navigation = state.laneNavs.get(state.activeLane);
-        }
+        if (cached == null) return;
+        cached.forEach((laneId, snapshot) -> {
+            if (snapshot.getPayload() != null) state.laneNavs.put(laneId, snapshot.getPayload());
+        });
+        state.navigation = state.laneNavs.get(state.activeLane);
     }
 
     NavSnapshot cacheNavEvent(String parentId, String browserSessionId, JsonNode raw) {
@@ -131,13 +126,10 @@ class BrowserControlServiceNavState {
             node.put("canGoForward", canGoForward);
         }
         NavSnapshot updated = cacheNavEvent(parentId, browserSessionId, node);
-        if (state != null && updated.getPayload() != null) {
-            synchronized (state) {
-                state.laneNavs.put(browserSessionId, updated.getPayload());
-                if (browserSessionId.equals(state.activeLane)) {
-                    state.navigation = updated.getPayload();
-                }
-            }
+        if (state == null || updated.getPayload() == null) return;
+        synchronized (state) {
+            state.laneNavs.put(browserSessionId, updated.getPayload());
+            if (browserSessionId.equals(state.activeLane)) state.navigation = updated.getPayload();
         }
     }
 
@@ -242,16 +234,11 @@ class BrowserControlServiceNavState {
 
     private NavSnapshot currentNavSnapshot(String parentId, String laneId,
         BrowserControlServiceStreamHub.SessionState state) {
-        if (state != null) {
-            synchronized (state) {
-                JsonNode node = state.laneNavs.get(laneId);
-                if (node == null && laneId.equals(state.activeLane)) {
-                    node = state.navigation;
-                }
-                if (node != null) {
-                    return snapshotFromNode(node, cachedNav(parentId, laneId));
-                }
-            }
+        if (state == null) return cachedNav(parentId, laneId);
+        synchronized (state) {
+            JsonNode node = state.laneNavs.get(laneId);
+            if (node == null && laneId.equals(state.activeLane)) node = state.navigation;
+            if (node != null) return snapshotFromNode(node, cachedNav(parentId, laneId));
         }
         return cachedNav(parentId, laneId);
     }

@@ -46,25 +46,31 @@ final class EgoBrowserProcessSupport {
         List<String> names = HostOs.isWindows(osName) ? List.of("ego-browser.exe", "ego-browser.cmd", "ego-browser")
             : List.of("ego-browser");
         String pathVar = envIgnoreCase(env, "PATH");
-        if (!pathVar.isBlank()) {
-            String sep = HostOs.isWindows(osName) ? ";" : ":";
-            for (String dir : pathVar.split(sep)) {
-                if (dir.isBlank()) {
-                    continue;
-                }
-                for (String name : names) {
-                    Path candidate = Path.of(dir.strip(), name);
-                    if (isRunnableFile(candidate)) {
-                        return candidate.toAbsolutePath().normalize();
-                    }
-                }
-            }
-        }
+        Path fromPath = locateInPathEnv(pathVar, osName, names);
+        if (fromPath != null) return fromPath;
         Path home = userHome == null ? Path.of(".") : userHome;
         for (Path candidate : standardInstallCandidates(osName, home, env)) {
-            if (isRunnableFile(candidate)) {
-                return candidate.toAbsolutePath().normalize();
-            }
+            if (isRunnableFile(candidate)) return candidate.toAbsolutePath().normalize();
+        }
+        return null;
+    }
+
+    private static Path locateInPathEnv(String pathVar, String osName, List<String> names) {
+        if (pathVar.isBlank()) return null;
+        String sep = HostOs.isWindows(osName) ? ";" : ":";
+        for (String dir : pathVar.split(sep)) {
+            Path found = locateInDir(dir, names);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static Path locateInDir(String dir, List<String> names) {
+        if (dir.isBlank()) return null;
+        String trimmed = dir.strip();
+        for (String name : names) {
+            Path candidate = Path.of(trimmed, name);
+            if (isRunnableFile(candidate)) return candidate.toAbsolutePath().normalize();
         }
         return null;
     }
@@ -128,14 +134,7 @@ final class EgoBrowserProcessSupport {
         ProcessBuilder pb = new ProcessBuilder(command);
         Process process = pb.start();
         try {
-            if (stdin != null && !stdin.isEmpty()) {
-                try (OutputStream os = process.getOutputStream()) {
-                    os.write(stdin.getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                }
-            } else {
-                process.getOutputStream().close();
-            }
+            writeStdinAndClose(process, stdin);
             StringBuilder stdout = new StringBuilder();
             StringBuilder stderr = new StringBuilder();
             Thread outReader = readStreamAsync(process.getInputStream(), stdout);
@@ -241,20 +240,28 @@ final class EgoBrowserProcessSupport {
         return compact.length() > 24 ? compact.substring(0, 24) : compact;
     }
 
-    private static JsonNode scanMarker(ObjectMapper mapper, String stream) {
-        if (stream == null || stream.isEmpty()) {
-            return null;
+    private static void writeStdinAndClose(Process process, String stdin) throws IOException {
+        if (stdin == null || stdin.isEmpty()) {
+            process.getOutputStream().close();
+            return;
         }
+        try (OutputStream os = process.getOutputStream()) {
+            os.write(stdin.getBytes(StandardCharsets.UTF_8));
+            os.flush();
+        }
+    }
+
+    private static JsonNode scanMarker(ObjectMapper mapper, String stream) {
+        if (stream == null || stream.isEmpty()) return null;
         String[] lines = LINE_BREAK.split(stream);
         for (int i = lines.length - 1; i >= 0; i--) {
             String line = lines[i].strip();
-            if (line.startsWith(EgoBrowserBackend.RESULT_MARKER)) {
-                String json = line.substring(EgoBrowserBackend.RESULT_MARKER.length()).strip();
-                try {
-                    return mapper.readTree(json);
-                } catch (RuntimeException e) {
-                    throw new BrowserException("解析 Ego Lite 响应失败：" + e.getMessage());
-                }
+            if (!line.startsWith(EgoBrowserBackend.RESULT_MARKER)) continue;
+            String json = line.substring(EgoBrowserBackend.RESULT_MARKER.length()).strip();
+            try {
+                return mapper.readTree(json);
+            } catch (RuntimeException e) {
+                throw new BrowserException("解析 Ego Lite 响应失败：" + e.getMessage());
             }
         }
         return null;

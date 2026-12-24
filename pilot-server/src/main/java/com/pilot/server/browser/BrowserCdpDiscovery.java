@@ -228,20 +228,8 @@ class BrowserCdpDiscovery {
         try {
             HttpResponse<String> response =
                 CDP_PROBE_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() != 200) {
-                return 0;
-            }
-            JsonNode list = mapper.readTree(response.body());
-            if (list == null || !list.isArray()) {
-                return 0;
-            }
-            int count = 0;
-            for (JsonNode item : list) {
-                if ("page".equals(item.path("type").asString(""))) {
-                    count++;
-                }
-            }
-            return count;
+            if (response.statusCode() != 200) return 0;
+            return countPageItems(mapper.readTree(response.body()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return 0;
@@ -249,6 +237,15 @@ class BrowserCdpDiscovery {
             log.debug("统计 {} 标签页数量失败：{}", endpoint, e.getMessage());
             return 0;
         }
+    }
+
+    private static int countPageItems(JsonNode list) {
+        if (list == null || !list.isArray()) return 0;
+        int count = 0;
+        for (JsonNode item : list) {
+            if ("page".equals(item.path("type").asString(""))) count++;
+        }
+        return count;
     }
 
     private LaunchCdpResult awaitLaunchedEndpoint(String endpoint, Path executable, LaunchHooks hooks) {

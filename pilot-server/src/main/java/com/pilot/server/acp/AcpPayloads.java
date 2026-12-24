@@ -154,17 +154,15 @@ final class AcpPayloads {
             "Parameter prompt must be a content block array or string"));
         List<String> parts = new ArrayList<>();
         for (JsonNode block : promptNode) {
-            if (!block.isObject()) {
-                continue;
-            }
+            if (!block.isObject()) continue;
             if (block.has("text") && block.get("text").isTextual()) {
                 parts.add(block.get("text").asText());
-            } else if (block.has("resource") && block.get("resource").isObject()) {
-                JsonNode text = block.get("resource").get("text");
-                if (text != null && text.isTextual()) {
-                    parts.add(text.asText());
-                }
+                continue;
             }
+            JsonNode resource = block.get("resource");
+            if (resource == null || !resource.isObject()) continue;
+            JsonNode text = resource.get("text");
+            if (text != null && text.isTextual()) parts.add(text.asText());
         }
         return String.join("\n", parts);
     }
@@ -185,27 +183,26 @@ final class AcpPayloads {
     }
 
     static Map<String, String> parseEnvMap(JsonNode node) {
-        if (node == null || node.isNull()) {
-            return Map.of();
+        if (node == null || node.isNull()) return Map.of();
+        if (node.isArray()) return parseEnvArray(node);
+        if (!node.isObject()) {
+            throw new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "env must be an array or object");
         }
         Map<String, String> env = new LinkedHashMap<>();
-        if (node.isArray()) {
-            for (JsonNode entry : node) {
-                if (entry.isObject() && entry.has("name") && entry.has("value")) {
-                    env.put(entry.get("name").asText(), entry.get("value").asText());
-                }
-            }
-            return env;
+        for (String key : node.propertyNames()) {
+            JsonNode val = node.get(key);
+            if (val != null && !val.isNull()) env.put(key, val.asText());
         }
-        if (node.isObject()) {
-            for (String key : node.propertyNames()) {
-                JsonNode val = node.get(key);
-                if (val != null && !val.isNull()) {
-                    env.put(key, val.asText());
-                }
+        return env;
+    }
+
+    private static Map<String, String> parseEnvArray(JsonNode node) {
+        Map<String, String> env = new LinkedHashMap<>();
+        for (JsonNode entry : node) {
+            if (entry.isObject() && entry.has("name") && entry.has("value")) {
+                env.put(entry.get("name").asText(), entry.get("value").asText());
             }
-            return env;
         }
-        throw new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "env must be an array or object");
+        return env;
     }
 }

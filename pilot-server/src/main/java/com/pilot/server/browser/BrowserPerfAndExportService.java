@@ -77,13 +77,14 @@ public class BrowserPerfAndExportService {
             args.put("traceDurationMs", Math.min(5000, traceDurationMs));
         }
         Map<String, Object> res = invokeSidecarJson(sessionId, browserSessionId, "perf_audit", args);
-        if (res.get("trace") instanceof Map<?, ?> map && map.get("filename") instanceof String name
-            && isSafeExportFilename(name)) {
-            Map<String, Object> copy = new LinkedHashMap<>();
-            map.forEach((k, v) -> copy.put(String.valueOf(k), v));
-            copy.put("downloadUrl", sessionPath(sessionId, "exports", name));
-            res.put("trace", copy);
+        if (!(res.get("trace") instanceof Map<?, ?> map) || !(map.get("filename") instanceof String name)
+            || !isSafeExportFilename(name)) {
+            return res;
         }
+        Map<String, Object> copy = new LinkedHashMap<>();
+        map.forEach((k, v) -> copy.put(String.valueOf(k), v));
+        copy.put("downloadUrl", sessionPath(sessionId, "exports", name));
+        res.put("trace", copy);
         return res;
     }
 
@@ -247,41 +248,38 @@ public class BrowserPerfAndExportService {
         }
         Map<String, Object> merged = new LinkedHashMap<>();
         merged.put("ok", true);
-        if (raw.get("text") instanceof String text && !text.isBlank()) {
-            int brace = text.indexOf('{');
-            try {
-                if (brace >= 0) {
-                    Map<String, Object> parsed = mapper.readValue(text.substring(brace), MAP_TYPE);
-                    if (parsed != null) {
-                        merged.putAll(parsed);
-                    }
-                } else {
-                    merged.put("text", text);
-                }
-            } catch (RuntimeException e) {
-                log.debug("解析 sidecar {} JSON 失败: {}", op, e.getMessage());
-                merged.put("text", text);
-            }
-        }
+        mergeSidecarTextJson(op, raw.get("text"), merged);
         for (String key : List.of("url", "title", "browserSessionId", "consoleErrors", "failedRequests")) {
-            if (!merged.containsKey(key) && raw.containsKey(key)) {
-                merged.put(key, raw.get(key));
-            }
+            if (!merged.containsKey(key) && raw.containsKey(key)) merged.put(key, raw.get(key));
         }
         return merged;
+    }
+
+    private void mergeSidecarTextJson(String op, Object rawText, Map<String, Object> merged) {
+        if (!(rawText instanceof String text) || text.isBlank()) return;
+        int brace = text.indexOf('{');
+        if (brace < 0) {
+            merged.put("text", text);
+            return;
+        }
+        try {
+            Map<String, Object> parsed = mapper.readValue(text.substring(brace), MAP_TYPE);
+            if (parsed != null) merged.putAll(parsed);
+        } catch (RuntimeException e) {
+            log.debug("解析 sidecar {} JSON 失败: {}", op, e.getMessage());
+            merged.put("text", text);
+        }
     }
 
     private Path sessionExportDir(String sessionId, boolean create) {
         Path dir = exportsRoot.resolve(sanitizeSegment(sessionId)).toAbsolutePath().normalize();
         Checks.isTrue(dir.startsWith(exportsRoot), "非法会话编号: " + sessionId);
-        if (create) {
-            try {
-                return Files.createDirectories(dir);
-            } catch (IOException e) {
-                throw new IllegalStateException("无法创建浏览器导出目录: " + dir, e);
-            }
+        if (!create) return dir;
+        try {
+            return Files.createDirectories(dir);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法创建浏览器导出目录: " + dir, e);
         }
-        return dir;
     }
 
     private static String sanitizeSegment(String value) {

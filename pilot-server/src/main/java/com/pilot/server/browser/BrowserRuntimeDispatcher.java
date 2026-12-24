@@ -122,31 +122,31 @@ class BrowserRuntimeDispatcher {
     }
 
     void mirrorControl(String sessionId, boolean start, int maxWidth, int quality) {
-        if (sessionId != null && !sessionId.isBlank()) {
-            if (start) {
-                sessions.recordMirrorSubscription(sessionId, maxWidth, quality, true);
-                runtime.ensurePrepared();
-            } else {
-                sessions.removeMirrorSubscription(sessionId);
-            }
-        }
+        updateMirrorSubscription(sessionId, start, maxWidth, quality);
         PlaywrightBackend current = launcher.backend();
-        if (current != null) {
-            current.mirrorControl(sessionId, start, maxWidth, quality);
-        }
+        if (current != null) current.mirrorControl(sessionId, start, maxWidth, quality);
     }
 
     void mirrorCapture(String sessionId, boolean capture, int maxWidth, int quality) {
-        if (sessionId != null && !sessionId.isBlank()) {
-            sessions.recordMirrorSubscription(sessionId, maxWidth, quality, capture);
-            if (capture) {
-                runtime.ensurePrepared();
-            }
-        }
+        recordMirrorCapture(sessionId, capture, maxWidth, quality);
         PlaywrightBackend current = launcher.backend();
-        if (current != null) {
-            current.mirrorControl(sessionId, true, maxWidth, quality, capture);
+        if (current != null) current.mirrorControl(sessionId, true, maxWidth, quality, capture);
+    }
+
+    private void updateMirrorSubscription(String sessionId, boolean start, int maxWidth, int quality) {
+        if (sessionId == null || sessionId.isBlank()) return;
+        if (start) {
+            sessions.recordMirrorSubscription(sessionId, maxWidth, quality, true);
+            runtime.ensurePrepared();
+        } else {
+            sessions.removeMirrorSubscription(sessionId);
         }
+    }
+
+    private void recordMirrorCapture(String sessionId, boolean capture, int maxWidth, int quality) {
+        if (sessionId == null || sessionId.isBlank()) return;
+        sessions.recordMirrorSubscription(sessionId, maxWidth, quality, capture);
+        if (capture) runtime.ensurePrepared();
     }
 
     void focusPage(String sessionId) {

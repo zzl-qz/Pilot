@@ -92,12 +92,9 @@ public class PortConflictResolver {
         }
         for (Pattern pattern : CONFLICT_PATTERNS) {
             Matcher matcher = pattern.matcher(logText);
-            if (matcher.find()) {
-                int port = parseValidPort(matcher.group(1));
-                if (port > 0) {
-                    return Optional.of(port);
-                }
-            }
+            if (!matcher.find()) continue;
+            int port = parseValidPort(matcher.group(1));
+            if (port > 0) return Optional.of(port);
         }
         return Optional.empty();
     }
@@ -105,24 +102,21 @@ public class PortConflictResolver {
     /** 探测监听指定本地 TCP 端口的进程信息。 */
     public Optional<PortOccupant> inspectPort(int port) {
         validateUserPort(port);
-        if (allowNativeFfm) {
-            var nativeInfo = PilotNativeSystem.inspectPort(port);
-            if (nativeInfo.isPresent()) {
-                PilotNativeSystem.PortOccupant info = nativeInfo.get();
-                if (!info.found() || info.pid() <= 0L) {
-                    return Optional.empty();
-                }
-                String name =
-                    info.processName() == null || info.processName().isBlank() ? "unknown" : info.processName();
-                return Optional.of(new PortOccupant(port, info.pid(), name, info.pid() == selfPid));
-            }
-        }
+        var nativeInfo = allowNativeFfm ? PilotNativeSystem.inspectPort(port)
+            : Optional.<PilotNativeSystem.PortOccupant>empty();
+        if (nativeInfo.isPresent()) return toNativeOccupant(port, nativeInfo.get());
         try {
             return windows ? inspectWindowsPort(port) : inspectPosixPort(port);
         } catch (IOException error) {
             log.warn("探测本机端口 {} 占用进程失败：{}", port, error.getMessage());
             return Optional.empty();
         }
+    }
+
+    private Optional<PortOccupant> toNativeOccupant(int port, PilotNativeSystem.PortOccupant info) {
+        if (!info.found() || info.pid() <= 0L) return Optional.empty();
+        String name = info.processName() == null || info.processName().isBlank() ? "unknown" : info.processName();
+        return Optional.of(new PortOccupant(port, info.pid(), name, info.pid() == selfPid));
     }
 
     /** 安全释放占用指定本地 TCP 端口的外部进程（严禁终止系统 PID<=1 或 Pilot 自身服务端进程）。 */
@@ -137,12 +131,9 @@ public class PortConflictResolver {
             return new PortReleaseResult(port, false, occupant.pid(), occupant.processName(),
                 "端口 " + port + " 由受保护进程（" + occupant.processName() + ", PID=" + occupant.pid() + "）占用，拒绝终止");
         }
-        if (allowNativeFfm && !windows) {
-            Optional<PortReleaseResult> nativeRelease = tryNativePosixRelease(port, occupant);
-            if (nativeRelease.isPresent()) {
-                return nativeRelease.get();
-            }
-        }
+        Optional<PortReleaseResult> nativeRelease =
+            allowNativeFfm && !windows ? tryNativePosixRelease(port, occupant) : Optional.empty();
+        if (nativeRelease.isPresent()) return nativeRelease.get();
         try {
             List<String> killCmd = windows ? List.of("taskkill", "/PID", String.valueOf(occupant.pid()), "/T", "/F")
                 : List.of("kill", "-TERM", String.valueOf(occupant.pid()));
@@ -193,20 +184,22 @@ public class PortConflictResolver {
         String name = "";
         for (String line : LINE_BREAK.split(output)) {
             if (line.startsWith("p") && pid < 0) {
-                try {
-                    pid = Long.parseLong(line.substring(1).strip());
-                } catch (NumberFormatException ignored) {
-                    pid = -1L;
-                }
+                pid = parsePidOrNegative(line.substring(1));
             } else if (line.startsWith("c") && pid > 0 && name.isEmpty()) {
                 name = line.substring(1).strip();
                 break;
             }
         }
-        if (pid <= 0) {
-            return Optional.empty();
-        }
+        if (pid <= 0) return Optional.empty();
         return Optional.of(new PortOccupant(port, pid, name.isEmpty() ? "unknown" : name, pid == selfPid));
+    }
+
+    private static long parsePidOrNegative(String raw) {
+        try {
+            return Long.parseLong(raw.strip());
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
     }
 
     private Optional<PortOccupant> inspectWindowsPort(int port) throws IOException {
@@ -226,39 +219,39 @@ public class PortConflictResolver {
     static Optional<Long> parseWindowsNetstatPid(int port, String output) {
         for (String line : LINE_BREAK.split(output)) {
             Matcher matcher = WIN_NETSTAT_LINE.matcher(line);
-            if (!matcher.matches()) {
-                continue;
-            }
-            if (parseValidPort(matcher.group(1)) == port) {
-                try {
-                    long pid = Long.parseLong(matcher.group(2).strip());
-                    if (pid > 0) {
-                        return Optional.of(pid);
-                    }
-                } catch (NumberFormatException error) {
-                    log.debug("解析 Windows netstat PID 失败（行={}）：{}", line, error.getMessage());
-                }
-            }
+            if (!matcher.matches() || parseValidPort(matcher.group(1)) != port) continue;
+            long pid = parseWindowsPid(matcher.group(2), line);
+            if (pid > 0) return Optional.of(pid);
         }
         return Optional.empty();
+    }
+
+    private static long parseWindowsPid(String raw, String line) {
+        try {
+            return Long.parseLong(raw.strip());
+        } catch (NumberFormatException error) {
+            log.debug("解析 Windows netstat PID 失败（行={}）：{}", line, error.getMessage());
+            return -1L;
+        }
     }
 
     private String queryWindowsProcessName(long pid) {
         try {
             CommandOutput out = runner.run(List.of("tasklist", "/FI", "PID eq " + pid, "/FO", "CSV", "/NH"));
-            if (out.getExitCode() == 0 && !out.getStdout().isBlank()) {
-                String firstLine = LINE_BREAK.split(out.getStdout().strip())[0];
-                if (firstLine.startsWith("\"")) {
-                    int endQuote = firstLine.indexOf('"', 1);
-                    if (endQuote > 1) {
-                        return firstLine.substring(1, endQuote);
-                    }
-                }
-            }
+            if (out.getExitCode() != 0 || out.getStdout().isBlank()) return "PID " + pid;
+            String parsed = parseCsvFirstCell(out.getStdout());
+            return parsed.isEmpty() ? "PID " + pid : parsed;
         } catch (IOException error) {
             log.debug("查询 Windows 进程名失败（pid={}）：{}", pid, error.getMessage());
+            return "PID " + pid;
         }
-        return "PID " + pid;
+    }
+
+    private static String parseCsvFirstCell(String stdout) {
+        String firstLine = LINE_BREAK.split(stdout.strip())[0];
+        if (!firstLine.startsWith("\"")) return "";
+        int endQuote = firstLine.indexOf('"', 1);
+        return endQuote > 1 ? firstLine.substring(1, endQuote) : "";
     }
 
     private static void validateUserPort(int port) {

@@ -147,22 +147,23 @@ final class BrowserProvisioner {
     /** 将打包在 classpath 中的 sidecar 主脚本及支撑模块按需同步到目标目录 */
     static void writeSidecarScripts(Path script) throws IOException {
         for (String name : PlaywrightBackend.SIDECAR_SUPPORT_FILES) {
-            Path target = script.resolveSibling(name);
-            try (InputStream input = new ClassPathResource("browser/" + name).getInputStream()) {
-                byte[] bytes = input.readAllBytes();
-                if (!Files.isRegularFile(target) || !Arrays.equals(Files.readAllBytes(target), bytes)) {
-                    Files.write(target, bytes);
-                }
-            }
+            writeSupportScript(script, name);
         }
         byte[] bundled;
         try (InputStream in = new ClassPathResource(SCRIPT_RESOURCE).getInputStream()) {
             bundled = in.readAllBytes();
         }
-        if (Files.isRegularFile(script) && Arrays.equals(Files.readAllBytes(script), bundled)) {
-            return;
-        }
+        if (Files.isRegularFile(script) && Arrays.equals(Files.readAllBytes(script), bundled)) return;
         Files.copy(new ByteArrayInputStream(bundled), script, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static void writeSupportScript(Path script, String name) throws IOException {
+        Path target = script.resolveSibling(name);
+        try (InputStream input = new ClassPathResource("browser/" + name).getInputStream()) {
+            byte[] bytes = input.readAllBytes();
+            if (Files.isRegularFile(target) && Arrays.equals(Files.readAllBytes(target), bytes)) return;
+            Files.write(target, bytes);
+        }
     }
 
     /** 按需写入固定版本的 sidecar package.json */
@@ -252,39 +253,36 @@ final class BrowserProvisioner {
             target.add(nvmDir.resolve("current").resolve("bin"));
             addNewestVersionDirs(target, nvmDir.resolve("versions").resolve("node"), "bin");
         }
-        if (userHome != null) {
-            target.add(userHome.resolve(".volta").resolve("bin"));
-            target.add(userHome.resolve(".local").resolve("share").resolve("mise").resolve("shims"));
-            target.add(userHome.resolve(".mise").resolve("shims"));
-            target.add(userHome.resolve(".fnm").resolve("current").resolve("bin"));
-            target.add(userHome.resolve(".fnm").resolve("aliases").resolve("default").resolve("bin"));
-            target.add(userHome.resolve(".local").resolve("share").resolve("fnm").resolve("aliases").resolve("default")
-                .resolve("bin"));
-            addNewestVersionDirs(target, userHome.resolve(".fnm").resolve("node-versions"), "installation/bin");
-            addNewestVersionDirs(target,
-                userHome.resolve(".local").resolve("share").resolve("fnm").resolve("node-versions"),
-                "installation/bin");
-            target.add(userHome.resolve(".nvm").resolve("current").resolve("bin"));
-            addNewestVersionDirs(target, userHome.resolve(".nvm").resolve("versions").resolve("node"), "bin");
-            target.add(userHome.resolve(".asdf").resolve("shims"));
-        }
+        if (userHome == null) return;
+        target.add(userHome.resolve(".volta").resolve("bin"));
+        target.add(userHome.resolve(".local").resolve("share").resolve("mise").resolve("shims"));
+        target.add(userHome.resolve(".mise").resolve("shims"));
+        target.add(userHome.resolve(".fnm").resolve("current").resolve("bin"));
+        target.add(userHome.resolve(".fnm").resolve("aliases").resolve("default").resolve("bin"));
+        target.add(userHome.resolve(".local").resolve("share").resolve("fnm").resolve("aliases").resolve("default")
+            .resolve("bin"));
+        addNewestVersionDirs(target, userHome.resolve(".fnm").resolve("node-versions"), "installation/bin");
+        addNewestVersionDirs(target,
+            userHome.resolve(".local").resolve("share").resolve("fnm").resolve("node-versions"),
+            "installation/bin");
+        target.add(userHome.resolve(".nvm").resolve("current").resolve("bin"));
+        addNewestVersionDirs(target, userHome.resolve(".nvm").resolve("versions").resolve("node"), "bin");
+        target.add(userHome.resolve(".asdf").resolve("shims"));
     }
 
     private static void addNewestVersionDirs(List<Path> target, Path versionsRoot, String relativeBin) {
-        if (versionsRoot == null || !Files.isDirectory(versionsRoot)) {
-            return;
-        }
+        if (versionsRoot == null || !Files.isDirectory(versionsRoot)) return;
+        List<Path> dirs;
         try (Stream<Path> entries = Files.list(versionsRoot)) {
-            List<Path> dirs = entries.filter(Files::isDirectory)
+            dirs = entries.filter(Files::isDirectory)
                 .sorted((a, b) -> compareVersionNames(b.getFileName().toString(), a.getFileName().toString())).toList();
-            for (Path dir : dirs) {
-                Path candidate = relativeBin.isEmpty() ? dir : dir.resolve(relativeBin);
-                if (Files.isDirectory(candidate)) {
-                    target.add(candidate);
-                }
-            }
         } catch (IOException e) {
             log.debug("扫描 Node 版本管理器目录失败 {}: {}", versionsRoot, e.getMessage());
+            return;
+        }
+        for (Path dir : dirs) {
+            Path candidate = relativeBin.isEmpty() ? dir : dir.resolve(relativeBin);
+            if (Files.isDirectory(candidate)) target.add(candidate);
         }
     }
 

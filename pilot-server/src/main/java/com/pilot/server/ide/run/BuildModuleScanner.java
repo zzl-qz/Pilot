@@ -88,39 +88,40 @@ final class BuildModuleScanner {
         List<String> declared = parseMavenModules(pomFile);
         List<Path> nextDirs = new ArrayList<>();
         for (String rawModule : declared) {
-            if (modules.size() >= MAX_MODULES) {
-                break;
-            }
-            String normalized = RunConfiguration.normalizeRelativePath(rawModule);
-            if (normalized.isEmpty()) {
-                continue;
-            }
-            try {
-                Path resolved = validator.resolve(currentDir.resolve(normalized).normalize().toString());
-                if (Files.isDirectory(resolved) && !Files.isSymbolicLink(resolved) && resolved.startsWith(projectDir)) {
-                    String rel = RunConfiguration.normalizeRelativePath(projectDir.relativize(resolved).toString());
-                    if (modules.add(rel)) {
-                        nextDirs.add(resolved);
-                    }
-                }
-            } catch (WorkspaceViolationException | IllegalArgumentException error) {
-                log.warn("忽略越界或非法的 Maven 子模块声明 '{}'：{}", rawModule, error.getMessage());
-            }
+            if (modules.size() >= MAX_MODULES) break;
+            resolveMavenModule(projectDir, currentDir, rawModule, validator, modules, nextDirs);
         }
         // 部分仓库父 pom 仅做聚合或占位未列出 <modules>，补扫直接子目录中的独立 pom.xml
         if (declared.isEmpty() && depth == 0) {
-            for (Path child : listDirectChildProjects(currentDir, ignoredDirs, List.of("pom.xml"))) {
-                if (modules.size() >= MAX_MODULES) {
-                    break;
-                }
-                String rel = RunConfiguration.normalizeRelativePath(projectDir.relativize(child).toString());
-                if (modules.add(rel)) {
-                    nextDirs.add(child);
-                }
-            }
+            collectDirectChildPomModules(projectDir, currentDir, ignoredDirs, modules, nextDirs);
         }
         for (Path nextDir : nextDirs) {
             collectMavenRecursive(projectDir, nextDir, depth + 1, validator, ignoredDirs, visited, modules);
+        }
+    }
+
+    private static void resolveMavenModule(Path projectDir, Path currentDir, String rawModule, PathValidator validator,
+        LinkedHashSet<String> modules, List<Path> nextDirs) {
+        String normalized = RunConfiguration.normalizeRelativePath(rawModule);
+        if (normalized.isEmpty()) return;
+        try {
+            Path resolved = validator.resolve(currentDir.resolve(normalized).normalize().toString());
+            if (!Files.isDirectory(resolved) || Files.isSymbolicLink(resolved) || !resolved.startsWith(projectDir)) {
+                return;
+            }
+            String rel = RunConfiguration.normalizeRelativePath(projectDir.relativize(resolved).toString());
+            if (modules.add(rel)) nextDirs.add(resolved);
+        } catch (WorkspaceViolationException | IllegalArgumentException error) {
+            log.warn("忽略越界或非法的 Maven 子模块声明 '{}'：{}", rawModule, error.getMessage());
+        }
+    }
+
+    private static void collectDirectChildPomModules(Path projectDir, Path currentDir, Set<String> ignoredDirs,
+        LinkedHashSet<String> modules, List<Path> nextDirs) {
+        for (Path child : listDirectChildProjects(currentDir, ignoredDirs, List.of("pom.xml"))) {
+            if (modules.size() >= MAX_MODULES) break;
+            String rel = RunConfiguration.normalizeRelativePath(projectDir.relativize(child).toString());
+            if (modules.add(rel)) nextDirs.add(child);
         }
     }
 
@@ -129,50 +130,46 @@ final class BuildModuleScanner {
         LinkedHashSet<String> modules = new LinkedHashSet<>();
         modules.add("");
         String settingsName = firstExistingFile(projectDir, List.of("settings.gradle.kts", "settings.gradle"));
-        if (settingsName.isEmpty()) {
-            return List.copyOf(modules);
-        }
+        if (settingsName.isEmpty()) return List.copyOf(modules);
         String content = readBoundedUtf8(projectDir.resolve(settingsName), MAX_CONFIG_FILE_BYTES);
         Matcher includeMatcher = GRADLE_INCLUDE.matcher(content);
         while (includeMatcher.find() && modules.size() < MAX_MODULES) {
             String args = includeMatcher.group(1) != null ? includeMatcher.group(1) : includeMatcher.group(2);
-            Matcher tokenMatcher = QUOTED_TOKEN.matcher(args);
-            while (tokenMatcher.find() && modules.size() < MAX_MODULES) {
-                String raw = LEADING_COLONS.matcher(tokenMatcher.group(1).strip()).replaceFirst("").replace(':', '/');
-                String normalized = RunConfiguration.normalizeRelativePath(raw);
-                if (normalized.isEmpty()) {
-                    continue;
-                }
-                try {
-                    Path resolved = validator.resolve(projectDir.resolve(normalized).normalize().toString());
-                    if (Files.isDirectory(resolved) && !Files.isSymbolicLink(resolved)
-                        && resolved.startsWith(projectDir)) {
-                        modules.add(RunConfiguration.normalizeRelativePath(projectDir.relativize(resolved).toString()));
-                    }
-                } catch (WorkspaceViolationException | IllegalArgumentException error) {
-                    log.warn("忽略越界或非法的 Gradle 子项目声明 '{}'：{}", raw, error.getMessage());
-                }
-            }
+            collectGradleIncludeArgs(projectDir, validator, args, modules);
         }
         return List.copyOf(modules);
     }
 
+    private static void collectGradleIncludeArgs(Path projectDir, PathValidator validator, String args,
+        LinkedHashSet<String> modules) {
+        Matcher tokenMatcher = QUOTED_TOKEN.matcher(args);
+        while (tokenMatcher.find() && modules.size() < MAX_MODULES) {
+            String raw = LEADING_COLONS.matcher(tokenMatcher.group(1).strip()).replaceFirst("").replace(':', '/');
+            resolveGradleSubproject(projectDir, validator, raw, modules);
+        }
+    }
+
+    private static void resolveGradleSubproject(Path projectDir, PathValidator validator, String raw,
+        LinkedHashSet<String> modules) {
+        String normalized = RunConfiguration.normalizeRelativePath(raw);
+        if (normalized.isEmpty()) return;
+        try {
+            Path resolved = validator.resolve(projectDir.resolve(normalized).normalize().toString());
+            if (!Files.isDirectory(resolved) || Files.isSymbolicLink(resolved) || !resolved.startsWith(projectDir)) {
+                return;
+            }
+            modules.add(RunConfiguration.normalizeRelativePath(projectDir.relativize(resolved).toString()));
+        } catch (WorkspaceViolationException | IllegalArgumentException error) {
+            log.warn("忽略越界或非法的 Gradle 子项目声明 '{}'：{}", raw, error.getMessage());
+        }
+    }
+
     static List<String> parseMavenModules(Path pomFile) {
         String content = readBoundedUtf8(pomFile, MAX_CONFIG_FILE_BYTES);
-        if (content.isBlank()) {
-            return List.of();
-        }
+        if (content.isBlank()) return List.of();
         List<String> modules = new ArrayList<>();
         try {
-            Document doc = parseXmlSafely(content);
-            NodeList nodes = doc.getElementsByTagName("module");
-            for (int i = 0; i < nodes.getLength() && modules.size() < MAX_MODULES; i++) {
-                Node node = nodes.item(i);
-                if (node.getParentNode() instanceof Element parent && "modules".equals(parent.getTagName())
-                    && node.getTextContent() != null && !node.getTextContent().isBlank()) {
-                    modules.add(node.getTextContent().strip());
-                }
-            }
+            collectXmlModuleNodes(parseXmlSafely(content), modules);
         } catch (ParserConfigurationException | SAXException | IOException error) {
             log.warn("安全解析 pom.xml 失败，回退正则提取子模块（{}）：{}", pomFile.getFileName(), error.getMessage());
             Matcher matcher = XML_MODULE_FALLBACK.matcher(content);
@@ -181,6 +178,17 @@ final class BuildModuleScanner {
             }
         }
         return modules;
+    }
+
+    private static void collectXmlModuleNodes(Document doc, List<String> modules) {
+        NodeList nodes = doc.getElementsByTagName("module");
+        for (int i = 0; i < nodes.getLength() && modules.size() < MAX_MODULES; i++) {
+            Node node = nodes.item(i);
+            if (!(node.getParentNode() instanceof Element parent) || !"modules".equals(parent.getTagName())) continue;
+            String text = node.getTextContent();
+            if (text == null || text.isBlank()) continue;
+            modules.add(text.strip());
+        }
     }
 
     static Document parseXmlSafely(String content) throws ParserConfigurationException, SAXException, IOException {

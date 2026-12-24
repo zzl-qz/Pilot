@@ -151,19 +151,21 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
     public void close() {
         sessionHistories.clear();
         sessionApprovedTools.clear();
-        if (ownsToolFactory) {
-            try {
-                toolFactory.close();
-            } catch (RuntimeException e) {
-                logErr("关闭工具工厂失败：" + e.getMessage());
-            }
+        closeToolFactoryQuietly();
+        if (ownedHttpClient == null) return;
+        try {
+            ownedHttpClient.close();
+        } catch (RuntimeException e) {
+            logErr("关闭 HTTP 客户端失败：" + e.getMessage());
         }
-        if (ownedHttpClient != null) {
-            try {
-                ownedHttpClient.close();
-            } catch (RuntimeException e) {
-                logErr("关闭 HTTP 客户端失败：" + e.getMessage());
-            }
+    }
+
+    private void closeToolFactoryQuietly() {
+        if (!ownsToolFactory) return;
+        try {
+            toolFactory.close();
+        } catch (RuntimeException e) {
+            logErr("关闭工具工厂失败：" + e.getMessage());
         }
     }
 

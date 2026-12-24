@@ -374,29 +374,36 @@ public class DeliveryService {
     private void pollDeliveries() {
         try {
             collect();
-            while (slots.tryAcquire()) {
-                boolean handedOff = false;
-                try {
-                    Delivery delivery = claim(DeliveryChannel.WEBHOOK);
-                    if (delivery == null) {
-                        break;
-                    }
-                    executor.submit(() -> {
-                        try (DataMaintenance.Scope ignored = maintenance.activity()) {
-                            send(delivery);
-                        } finally {
-                            slots.release();
-                        }
-                    });
-                    handedOff = true;
-                } finally {
-                    if (!handedOff) {
-                        slots.release();
-                    }
-                }
-            }
+            drainDeliveries();
         } catch (RuntimeException e) {
             log.warn("通知投递暂不可用，稍后重试", e);
+        }
+    }
+
+    private void drainDeliveries() {
+        while (slots.tryAcquire()) {
+            if (!dispatchNextDelivery()) break;
+        }
+    }
+
+    private boolean dispatchNextDelivery() {
+        boolean handedOff = false;
+        try {
+            Delivery delivery = claim(DeliveryChannel.WEBHOOK);
+            if (delivery == null) return false;
+            executor.submit(() -> executeDelivery(delivery));
+            handedOff = true;
+            return true;
+        } finally {
+            if (!handedOff) slots.release();
+        }
+    }
+
+    private void executeDelivery(Delivery delivery) {
+        try (DataMaintenance.Scope ignored = maintenance.activity()) {
+            send(delivery);
+        } finally {
+            slots.release();
         }
     }
 

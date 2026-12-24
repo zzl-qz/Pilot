@@ -81,17 +81,18 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
             "Directory not found: " + effective));
         Checks.isTrue(Files.isDirectory(dir), () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
             "Path is not a directory: " + effective));
+        List<Path> sorted;
+        try (Stream<Path> stream = Files.list(dir)) {
+            sorted = stream.sorted(Comparator.comparing(p -> p.getFileName().toString())).toList();
+        }
         List<DirectoryEntry> entries = new ArrayList<>();
         boolean truncated = false;
-        try (Stream<Path> stream = Files.list(dir)) {
-            List<Path> sorted = stream.sorted(Comparator.comparing(p -> p.getFileName().toString())).toList();
-            for (Path entry : sorted) {
-                if (entries.size() >= MAX_DIRECTORY_ENTRIES) {
-                    truncated = true;
-                    break;
-                }
-                entries.add(toDirectoryEntry(root, entry));
+        for (Path entry : sorted) {
+            if (entries.size() >= MAX_DIRECTORY_ENTRIES) {
+                truncated = true;
+                break;
             }
+            entries.add(toDirectoryEntry(root, entry));
         }
         return new DirectoryListing(List.copyOf(entries), truncated);
     }
@@ -132,12 +133,11 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
             return;
         }
         terminalManager.close();
-        if (promptExecutor instanceof AutoCloseable closeable) {
-            try {
-                closeable.close();
-            } catch (Exception e) {
-                logErr("Failed to close prompt executor: " + e.getMessage());
-            }
+        if (!(promptExecutor instanceof AutoCloseable closeable)) return;
+        try {
+            closeable.close();
+        } catch (Exception e) {
+            logErr("Failed to close prompt executor: " + e.getMessage());
         }
     }
 
@@ -223,13 +223,12 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         String name = entry.getFileName().toString();
         String relative = root.relativize(entry).toString().replace('\\', '/');
         String type = Files.isDirectory(entry) ? "directory" : (Files.isSymbolicLink(entry) ? "symlink" : "file");
+        if (!"file".equals(type)) return new DirectoryEntry(name, relative, type, 0L);
         long size = 0L;
-        if ("file".equals(type)) {
-            try {
-                size = Files.size(entry);
-            } catch (IOException e) {
-                logErr("Failed to read file size for " + entry + ": " + e.getMessage());
-            }
+        try {
+            size = Files.size(entry);
+        } catch (IOException e) {
+            logErr("Failed to read file size for " + entry + ": " + e.getMessage());
         }
         return new DirectoryEntry(name, relative, type, size);
     }

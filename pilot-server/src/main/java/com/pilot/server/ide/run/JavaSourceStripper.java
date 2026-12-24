@@ -70,14 +70,13 @@ final class JavaSourceStripper {
             char ch = raw.charAt(i);
             if (ch == '\\') {
                 i += (i + 1 < len) ? 2 : 1;
-            } else if (ch == '"' && i + 2 < len && raw.charAt(i + 1) == '"' && raw.charAt(i + 2) == '"') {
-                return i + 3;
-            } else {
-                if (ch == '\n') {
-                    out.append('\n');
-                }
-                i++;
+                continue;
             }
+            if (ch == '"' && i + 2 < len && raw.charAt(i + 1) == '"' && raw.charAt(i + 2) == '"') {
+                return i + 3;
+            }
+            if (ch == '\n') out.append('\n');
+            i++;
         }
         return len;
     }

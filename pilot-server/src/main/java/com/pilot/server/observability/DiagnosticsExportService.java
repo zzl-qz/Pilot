@@ -182,14 +182,12 @@ public class DiagnosticsExportService {
             }
             return out;
         }
-        if (node.isObject()) {
-            ObjectNode out = mapper.createObjectNode();
-            for (Map.Entry<String, JsonNode> entry : node.properties()) {
-                out.set(Redaction.scrub(entry.getKey()), scrubJsonNode(entry.getValue()));
-            }
-            return out;
+        if (!node.isObject()) return node;
+        ObjectNode out = mapper.createObjectNode();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            out.set(Redaction.scrub(entry.getKey()), scrubJsonNode(entry.getValue()));
         }
-        return node;
+        return out;
     }
 
     private static String resolveAppVersion() {

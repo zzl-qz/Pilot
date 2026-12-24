@@ -287,16 +287,17 @@ class BrowserRuntimeConfig {
         }
         Set<String> merged = new LinkedHashSet<>();
         for (String raw : new String[] {base, extra}) {
-            String normalized = BrowserSettings.normalizeAllowHosts(raw);
-            if (!normalized.isEmpty()) {
-                for (String host : normalized.split(",")) {
-                    if (!host.isEmpty()) {
-                        merged.add(host);
-                    }
-                }
-            }
+            addNormalizedHosts(merged, raw);
         }
         return String.join(",", merged);
+    }
+
+    private static void addNormalizedHosts(Set<String> merged, String raw) {
+        String normalized = BrowserSettings.normalizeAllowHosts(raw);
+        if (normalized.isEmpty()) return;
+        for (String host : normalized.split(",")) {
+            if (!host.isEmpty()) merged.add(host);
+        }
     }
 
     private void applySnapshot(String endpoint, boolean persistent, String allow, String mode, String trusted) {

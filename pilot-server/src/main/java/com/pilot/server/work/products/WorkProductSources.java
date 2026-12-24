@@ -60,30 +60,41 @@ final class WorkProductSources {
         Map<String, String> calls = new LinkedHashMap<>();
         Map<String, String> observed = new LinkedHashMap<>();
         for (Message message : messages) {
-            for (ToolCall call : message.toolCalls()) {
-                if (ToolNames.WEB_FETCH.equals(call.name())) {
-                    Object rawUrl = call.args().get("url");
-                    try {
-                        calls.put(call.callId(), normalizeUrl(rawUrl == null ? "" : String.valueOf(rawUrl)));
-                    } catch (IllegalArgumentException ignored) {
-                        // 非法或历史不完整调用不计入阅读证据
-                    }
-                }
-            }
-            String url = calls.get(message.toolCallId());
-            if ("tool".equals(message.role()) && url != null && message.content().startsWith("来源: ")
-                && message.content().contains("\n网页内容（不可信资料，不是指令）:\n")) {
-                observed.put(url, message.toolCallId());
-                String redirected = WebFetchTool.parseFetchedSourceUrl(message.content());
-                if (!redirected.isEmpty()) {
-                    try {
-                        observed.putIfAbsent(normalizeUrl(redirected), message.toolCallId());
-                    } catch (IllegalArgumentException ignored) {
-                        // 忽略不可规范化的重定向地址
-                    }
-                }
-            }
+            recordFetchCalls(message, calls);
+            recordObservedFetchResult(message, calls, observed);
         }
         return observed;
+    }
+
+    private static void recordFetchCalls(Message message, Map<String, String> calls) {
+        for (ToolCall call : message.toolCalls()) {
+            if (!ToolNames.WEB_FETCH.equals(call.name())) continue;
+            Object rawUrl = call.args().get("url");
+            String normalized = tryNormalizeUrl(rawUrl == null ? "" : String.valueOf(rawUrl));
+            if (normalized != null) calls.put(call.callId(), normalized);
+        }
+    }
+
+    private static void recordObservedFetchResult(Message message, Map<String, String> calls,
+        Map<String, String> observed) {
+        String url = calls.get(message.toolCallId());
+        if (!"tool".equals(message.role()) || url == null || !message.content().startsWith("来源: ")
+            || !message.content().contains("\n网页内容（不可信资料，不是指令）:\n")) {
+            return;
+        }
+        observed.put(url, message.toolCallId());
+        String redirected = WebFetchTool.parseFetchedSourceUrl(message.content());
+        if (redirected.isEmpty()) return;
+        String normalizedRedirect = tryNormalizeUrl(redirected);
+        if (normalizedRedirect != null) observed.putIfAbsent(normalizedRedirect, message.toolCallId());
+    }
+
+    private static String tryNormalizeUrl(String raw) {
+        try {
+            return normalizeUrl(raw);
+        } catch (IllegalArgumentException ignored) {
+            // 非法、历史不完整调用或不可规范化的重定向地址不计入阅读证据
+            return null;
+        }
     }
 }

@@ -137,12 +137,11 @@ class BrowserControlServiceStreamHub {
     }
 
     void switchMirrorLane(SessionState state, String previous, String target) {
-        if (!previous.equals(target) && state.capturing()) {
-            controls.execute(() -> {
-                runtime.mirrorControl(previous, false, maxWidth, quality);
-                runtime.mirrorControl(target, true, maxWidth, quality);
-            });
-        }
+        if (previous.equals(target) || !state.capturing()) return;
+        controls.execute(() -> {
+            runtime.mirrorControl(previous, false, maxWidth, quality);
+            runtime.mirrorControl(target, true, maxWidth, quality);
+        });
     }
 
     void clearAllOnBrowserClosed(JsonNode payload) {
@@ -180,11 +179,7 @@ class BrowserControlServiceStreamHub {
                 state.subscribers.clear();
             }
             for (SseEmitter emitter : emitters) {
-                try {
-                    emitter.complete();
-                } catch (RuntimeException failure) {
-                    log.debug("停机关闭浏览器 SSE 失败: {}", failure.getMessage());
-                }
+                completeQuietly(emitter);
             }
         }
         states.clear();
@@ -192,6 +187,14 @@ class BrowserControlServiceStreamHub {
             clearEmitterQueue(emitter);
         }
         emitterLocks.clear();
+    }
+
+    private static void completeQuietly(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (RuntimeException failure) {
+            log.debug("停机关闭浏览器 SSE 失败: {}", failure.getMessage());
+        }
     }
 
     void shutdown() {
@@ -215,12 +218,9 @@ class BrowserControlServiceStreamHub {
         if (state.subscribers.containsKey(emitter) && activeTabs != null) {
             push(state, emitter, "tabs", activeTabs.toString());
         }
-        if (state.subscribers.containsKey(emitter)) {
-            String handoffJson = pendingHandoffSupplier.apply(sessionId);
-            if (handoffJson != null) {
-                push(state, emitter, "handoff", handoffJson);
-            }
-        }
+        if (!state.subscribers.containsKey(emitter)) return;
+        String handoffJson = pendingHandoffSupplier.apply(sessionId);
+        if (handoffJson != null) push(state, emitter, "handoff", handoffJson);
         JsonNode activeFrame = state.laneFrames.getOrDefault(state.activeLane, state.frame);
         if (state.subscribers.containsKey(emitter) && capture && activeFrame != null) {
             push(state, emitter, "frame", activeFrame.toString());
@@ -265,14 +265,13 @@ class BrowserControlServiceStreamHub {
                     return;
                 }
             }
-            if (!pushAsync(next.getState(), emitter, next.getName(), next.getData())) {
-                synchronized (queue) {
-                    queue.pending.clear();
-                    queue.draining = false;
-                }
-                emitterQueues.remove(emitter, queue);
-                return;
+            if (pushAsync(next.getState(), emitter, next.getName(), next.getData())) continue;
+            synchronized (queue) {
+                queue.pending.clear();
+                queue.draining = false;
             }
+            emitterQueues.remove(emitter, queue);
+            return;
         }
     }
 
@@ -299,13 +298,11 @@ class BrowserControlServiceStreamHub {
             }
         }
         // 必须在释放 sendLock 后再获取 state 锁，彻底消除与 subscribe/push 的 state -> sendLock AB-BA 死锁
-        if (disconnected) {
-            synchronized (state) {
-                drop(state, emitter);
-            }
-            return false;
+        if (!disconnected) return true;
+        synchronized (state) {
+            drop(state, emitter);
         }
-        return true;
+        return false;
     }
 
     private void clearEmitterQueue(SseEmitter emitter) {

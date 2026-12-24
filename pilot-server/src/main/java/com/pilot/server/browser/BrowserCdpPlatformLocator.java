@@ -137,14 +137,7 @@ final class BrowserCdpPlatformLocator {
 
     private static void addLinuxBrowserCandidates(Set<Path> candidates, Map<String, String> environment) {
         Set<Path> dirs = new LinkedHashSet<>();
-        String pathEnv = envIgnoreCase(environment, "PATH");
-        if (nonBlank(pathEnv)) {
-            for (String part : pathEnv.split(":")) {
-                if (nonBlank(part)) {
-                    dirs.add(Path.of(part.strip()));
-                }
-            }
-        }
+        addPathDirs(dirs, envIgnoreCase(environment, "PATH"));
         dirs.add(Path.of("/usr/bin"));
         dirs.add(Path.of("/usr/local/bin"));
         dirs.add(Path.of("/snap/bin"));
@@ -154,6 +147,14 @@ final class BrowserCdpPlatformLocator {
             for (Path dir : dirs) {
                 candidates.add(dir.resolve(name));
             }
+        }
+    }
+
+    private static void addPathDirs(Set<Path> dirs, String pathEnv) {
+        if (!nonBlank(pathEnv)) return;
+        for (String part : pathEnv.split(":")) {
+            if (!nonBlank(part)) continue;
+            dirs.add(Path.of(part.strip()));
         }
     }
 

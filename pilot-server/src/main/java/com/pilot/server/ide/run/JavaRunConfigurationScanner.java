@@ -86,16 +86,8 @@ final class JavaRunConfigurationScanner {
                 .contains(SPRING_BOOT_GRADLE_PLUGIN);
 
             // 若当前工作区无 Maven 工程，避免重复注册的同时探测 Gradle 子模块中的 Spring Boot 入口
-            if (!hasMaven) {
-                for (String subMod : BuildModuleScanner.collectGradleModules(projectDir, validator)) {
-                    Path modDir = subMod.isEmpty() ? projectDir : projectDir.resolve(subMod);
-                    String taskPrefix = subMod.isEmpty() ? "" : ":" + subMod.replace('/', ':') + ":";
-                    String fullMod = RunConfigurationDetector.joinRel(workdirRel, subMod);
-                    scanJavaEntries(root, modDir, scanBudget).stream().filter(JavaEntry::isSpringBoot)
-                        .forEach(entry -> addSpringBootConfig(configs, workdirRel, fullMod, entry,
-                            gradle + " " + taskPrefix + "bootRun", ""));
-                }
-            }
+            detectGradleSpringBootEntries(root, projectDir, validator, workdirRel, gradle, hasMaven, scanBudget,
+                configs);
 
             String prefix = workdirRel.isEmpty() ? "auto:gradle" : "auto:gradle:" + RunConfiguration.slug(workdirRel);
             String suffix = workdirRel.isEmpty() ? "" : " (" + workdirRel + ")";
@@ -110,6 +102,20 @@ final class JavaRunConfigurationScanner {
                     .autoDetected(true).build());
             RunConfigurationDetector.addAuto(configs, prefix + ":test", "Gradle Test" + suffix,
                 RunConfiguration.KIND_GRADLE, gradle + " test", workdirRel, relSrc);
+        }
+    }
+
+    private static void detectGradleSpringBootEntries(Path root, Path projectDir, PathValidator validator,
+        String workdirRel, String gradle, boolean hasMaven, AtomicInteger scanBudget,
+        Map<String, RunConfiguration> configs) {
+        if (hasMaven) return;
+        for (String subMod : BuildModuleScanner.collectGradleModules(projectDir, validator)) {
+            Path modDir = subMod.isEmpty() ? projectDir : projectDir.resolve(subMod);
+            String taskPrefix = subMod.isEmpty() ? "" : ":" + subMod.replace('/', ':') + ":";
+            String fullMod = RunConfigurationDetector.joinRel(workdirRel, subMod);
+            scanJavaEntries(root, modDir, scanBudget).stream().filter(JavaEntry::isSpringBoot)
+                .forEach(entry -> addSpringBootConfig(configs, workdirRel, fullMod, entry,
+                    gradle + " " + taskPrefix + "bootRun", ""));
         }
     }
 

@@ -84,12 +84,11 @@ final class PolyglotRunConfigurationScanner {
             RunConfigurationDetector.addAuto(configs, "auto:go:test", "Go Test", RunConfiguration.KIND_GO,
                 "go test ./...", "", "go.mod");
         }
-        if (isRegularNonLink(root.resolve("Cargo.toml"))) {
-            RunConfigurationDetector.addAuto(configs, "auto:rust:run", "Cargo Run", RunConfiguration.KIND_RUST,
-                "cargo run", "", "Cargo.toml");
-            RunConfigurationDetector.addAuto(configs, "auto:rust:test", "Cargo Test", RunConfiguration.KIND_RUST,
-                "cargo test", "", "Cargo.toml");
-        }
+        if (!isRegularNonLink(root.resolve("Cargo.toml"))) return;
+        RunConfigurationDetector.addAuto(configs, "auto:rust:run", "Cargo Run", RunConfiguration.KIND_RUST,
+            "cargo run", "", "Cargo.toml");
+        RunConfigurationDetector.addAuto(configs, "auto:rust:test", "Cargo Test", RunConfiguration.KIND_RUST,
+            "cargo test", "", "Cargo.toml");
     }
 
     static String buildPureNodeDebugCommand(String scriptBody) {
@@ -116,13 +115,17 @@ final class PolyglotRunConfigurationScanner {
 
     static String detectNodePackageManager(Path pkgDir, Path root) {
         for (Path dir : List.of(pkgDir, root)) {
-            for (Map.Entry<String, String> lock : NODE_LOCKFILES) {
-                if (isRegularNonLink(dir.resolve(lock.getKey()))) {
-                    return lock.getValue();
-                }
-            }
+            String matched = matchNodeLockfile(dir);
+            if (matched != null) return matched;
         }
         return "npm";
+    }
+
+    private static String matchNodeLockfile(Path dir) {
+        for (Map.Entry<String, String> lock : NODE_LOCKFILES) {
+            if (isRegularNonLink(dir.resolve(lock.getKey()))) return lock.getValue();
+        }
+        return null;
     }
 
     private static void collectPackageJsonAtDepth(Path dir, int depth, Set<String> ignoredDirs, List<Path> found) {

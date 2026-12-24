@@ -248,24 +248,24 @@ public class ModelProfileStore {
         activeProfileId = store.find(KEY_ACTIVE).orElse("").strip();
         fallbackProfileId = store.find(KEY_FALLBACK).orElse("").strip();
         String raw = store.find(KEY_PROFILES).orElse("");
-        if (raw.isBlank()) {
-            return;
-        }
+        if (raw.isBlank()) return;
+        List<StoredProfile> loaded;
         try {
-            List<StoredProfile> loaded = mapper.readValue(raw, new TypeReference<List<StoredProfile>>() {});
-            if (loaded != null) {
-                for (StoredProfile item : loaded) {
-                    if (item != null && !Texts.isBlank(item.getId()) && !Texts.isBlank(item.getName())
-                        && !Texts.isBlank(item.getEndpoint()) && !Texts.isBlank(item.getModel())) {
-                        profiles.add(new StoredProfile(item.getId().strip(), item.getName().strip(),
-                            item.getEndpoint().strip(), item.getModel().strip(),
-                            item.getApiKey() == null ? "" : item.getApiKey(), positiveLong(item.getContextTokens()),
-                            positiveInt(item.getMaxOutputTokens()), Copies.trimmed(item.getChildModel())));
-                    }
-                }
-            }
+            loaded = mapper.readValue(raw, new TypeReference<List<StoredProfile>>() {});
         } catch (RuntimeException e) {
             log.warn("读取模型预设失败，已忽略损坏数据");
+            return;
+        }
+        if (loaded == null) return;
+        for (StoredProfile item : loaded) {
+            if (item == null || Texts.isBlank(item.getId()) || Texts.isBlank(item.getName())
+                || Texts.isBlank(item.getEndpoint()) || Texts.isBlank(item.getModel())) {
+                continue;
+            }
+            profiles.add(new StoredProfile(item.getId().strip(), item.getName().strip(),
+                item.getEndpoint().strip(), item.getModel().strip(),
+                item.getApiKey() == null ? "" : item.getApiKey(), positiveLong(item.getContextTokens()),
+                positiveInt(item.getMaxOutputTokens()), Copies.trimmed(item.getChildModel())));
         }
     }
 

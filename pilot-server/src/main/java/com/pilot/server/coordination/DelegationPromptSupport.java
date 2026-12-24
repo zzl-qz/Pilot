@@ -152,14 +152,11 @@ final class DelegationPromptSupport {
 
     private static Instant resolveLastActivity(Session worker, RunStateTracker runStates) {
         Instant activity = worker.updatedAt();
-        if (runStates != null) {
-            Optional<RunCheckpoint> checkpoint = runStates.latest(worker.id());
-            if (checkpoint.isPresent() && checkpoint.get().updatedAt() != null
-                && (activity == null || checkpoint.get().updatedAt().isAfter(activity))) {
-                activity = checkpoint.get().updatedAt();
-            }
-        }
-        return activity;
+        if (runStates == null) return activity;
+        Optional<RunCheckpoint> checkpoint = runStates.latest(worker.id());
+        if (checkpoint.isEmpty() || checkpoint.get().updatedAt() == null) return activity;
+        Instant updatedAt = checkpoint.get().updatedAt();
+        return activity == null || updatedAt.isAfter(activity) ? updatedAt : activity;
     }
 
     private static String latestAssistantReplyFromConversation(ConversationRepository conversations, String sessionId) {

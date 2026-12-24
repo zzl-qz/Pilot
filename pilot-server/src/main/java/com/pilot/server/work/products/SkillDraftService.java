@@ -231,17 +231,21 @@ public class SkillDraftService {
             target(workspace, file.getParent().getFileName().toString());
             Checks.isTrue(hash(read(file)).equals(expected), () -> new IllegalStateException("技能文件已变化，操作未执行"));
             if (content == null) {
-                Files.deleteIfExists(file);
-                try {
-                    Files.delete(file.getParent());
-                } catch (DirectoryNotEmptyException ignored) {
-                    // 只清理空目录，保留用户另外加入的资源
-                }
+                deleteSkillFile(file);
                 return;
             }
             FileTrees.writeAtomic(file, content);
         } catch (IOException e) {
             throw new UncheckedIOException("技能写入未完成，刷新后可核对恢复状态", e);
+        }
+    }
+
+    private static void deleteSkillFile(Path file) throws IOException {
+        Files.deleteIfExists(file);
+        try {
+            Files.delete(file.getParent());
+        } catch (DirectoryNotEmptyException ignored) {
+            // 只清理空目录，保留用户另外加入的资源
         }
     }
 

@@ -130,74 +130,66 @@ final class BrowserControlHelper {
     /** 构造控制台/网络日志查询与过滤参数 */
     static Map<String, Object> buildLogsArgs(Map<String, Object> body) {
         Map<String, Object> args = new LinkedHashMap<>();
-        if (body == null) {
-            return args;
-        }
-        if (Boolean.TRUE.equals(body.get("clear"))) {
-            args.put("clear", true);
-        }
-        if (body.get("level") != null) {
-            String level = text(body.get("level"), 32).strip();
-            if (!level.isEmpty()) {
-                args.put("level", level);
-            }
-        }
-        if (Boolean.TRUE.equals(body.get("failedOnly"))) {
-            args.put("failedOnly", true);
-        }
-        if (Boolean.TRUE.equals(body.get("includeBody"))) {
-            args.put("includeBody", true);
-        }
-        if (body.get("filter") != null) {
-            String filter = text(body.get("filter"), 200).strip();
-            if (!filter.isEmpty()) {
-                args.put("filter", filter);
-            }
-        }
+        if (body == null) return args;
+        if (Boolean.TRUE.equals(body.get("clear"))) args.put("clear", true);
+        putTrimmedText(args, body, "level", 32);
+        if (Boolean.TRUE.equals(body.get("failedOnly"))) args.put("failedOnly", true);
+        if (Boolean.TRUE.equals(body.get("includeBody"))) args.put("includeBody", true);
+        putTrimmedText(args, body, "filter", 200);
         return args;
+    }
+
+    private static void putTrimmedText(Map<String, Object> args, Map<String, Object> body, String key, int maxLen) {
+        Object raw = body.get(key);
+        if (raw == null) return;
+        String value = text(raw, maxLen).strip();
+        if (value.isEmpty()) return;
+        args.put(key, value);
     }
 
     /** 校验并填充媒体偏好、离线网络与设备模拟参数；返回 null 表示通过，否则返回中文错误原因 */
     static String fillEmulateArgs(Map<String, Object> body, Map<String, Object> args) {
-        if (body == null) {
-            return "缺少模拟参数";
-        }
-        if (body.get("colorScheme") != null) {
-            String scheme = String.valueOf(body.get("colorScheme")).strip().toLowerCase(Locale.ROOT);
-            if (!scheme.isEmpty()) {
-                if (!VALID_COLOR_SCHEMES.contains(scheme)) {
-                    return "colorScheme 仅支持 light、dark 或 no-preference";
-                }
-                args.put("colorScheme", scheme);
-            }
-        }
-        if (body.get("reducedMotion") != null) {
-            String motion = String.valueOf(body.get("reducedMotion")).strip().toLowerCase(Locale.ROOT);
-            if (!motion.isEmpty()) {
-                if (!VALID_REDUCED_MOTIONS.contains(motion)) {
-                    return "reducedMotion 仅支持 reduce 或 no-preference";
-                }
-                args.put("reducedMotion", motion);
-            }
-        }
-        if (body.get("offline") != null) {
-            if (!(body.get("offline") instanceof Boolean offline)) {
-                return "offline 必须为布尔值";
-            }
-            args.put("offline", offline);
-        }
-        if (body.get("device") != null) {
-            String device = String.valueOf(body.get("device")).strip();
-            if (!device.isEmpty()) {
-                if (!VALID_DEVICE_NAME.matcher(device).matches()) {
-                    return "device 参数格式无效";
-                }
-                args.put("device", device);
-            }
-        }
-        if (args.isEmpty()) {
-            return "请至少指定一项模拟参数（colorScheme、reducedMotion、offline 或 device）";
-        }
+        if (body == null) return "缺少模拟参数";
+        String error = fillEnumEmulateArg(body, "colorScheme", VALID_COLOR_SCHEMES,
+            "colorScheme 仅支持 light、dark 或 no-preference", args);
+        if (error != null) return error;
+        error = fillEnumEmulateArg(body, "reducedMotion", VALID_REDUCED_MOTIONS,
+            "reducedMotion 仅支持 reduce 或 no-preference", args);
+        if (error != null) return error;
+        error = fillOfflineEmulateArg(body, args);
+        if (error != null) return error;
+        error = fillDeviceEmulateArg(body, args);
+        if (error != null) return error;
+        if (args.isEmpty()) return "请至少指定一项模拟参数（colorScheme、reducedMotion、offline 或 device）";
+        return null;
+    }
+
+    private static String fillEnumEmulateArg(Map<String, Object> body, String key, Set<String> allowed, String errorMsg,
+        Map<String, Object> args) {
+        Object raw = body.get(key);
+        if (raw == null) return null;
+        String value = String.valueOf(raw).strip().toLowerCase(Locale.ROOT);
+        if (value.isEmpty()) return null;
+        if (!allowed.contains(value)) return errorMsg;
+        args.put(key, value);
+        return null;
+    }
+
+    private static String fillOfflineEmulateArg(Map<String, Object> body, Map<String, Object> args) {
+        Object raw = body.get("offline");
+        if (raw == null) return null;
+        if (!(raw instanceof Boolean offline)) return "offline 必须为布尔值";
+        args.put("offline", offline);
+        return null;
+    }
+
+    private static String fillDeviceEmulateArg(Map<String, Object> body, Map<String, Object> args) {
+        Object raw = body.get("device");
+        if (raw == null) return null;
+        String device = String.valueOf(raw).strip();
+        if (device.isEmpty()) return null;
+        if (!VALID_DEVICE_NAME.matcher(device).matches()) return "device 参数格式无效";
+        args.put("device", device);
         return null;
     }
 

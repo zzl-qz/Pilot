@@ -159,13 +159,10 @@ public class ModelRuntimeSettings {
             ReasoningEnvelope.source(URI.create(model.endpoint()), protocol, "", model.model(), model.apiKey());
         long now = System.nanoTime();
         RouteParameters entry = routes.get(key);
-        if (entry == null || now - entry.getCreated() >= ROUTE_TTL_NANOS) {
-            entry = new RouteParameters(new ModelParameterState(), now);
-            routes.put(key, entry);
-            if (routes.size() > MAX_ROUTE_CACHE) {
-                routes.remove(routes.keySet().iterator().next());
-            }
-        }
+        if (entry != null && now - entry.getCreated() < ROUTE_TTL_NANOS) return entry.getValue();
+        entry = new RouteParameters(new ModelParameterState(), now);
+        routes.put(key, entry);
+        if (routes.size() > MAX_ROUTE_CACHE) routes.remove(routes.keySet().iterator().next());
         return entry.getValue();
     }
 

@@ -243,17 +243,13 @@ public class BrowserControlService implements BrowserEventListener {
     private void handleMirrorFrame(String parentId, String sessionId, JsonNode payload) {
         navState.recordBackendMode(parentId, sessionId, payload);
         BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(parentId);
-        if (state == null) {
-            return;
-        }
+        if (state == null) return;
         synchronized (state) {
-            if (state.capturing()) {
-                state.laneFrames.put(sessionId, payload);
-                if (sessionId.equals(state.activeLane)) {
-                    state.frame = payload; // latest-wins；无画面消费者时不保留帧
-                    streamHub.broadcast(state, "frame", payload.toString());
-                }
-            }
+            if (!state.capturing()) return;
+            state.laneFrames.put(sessionId, payload);
+            if (!sessionId.equals(state.activeLane)) return;
+            state.frame = payload; // latest-wins；无画面消费者时不保留帧
+            streamHub.broadcast(state, "frame", payload.toString());
         }
     }
 

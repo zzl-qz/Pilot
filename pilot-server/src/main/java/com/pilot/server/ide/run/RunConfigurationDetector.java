@@ -98,13 +98,14 @@ public class RunConfigurationDetector {
         for (Map.Entry<String, RunConfiguration> entry : configs.entrySet()) {
             RunConfiguration cfg = entry.getValue();
             String scope = !cfg.modulePath().isEmpty() ? cfg.modulePath() : cfg.workdir();
-            if (counts.getOrDefault(cfg.name(), 0) > 1 && !scope.isEmpty() && !cfg.name().contains("(" + scope + ")")) {
-                entry.setValue(RunConfiguration.builder().id(cfg.id()).name(cfg.name() + " (" + scope + ")")
-                    .kind(cfg.kind()).command(cfg.command()).debugCommand(cfg.debugCommand()).workdir(cfg.workdir())
-                    .env(cfg.env()).mainClass(cfg.mainClass()).modulePath(cfg.modulePath())
-                    .compoundIds(cfg.compoundIds()).autoDetected(cfg.autoDetected()).sourceFile(cfg.sourceFile())
-                    .debugKind(cfg.debugKind()).beforeLaunchCommand(cfg.beforeLaunchCommand()).build());
+            if (counts.getOrDefault(cfg.name(), 0) <= 1 || scope.isEmpty() || cfg.name().contains("(" + scope + ")")) {
+                continue;
             }
+            entry.setValue(RunConfiguration.builder().id(cfg.id()).name(cfg.name() + " (" + scope + ")")
+                .kind(cfg.kind()).command(cfg.command()).debugCommand(cfg.debugCommand()).workdir(cfg.workdir())
+                .env(cfg.env()).mainClass(cfg.mainClass()).modulePath(cfg.modulePath())
+                .compoundIds(cfg.compoundIds()).autoDetected(cfg.autoDetected()).sourceFile(cfg.sourceFile())
+                .debugKind(cfg.debugKind()).beforeLaunchCommand(cfg.beforeLaunchCommand()).build());
         }
     }
 
@@ -121,15 +122,14 @@ public class RunConfigurationDetector {
                 RunConfiguration.builder().id("auto:compound:all-services")
                     .name("全部后端服务（" + bootServices.size() + " 个模块）").kind(RunConfiguration.KIND_COMPOUND)
                     .compoundIds(bootIds).debugKind(RunConfiguration.DEBUG_NONE).autoDetected(true).build());
-            if (frontend != null) {
-                List<String> fullstackIds = new ArrayList<>(bootIds);
-                fullstackIds.add(frontend.id());
-                configs.putIfAbsent("auto:compound:fullstack",
-                    RunConfiguration.builder().id("auto:compound:fullstack")
-                        .name("全栈联调（" + bootServices.size() + " 后端 + 前端）").kind(RunConfiguration.KIND_COMPOUND)
-                        .compoundIds(List.copyOf(fullstackIds)).debugKind(RunConfiguration.DEBUG_NONE)
-                        .autoDetected(true).build());
-            }
+            if (frontend == null) return;
+            List<String> fullstackIds = new ArrayList<>(bootIds);
+            fullstackIds.add(frontend.id());
+            configs.putIfAbsent("auto:compound:fullstack",
+                RunConfiguration.builder().id("auto:compound:fullstack")
+                    .name("全栈联调（" + bootServices.size() + " 后端 + 前端）").kind(RunConfiguration.KIND_COMPOUND)
+                    .compoundIds(List.copyOf(fullstackIds)).debugKind(RunConfiguration.DEBUG_NONE)
+                    .autoDetected(true).build());
             return;
         }
         if (primaryBackend == null || frontend == null) {

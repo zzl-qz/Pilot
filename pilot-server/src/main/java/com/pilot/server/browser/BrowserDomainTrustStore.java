@@ -64,12 +64,8 @@ public class BrowserDomainTrustStore {
             return false;
         }
         String parent = normalizeSessionKey(sessionId);
-        if (!parent.isEmpty()) {
-            Set<String> allowed = sessionDomains.get(parent);
-            if (allowed != null && matchesAny(allowed, host)) {
-                return true;
-            }
-        }
+        Set<String> allowed = parent.isEmpty() ? null : sessionDomains.get(parent);
+        if (allowed != null && matchesAny(allowed, host)) return true;
         if (matchesAny(trustedDomains.get(), host) || matchesAny(configuredAllowHosts, host)) {
             return true;
         }
