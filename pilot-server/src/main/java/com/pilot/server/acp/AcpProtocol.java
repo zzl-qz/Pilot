@@ -18,29 +18,28 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * ACP（Agent Client Protocol）JSON-RPC 2.0 线缆编解码与帧解析。
- *
- * <p>同时兼容 ACP 默认的 NDJSON（按行分隔）和 LSP 风格的 {@code Content-Length} 帧头，
- * 让 Zed、JetBrains ACP 客户端、Neovim 等编辑器都能直接通过 stdio 通信。
+ * ACP（Agent Client Protocol）JSON-RPC 2.0 线缆编解码与帧解析工具。
+ * 同时兼容 NDJSON（按行分隔）与 LSP 风格的 Content-Length 帧头，适配主流编辑器客户端。
  */
 public final class AcpProtocol {
-    public static final String JSONRPC_VERSION = "2.0";
-    public static final int PROTOCOL_VERSION = 1;
 
-    public static final int ERR_PARSE = -32700;
-    public static final int ERR_INVALID_REQUEST = -32600;
-    public static final int ERR_METHOD_NOT_FOUND = -32601;
-    public static final int ERR_INVALID_PARAMS = -32602;
-    public static final int ERR_INTERNAL = -32603;
-    public static final int ERR_RESOURCE_NOT_FOUND = -32002;
-    public static final int ERR_WORKSPACE_VIOLATION = -32003;
-    public static final int ERR_SESSION_NOT_FOUND = -32004;
+    public static final String JSONRPC_VERSION = "2.0"; // JSON-RPC 协议版本号
+    public static final int PROTOCOL_VERSION = 1; // 当前支持的 ACP 协议版本
 
-    public static final int MAX_FRAME_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_HEADER_LINE_BYTES = 8192;
-    private static final int MAX_HEADER_LINES = 32;
-    private static final String CONTENT_LENGTH_PREFIX = "content-length:";
-    private static final String CONTENT_TYPE_PREFIX = "content-type:";
+    public static final int ERR_PARSE = -32700; // JSON 解析失败
+    public static final int ERR_INVALID_REQUEST = -32600; // 非法请求结构
+    public static final int ERR_METHOD_NOT_FOUND = -32601; // 未知方法名
+    public static final int ERR_INVALID_PARAMS = -32602; // 参数缺失或类型非法
+    public static final int ERR_INTERNAL = -32603; // 服务端内部错误
+    public static final int ERR_RESOURCE_NOT_FOUND = -32002; // 目标文件或终端不存在
+    public static final int ERR_WORKSPACE_VIOLATION = -32003; // 路径或命令越出工作区边界
+    public static final int ERR_SESSION_NOT_FOUND = -32004; // 会话标识不存在
+
+    public static final int MAX_FRAME_BYTES = 8 * 1024 * 1024; // 单帧最大字节上限（8 MiB）
+    private static final int MAX_HEADER_LINE_BYTES = 8192; // 帧头单行最大字节数
+    private static final int MAX_HEADER_LINES = 32; // 帧头最大行数上限
+    private static final String CONTENT_LENGTH_PREFIX = "content-length:"; // Content-Length 头部小写前缀
+    private static final String CONTENT_TYPE_PREFIX = "content-type:"; // Content-Type 头部小写前缀
 
     public enum Framing {
         NDJSON, CONTENT_LENGTH
@@ -50,9 +49,10 @@ public final class AcpProtocol {
     }
 
     /** JSON-RPC 2.0 结构化错误，统一映射为带标准错误码的错误响应。 */
-    public static final class RpcException extends RuntimeException {
-        private final int code;
-        private final transient Object data;
+    public static class RpcException extends RuntimeException {
+
+        private final int code; // JSON-RPC 标准或扩展错误码
+        private final transient Object data; // 可选附加错误详情
 
         public RpcException(int code, String message) {
             this(code, message, null);
@@ -76,7 +76,7 @@ public final class AcpProtocol {
     private AcpProtocol() {
     }
 
-    /** 构建带解析上限保护的 Jackson ObjectMapper，防止恶意深层嵌套或超大载荷耗尽内存。 */
+    /** 构建带解析上限保护的 Jackson ObjectMapper，防止深层嵌套或超大载荷耗尽内存。 */
     public static ObjectMapper createMapper() {
         return JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(64)
@@ -85,12 +85,7 @@ public final class AcpProtocol {
             .build()).build();
     }
 
-    /**
-     * 读取下一条 JSON-RPC 帧；遇到干净 EOF 时返回 {@code null}。
-     *
-     * <p>首行若为 {@code Content-Length:} 或 {@code Content-Type:} 头部，则按 LSP 风格读取定长载荷；
-     * 否则按单行 NDJSON 处理。跳过帧之间的空白行。
-     */
+    /** 读取下一条 JSON-RPC 帧；遇到干净 EOF 返回 null，跳过帧间空白行。 */
     public static Frame readFrame(BufferedInputStream in) throws IOException {
         byte[] firstLine = readNonEmptyLine(in);
         if (firstLine == null) {
@@ -103,91 +98,6 @@ public final class AcpProtocol {
             return new Frame(body, Framing.CONTENT_LENGTH);
         }
         return new Frame(firstLine, Framing.NDJSON);
-    }
-
-    private static byte[] readNonEmptyLine(BufferedInputStream in) throws IOException {
-        while (true) {
-            byte[] line = readRawLine(in, MAX_FRAME_BYTES);
-            if (line == null) {
-                return null;
-            }
-            if (!isBlankLine(line)) {
-                return line;
-            }
-        }
-    }
-
-    private static byte[] readContentLengthBody(BufferedInputStream in, String firstHeader) throws IOException {
-        int contentLength = parseContentLengthHeader(firstHeader, -1);
-        for (int count = 1; count < MAX_HEADER_LINES; count++) {
-            byte[] next = readRawLine(in, MAX_HEADER_LINE_BYTES);
-            if (next == null) {
-                throw new RpcException(ERR_PARSE, "Unexpected EOF while reading JSON-RPC headers");
-            }
-            if (next.length == 0) {
-                break;
-            }
-            String header = new String(next, StandardCharsets.UTF_8).strip();
-            contentLength = parseContentLengthHeader(header, contentLength);
-        }
-        int expectedLength = contentLength;
-        Checks.isTrue(expectedLength > 0 && expectedLength <= MAX_FRAME_BYTES,
-            () -> new RpcException(ERR_PARSE, "Invalid Content-Length: " + expectedLength));
-        byte[] payload = in.readNBytes(expectedLength);
-        Checks.isTrue(payload.length == expectedLength,
-            () -> new RpcException(ERR_PARSE, "Truncated JSON-RPC Content-Length payload"));
-        return payload;
-    }
-
-    private static int parseContentLengthHeader(String header, int current) {
-        String lower = header.toLowerCase(Locale.ROOT);
-        if (!lower.startsWith(CONTENT_LENGTH_PREFIX)) {
-            return current;
-        }
-        String raw = header.substring(CONTENT_LENGTH_PREFIX.length()).strip();
-        try {
-            return Integer.parseInt(raw);
-        } catch (NumberFormatException e) {
-            throw new RpcException(ERR_PARSE, "Malformed Content-Length header: " + raw);
-        }
-    }
-
-    private static byte[] readRawLine(BufferedInputStream in, int maxBytes) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
-        int b;
-        boolean sawAny = false;
-        while ((b = in.read()) != -1) {
-            sawAny = true;
-            if (b == '\n') {
-                return stripTrailingCr(buffer);
-            }
-            Checks.isTrue(buffer.size() < maxBytes,
-                () -> new RpcException(ERR_PARSE, "JSON-RPC frame exceeds max byte limit: " + maxBytes));
-            buffer.write(b);
-        }
-        if (!sawAny) {
-            return null;
-        }
-        return stripTrailingCr(buffer);
-    }
-
-    private static byte[] stripTrailingCr(ByteArrayOutputStream buffer) {
-        byte[] raw = buffer.toByteArray();
-        if (raw.length > 0 && raw[raw.length - 1] == '\r') {
-            byte[] trimmed = new byte[raw.length - 1];
-            System.arraycopy(raw, 0, trimmed, 0, trimmed.length);
-            return trimmed;
-        }
-        return raw;
-    }
-
-    private static boolean isBlankLine(byte[] bytes) {
-        for (byte value : bytes) {
-            if (value != ' ' && value != '\t' && value != '\r') {
-                return false;
-            }
-        }
-        return true;
     }
 
     /** 将消息按指定帧格式写入输出流并立即刷新；调用方须负责同步访问。 */
@@ -226,7 +136,7 @@ public final class AcpProtocol {
         return !hasMethod(message) && message.has("id") && (message.has("result") || message.has("error"));
     }
 
-    /** 把 JSON-RPC id 转为不会在字符串与数字间冲突的稳定查找键。 */
+    /** 将 JSON-RPC id 转为不会在字符串与数字间冲突的稳定查找键。 */
     public static String idKey(JsonNode id) {
         if (id == null || id.isNull()) {
             return "null";
@@ -237,7 +147,7 @@ public final class AcpProtocol {
         if (id.isNumber()) {
             return "n:" + id.asText();
         }
-        return "o:" + id.toString();
+        return "o:" + id;
     }
 
     public static String idKey(Object id) {
@@ -329,5 +239,90 @@ public final class AcpProtocol {
         Checks.isTrue(value.isIntegralNumber(),
             () -> new RpcException(ERR_INVALID_PARAMS, "Parameter must be an integer: " + field));
         return value.intValue();
+    }
+
+    private static byte[] readNonEmptyLine(BufferedInputStream in) throws IOException {
+        while (true) {
+            byte[] line = readRawLine(in, MAX_FRAME_BYTES);
+            if (line == null) {
+                return null;
+            }
+            if (!isBlankLine(line)) {
+                return line;
+            }
+        }
+    }
+
+    private static byte[] readContentLengthBody(BufferedInputStream in, String firstHeader) throws IOException {
+        int contentLength = parseContentLengthHeader(firstHeader, -1);
+        for (int count = 1; count < MAX_HEADER_LINES; count++) {
+            byte[] next = readRawLine(in, MAX_HEADER_LINE_BYTES);
+            if (next == null) {
+                throw new RpcException(ERR_PARSE, "Unexpected EOF while reading JSON-RPC headers");
+            }
+            if (next.length == 0) {
+                break;
+            }
+            String header = new String(next, StandardCharsets.UTF_8).strip();
+            contentLength = parseContentLengthHeader(header, contentLength);
+        }
+        int expectedLength = contentLength;
+        Checks.isTrue(expectedLength > 0 && expectedLength <= MAX_FRAME_BYTES,
+            () -> new RpcException(ERR_PARSE, "Invalid Content-Length: " + expectedLength));
+        byte[] payload = in.readNBytes(expectedLength);
+        Checks.isTrue(payload.length == expectedLength,
+            () -> new RpcException(ERR_PARSE, "Truncated JSON-RPC Content-Length payload"));
+        return payload;
+    }
+
+    private static int parseContentLengthHeader(String header, int current) {
+        String lower = header.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith(CONTENT_LENGTH_PREFIX)) {
+            return current;
+        }
+        String raw = header.substring(CONTENT_LENGTH_PREFIX.length()).strip();
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            throw new RpcException(ERR_PARSE, "Malformed Content-Length header: " + raw);
+        }
+    }
+
+    private static byte[] readRawLine(BufferedInputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
+        int b;
+        boolean sawAny = false;
+        while ((b = in.read()) != -1) {
+            sawAny = true;
+            if (b == '\n') {
+                return stripTrailingCr(buffer);
+            }
+            Checks.isTrue(buffer.size() < maxBytes,
+                () -> new RpcException(ERR_PARSE, "JSON-RPC frame exceeds max byte limit: " + maxBytes));
+            buffer.write(b);
+        }
+        if (!sawAny) {
+            return null;
+        }
+        return stripTrailingCr(buffer);
+    }
+
+    private static byte[] stripTrailingCr(ByteArrayOutputStream buffer) {
+        byte[] raw = buffer.toByteArray();
+        if (raw.length > 0 && raw[raw.length - 1] == '\r') {
+            byte[] trimmed = new byte[raw.length - 1];
+            System.arraycopy(raw, 0, trimmed, 0, trimmed.length);
+            return trimmed;
+        }
+        return raw;
+    }
+
+    private static boolean isBlankLine(byte[] bytes) {
+        for (byte value : bytes) {
+            if (value != ' ' && value != '\t' && value != '\r') {
+                return false;
+            }
+        }
+        return true;
     }
 }

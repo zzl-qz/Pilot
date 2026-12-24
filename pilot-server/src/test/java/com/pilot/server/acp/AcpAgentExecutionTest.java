@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelClient;
@@ -43,6 +44,7 @@ import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.util.HostOs;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.tool.WorkspaceToolFactory;
@@ -351,9 +353,19 @@ class AcpAgentExecutionTest {
             assertEquals("ok", sanitized.get("PILOT_SAFE_ENV"));
             assertEquals("/usr/bin:/bin", sanitized.get("PATH"));
 
+            String echoCustomCmd = HostOs.isWindows() ? "echo %ACP_CUSTOM%" : "echo $ACP_CUSTOM";
             sandboxFlag.set(true);
+            if (HostOs.isWindows() && !OsSandbox.windowsRunnerPresent()) {
+                // Windows 未找到 pilot-sandbox.exe 时按 fail-closed 拒绝裸跑
+                AcpProtocol.RpcException refused = assertThrows(AcpProtocol.RpcException.class,
+                    () -> bridge.createTerminal("s1", workspace, new AcpSessionBridge.TerminalCreateRequest(
+                        echoCustomCmd, List.of(), null, Map.of("ACP_CUSTOM", "sandbox-ready"), 0)));
+                assertEquals(AcpProtocol.ERR_WORKSPACE_VIOLATION, refused.code());
+                // 关闭沙箱覆写后验证跨平台自定义环境变量传递与退出码采集
+                sandboxFlag.set(false);
+            }
             String termId =
-                bridge.createTerminal("s1", workspace, new AcpSessionBridge.TerminalCreateRequest("echo $ACP_CUSTOM",
+                bridge.createTerminal("s1", workspace, new AcpSessionBridge.TerminalCreateRequest(echoCustomCmd,
                     List.of(), null, Map.of("ACP_CUSTOM", "sandbox-ready"), 0));
             AcpSessionBridge.TerminalExitStatus exit = bridge.waitForTerminalExit("s1", termId, 5_000L);
             AcpSessionBridge.TerminalOutput output = bridge.terminalOutput("s1", termId);
@@ -361,6 +373,36 @@ class AcpAgentExecutionTest {
             assertTrue(output.output().contains("sandbox-ready"), () -> output.output());
             bridge.releaseTerminal("s1", termId);
         }
+    }
+
+    @Test
+    void cliOptionParsingAndConstructorChecksEnforceBoundaries(@TempDir Path workspace) {
+        AcpCli.Options parsed = AcpCli.parseOptions(new String[] {"acp", "-C", workspace.toString(),
+            "--model=gpt-test", "--endpoint", "http://127.0.0.1:8080/v1/chat/completions", "--api-key", "k1",
+            "--protocol", "responses", "--permission-mode", "auto-edit"});
+        assertEquals(workspace.toAbsolutePath().normalize(), parsed.getWorkspace());
+        assertEquals("gpt-test", parsed.getModel());
+        assertEquals("http://127.0.0.1:8080/v1/chat/completions", parsed.getEndpoint());
+        assertEquals("k1", parsed.getApiKey());
+        assertEquals("openai-responses", parsed.getProtocol());
+        assertEquals(PermissionMode.AUTO_EDIT, parsed.getPermissionMode());
+        assertFalse(parsed.isHelp());
+
+        assertThrows(IllegalArgumentException.class, () -> AcpCli.parseOptions(new String[] {"acp", "--workspace"}));
+        assertThrows(IllegalArgumentException.class, () -> AcpCli.normalizeProtocol("unknown-proto"));
+        assertThrows(IllegalArgumentException.class, () -> AcpCli.parsePermissionMode("invalid-mode"));
+
+        PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        assertThrows(IllegalArgumentException.class, () -> new AcpServer(null, err));
+        assertThrows(IllegalArgumentException.class, () -> new AcpServer(workspace, null, err));
+        assertThrows(IllegalArgumentException.class, () -> new AcpAgentPromptExecutor(null, err));
+        assertThrows(IllegalArgumentException.class,
+            () -> AcpAgentPromptExecutor.fromSettings(null, null, workspace, PermissionMode.AUTO, err));
+        assertEquals("read", AcpAgentPromptExecutor.toolKind("read_file"));
+        assertEquals("edit", AcpAgentPromptExecutor.toolKind("create_file"));
+        assertEquals("execute", AcpAgentPromptExecutor.toolKind("run_command"));
+        assertEquals("fetch", AcpAgentPromptExecutor.toolKind("web_fetch"));
+        assertEquals("other", AcpAgentPromptExecutor.toolKind("custom_tool"));
     }
 
     private static WorkspaceToolFactory createToolFactory(Path workspace, PermissionMode mode) {

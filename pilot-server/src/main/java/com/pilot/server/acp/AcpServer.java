@@ -5,14 +5,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,43 +20,45 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.server.acp.AcpMethodHandler.SessionState;
+import com.pilot.server.acp.AcpSessionBridge.PermissionDecision;
+import com.pilot.server.acp.AcpSessionBridge.PermissionRequest;
+import com.pilot.server.acp.AcpSessionBridge.PermissionRequester;
+import com.pilot.server.acp.AcpSessionBridge.PromptContext;
+import com.pilot.server.acp.AcpSessionBridge.PromptResult;
+import com.pilot.server.acp.AcpSessionBridge.UpdateEmitter;
 
+import lombok.Getter;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * 标准 Stdio ACP（Agent Client Protocol）有状态 JSON-RPC 2.0 服务端。
- *
- * <p>主线程专门负责读取 stdin 帧与派发消息，{@code session/prompt} 在独立虚拟线程上运行，
- * 以便 Prompt 执行期间仍能实时接收客户端对 {@code session/request_permission} 的回执
- * 以及 {@code session/cancel} 取消通知，避免双向 RPC 死锁。
+ * 主线程专门读取 stdin 帧并派发消息，session/prompt 在独立虚拟线程运行，
+ * 以确保 Prompt 执行期间仍能实时接收客户端权限回执与取消通知，避免双向 RPC 死锁。
  */
-public final class AcpServer implements AutoCloseable {
-    private static final String SERVER_NAME = "pilot";
-    private static final String DEFAULT_VERSION = "0.1.0";
-    private static final long DEFAULT_PERMISSION_TIMEOUT_MS = 60_000L;
-    private static final long EOF_DRAIN_TIMEOUT_MS = 10_000L;
+public class AcpServer implements AutoCloseable {
 
-    private final Path defaultWorkspace;
-    private final AcpSessionBridge bridge;
-    private final PrintStream err;
-    private final ObjectMapper mapper = AcpProtocol.createMapper();
-    private final Object writeLock = new Object();
-    private final Map<String, SessionState> sessions = new ConcurrentHashMap<>();
-    private final Map<String, PendingClientRequest> pendingClientRequests = new ConcurrentHashMap<>();
-    private final Map<String, CompletableFuture<Void>> activePrompts = new ConcurrentHashMap<>();
-    private final AtomicLong sessionSeq = new AtomicLong();
-    private final AtomicLong serverRequestSeq = new AtomicLong();
-    private final AtomicBoolean closed = new AtomicBoolean();
-    private final ExecutorService promptExecutor = Executors.newVirtualThreadPerTaskExecutor();
-    private final long permissionTimeoutMs;
+    private static final long DEFAULT_PERMISSION_TIMEOUT_MS = 60_000L; // 客户端权限确认默认超时（毫秒）
+    private static final long EOF_DRAIN_TIMEOUT_MS = 10_000L; // stdin 关闭后排空在途 Prompt 的超时（毫秒）
 
-    private volatile AcpProtocol.Framing activeFraming = AcpProtocol.Framing.NDJSON;
-    private volatile boolean shutdownRequested;
-    private volatile boolean eofReached;
+    private final AcpSessionBridge bridge; // 本地工作区与终端桥接器
+    private final AcpMethodHandler methodHandler; // 同步方法路由与会话表
+    private final PrintStream err; // stderr 诊断输出流
+    private final ObjectMapper mapper = AcpProtocol.createMapper(); // JSON 编解码器
+    private final Object writeLock = new Object(); // stdout 写入互斥锁
+    private final Map<String, PendingClientRequest> pendingClientRequests = new ConcurrentHashMap<>(); // 在途双向请求表
+    private final Map<String, CompletableFuture<Void>> activePrompts = new ConcurrentHashMap<>(); // 在途异步 Prompt 表
+    private final AtomicLong serverRequestSeq = new AtomicLong(); // 服务端发起请求的递增序号
+    private final AtomicBoolean closed = new AtomicBoolean(); // 服务关闭幂等标记
+    private final ExecutorService promptExecutor = Executors.newVirtualThreadPerTaskExecutor(); // 异步 Prompt 虚拟线程执行器
+    private final long permissionTimeoutMs; // 权限确认超时时长（毫秒）
+
+    private volatile AcpProtocol.Framing activeFraming = AcpProtocol.Framing.NDJSON; // 当前协商的线缆帧格式
+    private volatile boolean shutdownRequested; // 是否已收到 shutdown 停机指令
+    private volatile boolean eofReached; // stdin 是否已到达流末尾
 
     public AcpServer(Path defaultWorkspace, PrintStream err) {
         this(defaultWorkspace, AcpSessionBridge.local(err), err, DEFAULT_PERMISSION_TIMEOUT_MS);
@@ -70,16 +69,15 @@ public final class AcpServer implements AutoCloseable {
     }
 
     public AcpServer(Path defaultWorkspace, AcpSessionBridge bridge, PrintStream err, long permissionTimeoutMs) {
-        Path normalized = Objects.requireNonNull(defaultWorkspace, "defaultWorkspace").toAbsolutePath().normalize();
-        Checks.isTrue(Files.isDirectory(normalized),
-            () -> new IllegalArgumentException("Workspace directory does not exist: " + normalized));
-        this.defaultWorkspace = toRealOrNormalized(normalized);
-        this.bridge = Objects.requireNonNull(bridge, "bridge");
+        Path resolvedWorkspace = AcpMethodHandler.resolveWorkspaceRoot(defaultWorkspace);
+        this.bridge = Checks.isNotNull(bridge, "bridge 不能为空");
+        this.methodHandler = new AcpMethodHandler(resolvedWorkspace, this.bridge,
+            sessionId -> cancelPendingClientRequestsForSession(sessionId, "Session cancelled"));
         this.err = err;
         this.permissionTimeoutMs = permissionTimeoutMs > 0 ? permissionTimeoutMs : DEFAULT_PERMISSION_TIMEOUT_MS;
     }
 
-    /** 阻塞读取 stdio 帧并处理 JSON-RPC 请求与双向回调，直到收到 {@code exit} 或 stdin EOF。 */
+    /** 阻塞读取 stdio 帧并处理 JSON-RPC 请求与双向回调，直到收到 exit 或 stdin EOF。 */
     public void serve(InputStream in, OutputStream out) throws IOException {
         BufferedInputStream buffered =
             in instanceof BufferedInputStream existing ? existing : new BufferedInputStream(in);
@@ -107,6 +105,18 @@ public final class AcpServer implements AutoCloseable {
         }
     }
 
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        shutdownRequested = true;
+        methodHandler.cancelAllTurns();
+        failAllPendingClientRequests("ACP server closed");
+        bridge.close();
+        promptExecutor.shutdownNow();
+    }
+
     private void processFrame(byte[] payload, OutputStream out) throws IOException {
         JsonNode message;
         try {
@@ -126,6 +136,7 @@ public final class AcpServer implements AutoCloseable {
                 "Unsupported or missing jsonrpc version (expected 2.0)", null));
             return;
         }
+        // 区分客户端回执（针对服务端权限请求）与普通方法调用
         if (AcpProtocol.isResponse(message)) {
             completeClientResponse(message);
             return;
@@ -163,8 +174,9 @@ public final class AcpServer implements AutoCloseable {
             launchPromptAsync(id, params, out);
             return;
         }
+
         try {
-            Object result = executeSyncMethod(method, params);
+            Object result = "shutdown".equals(method) ? handleShutdown() : methodHandler.execute(method, params);
             if (isRequest) {
                 writeSafely(out, AcpProtocol.response(id, result));
             }
@@ -186,68 +198,13 @@ public final class AcpServer implements AutoCloseable {
         }
     }
 
-    private Object executeSyncMethod(String method, JsonNode params) throws IOException {
-        return switch (method) {
-            case "initialize" -> handleInitialize(params);
-            case "initialized" -> Map.of();
-            case "session/new" -> handleSessionNew(params);
-            case "session/load" -> handleSessionLoad(params);
-            case "session/cancel" -> handleSessionCancel(params);
-            case "fs/read_text_file" -> handleFsRead(params);
-            case "fs/write_text_file" -> handleFsWrite(params);
-            case "fs/list_directory" -> handleFsList(params);
-            case "terminal/create" -> handleTerminalCreate(params);
-            case "terminal/output" -> handleTerminalOutput(params);
-            case "terminal/wait_for_exit" -> handleTerminalWait(params);
-            case "terminal/kill" -> handleTerminalKill(params);
-            case "terminal/release" -> handleTerminalRelease(params);
-            case "shutdown" -> handleShutdown();
-            default ->
-                throw new AcpProtocol.RpcException(AcpProtocol.ERR_METHOD_NOT_FOUND, "Method not found: " + method);
-        };
-    }
-
-    private Map<String, Object> handleInitialize(JsonNode params) {
-        Integer requested = AcpProtocol.optionalInt(params, "protocolVersion");
-        int negotiated = (requested != null && requested >= 1) ? Math.min(requested, AcpProtocol.PROTOCOL_VERSION)
-            : AcpProtocol.PROTOCOL_VERSION;
-        return AcpPayloads.initializeResult(negotiated, SERVER_NAME, serverVersion());
-    }
-
-    private Map<String, Object> handleSessionNew(JsonNode params) {
-        String rawCwd = AcpProtocol.optionalString(params, "cwd", null);
-        Path workspace = resolveSessionCwd(rawCwd);
-        String sessionId = "acp-sess-" + sessionSeq.incrementAndGet();
-        sessions.put(sessionId, new SessionState(sessionId, workspace));
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("sessionId", sessionId);
-        result.put("cwd", workspace.toString());
-        return result;
-    }
-
-    private Map<String, Object> handleSessionLoad(JsonNode params) {
-        String sessionId = AcpProtocol.requireString(params, "sessionId");
-        SessionState session = requireSession(sessionId);
-        String rawCwd = AcpProtocol.optionalString(params, "cwd", null);
-        if (rawCwd != null && !rawCwd.isBlank()) {
-            Path resolved = resolveSessionCwd(rawCwd);
-            Checks.isTrue(resolved.equals(session.workspace),
-                () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
-                    "Session cwd mismatch for " + sessionId));
-        }
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("sessionId", session.sessionId);
-        result.put("cwd", session.workspace.toString());
-        result.put("loaded", true);
-        return result;
-    }
-
-    private Map<String, Object> handleSessionCancel(JsonNode params) {
-        String sessionId = AcpProtocol.requireString(params, "sessionId");
-        SessionState session = requireSession(sessionId);
-        session.cancelActiveTurn();
-        cancelPendingClientRequestsForSession(sessionId, "Session cancelled");
-        return Map.of("cancelled", true);
+    private Map<String, Object> handleShutdown() {
+        shutdownRequested = true;
+        methodHandler.cancelAllTurns();
+        failAllPendingClientRequests("Server shutting down");
+        methodHandler.releaseAllSessionTerminals();
+        bridge.close();
+        return Map.of();
     }
 
     private void launchPromptAsync(JsonNode id, JsonNode params, OutputStream out) throws IOException {
@@ -256,7 +213,7 @@ public final class AcpServer implements AutoCloseable {
         JsonNode rawPrompt;
         try {
             String sessionId = AcpProtocol.requireString(params, "sessionId");
-            session = requireSession(sessionId);
+            session = methodHandler.requireSession(sessionId);
             rawPrompt = params.get("prompt");
             promptText = AcpPayloads.extractPromptText(rawPrompt);
         } catch (AcpProtocol.RpcException e) {
@@ -266,22 +223,22 @@ public final class AcpServer implements AutoCloseable {
         AtomicBoolean cancelled = session.beginTurn();
         if (cancelled == null) {
             writeSafely(out, AcpProtocol.errorResponse(id, AcpProtocol.ERR_INVALID_REQUEST,
-                "Session already has an active prompt: " + session.sessionId, null));
+                "Session already has an active prompt: " + session.getSessionId(), null));
             return;
         }
         CompletableFuture<Void> tracker = new CompletableFuture<>();
-        activePrompts.put(session.sessionId, tracker);
+        activePrompts.put(session.getSessionId(), tracker);
         promptExecutor.submit(() -> runPromptTurn(id, session, promptText, rawPrompt, cancelled, out, tracker));
     }
 
     private void runPromptTurn(JsonNode id, SessionState session, String promptText, JsonNode rawPrompt,
         AtomicBoolean cancelled, OutputStream out, CompletableFuture<Void> tracker) {
         try {
-            AcpSessionBridge.UpdateEmitter emitter = createUpdateEmitter(session.sessionId, out);
-            AcpSessionBridge.PermissionRequester requester = req -> requestPermission(session.sessionId, req, out);
-            AcpSessionBridge.PromptContext context = new AcpSessionBridge.PromptContext(session.sessionId,
-                session.workspace, promptText, rawPrompt, () -> cancelled.get() || closed.get(), emitter, requester);
-            AcpSessionBridge.PromptResult result = bridge.executePrompt(context);
+            UpdateEmitter emitter = createUpdateEmitter(session.getSessionId(), out);
+            PermissionRequester requester = req -> requestPermission(session.getSessionId(), req, out);
+            PromptContext context = new PromptContext(session.getSessionId(), session.getWorkspace(), promptText,
+                rawPrompt, () -> cancelled.get() || closed.get(), emitter, requester);
+            PromptResult result = bridge.executePrompt(context);
             String stopReason = (result == null || result.stopReason() == null || result.stopReason().isBlank())
                 ? (cancelled.get() ? AcpSessionBridge.STOP_CANCELLED : AcpSessionBridge.STOP_END_TURN)
                 : result.stopReason();
@@ -289,18 +246,18 @@ public final class AcpServer implements AutoCloseable {
         } catch (AcpProtocol.RpcException e) {
             writeQuietly(out, AcpProtocol.errorResponse(id, e.code(), e.getMessage(), e.data()));
         } catch (Exception e) {
-            logErr("Prompt execution failed for " + session.sessionId + ": " + e.getMessage());
+            logErr("Prompt execution failed for " + session.getSessionId() + ": " + e.getMessage());
             writeQuietly(out, AcpProtocol.errorResponse(id, AcpProtocol.ERR_INTERNAL,
                 "Prompt execution failed: " + e.getMessage(), null));
         } finally {
             session.endTurn(cancelled);
-            activePrompts.remove(session.sessionId, tracker);
+            activePrompts.remove(session.getSessionId(), tracker);
             tracker.complete(null);
         }
     }
 
-    private AcpSessionBridge.UpdateEmitter createUpdateEmitter(String sessionId, OutputStream out) {
-        return new AcpSessionBridge.UpdateEmitter() {
+    private UpdateEmitter createUpdateEmitter(String sessionId, OutputStream out) {
+        return new UpdateEmitter() {
             @Override
             public void messageChunk(String text) {
                 sendSessionUpdate(sessionId, AcpPayloads.messageChunkUpdate(text), out);
@@ -327,10 +284,9 @@ public final class AcpServer implements AutoCloseable {
         writeQuietly(out, AcpProtocol.notification("session/update", params));
     }
 
-    private AcpSessionBridge.PermissionDecision requestPermission(String sessionId,
-        AcpSessionBridge.PermissionRequest request, OutputStream out) {
+    private PermissionDecision requestPermission(String sessionId, PermissionRequest request, OutputStream out) {
         if (closed.get() || shutdownRequested || eofReached) {
-            return new AcpSessionBridge.PermissionDecision(false, "cancelled", true);
+            return new PermissionDecision(false, "cancelled", true);
         }
         String requestId = "acp-perm-" + serverRequestSeq.incrementAndGet();
         String key = AcpProtocol.idKey(requestId);
@@ -338,7 +294,7 @@ public final class AcpServer implements AutoCloseable {
         pendingClientRequests.put(key, new PendingClientRequest(sessionId, future));
         if (closed.get() || shutdownRequested || eofReached) {
             pendingClientRequests.remove(key);
-            return new AcpSessionBridge.PermissionDecision(false, "cancelled", true);
+            return new PermissionDecision(false, "cancelled", true);
         }
         try {
             writeSafely(out, AcpProtocol.request(requestId, "session/request_permission",
@@ -347,10 +303,10 @@ public final class AcpServer implements AutoCloseable {
             return AcpPayloads.parsePermissionResponse(response);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new AcpSessionBridge.PermissionDecision(false, "cancelled", true);
+            return new PermissionDecision(false, "cancelled", true);
         } catch (TimeoutException | ExecutionException | CancellationException | IOException e) {
             logErr("Permission callback failed for " + sessionId + ": " + e.getMessage());
-            return new AcpSessionBridge.PermissionDecision(false, "cancelled", true);
+            return new PermissionDecision(false, "cancelled", true);
         } finally {
             pendingClientRequests.remove(key);
         }
@@ -360,131 +316,7 @@ public final class AcpServer implements AutoCloseable {
         String key = AcpProtocol.idKey(message.get("id"));
         PendingClientRequest pending = pendingClientRequests.remove(key);
         if (pending != null) {
-            pending.future.complete(message);
-        }
-    }
-
-    private Map<String, Object> handleFsRead(JsonNode params) throws IOException {
-        Path workspace = workspaceForParams(params);
-        String path = AcpProtocol.requireString(params, "path");
-        Integer line = AcpProtocol.optionalInt(params, "line");
-        Integer limit = AcpProtocol.optionalInt(params, "limit");
-        return Map.of("content", bridge.readTextFile(workspace, path, line, limit));
-    }
-
-    private Map<String, Object> handleFsWrite(JsonNode params) throws IOException {
-        Path workspace = workspaceForParams(params);
-        String path = AcpProtocol.requireString(params, "path");
-        Checks.isTrue(params != null && params.has("content") && params.get("content").isTextual(),
-            () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
-                "Missing required string parameter: content"));
-        return Map.of("writtenBytes", bridge.writeTextFile(workspace, path, params.get("content").asText()));
-    }
-
-    private Map<String, Object> handleFsList(JsonNode params) throws IOException {
-        Path workspace = workspaceForParams(params);
-        String path = AcpProtocol.optionalString(params, "path", ".");
-        AcpSessionBridge.DirectoryListing listing = bridge.listDirectory(workspace, path);
-        List<Map<String, Object>> entries = listing.entries().stream().map(AcpSessionBridge::formatEntry).toList();
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("entries", entries);
-        result.put("truncated", listing.truncated());
-        return result;
-    }
-
-    private Map<String, Object> handleTerminalCreate(JsonNode params) throws IOException {
-        String sessionId = AcpProtocol.optionalString(params, "sessionId", null);
-        Path workspace = workspaceForParams(params);
-        String command = AcpProtocol.requireString(params, "command");
-        List<String> args = AcpPayloads.parseStringList(params.get("args"));
-        String cwd = AcpProtocol.optionalString(params, "cwd", null);
-        Map<String, String> env = AcpPayloads.parseEnvMap(params.get("env"));
-        Integer limit = AcpProtocol.optionalInt(params, "outputByteLimit");
-        AcpSessionBridge.TerminalCreateRequest request =
-            new AcpSessionBridge.TerminalCreateRequest(command, args, cwd, env, limit == null ? 0 : limit);
-        return Map.of("terminalId", bridge.createTerminal(sessionId, workspace, request));
-    }
-
-    private Map<String, Object> handleTerminalOutput(JsonNode params) {
-        String sessionId = AcpProtocol.optionalString(params, "sessionId", null);
-        String terminalId = AcpProtocol.requireString(params, "terminalId");
-        return AcpPayloads.terminalOutputResult(bridge.terminalOutput(sessionId, terminalId));
-    }
-
-    private Map<String, Object> handleTerminalWait(JsonNode params) {
-        String sessionId = AcpProtocol.optionalString(params, "sessionId", null);
-        String terminalId = AcpProtocol.requireString(params, "terminalId");
-        Integer timeoutMs = AcpProtocol.optionalInt(params, "timeoutMs");
-        return AcpPayloads.terminalExitResult(
-            bridge.waitForTerminalExit(sessionId, terminalId, timeoutMs == null ? 0L : timeoutMs.longValue()));
-    }
-
-    private Map<String, Object> handleTerminalKill(JsonNode params) {
-        bridge.killTerminal(AcpProtocol.optionalString(params, "sessionId", null),
-            AcpProtocol.requireString(params, "terminalId"));
-        return Map.of();
-    }
-
-    private Map<String, Object> handleTerminalRelease(JsonNode params) {
-        bridge.releaseTerminal(AcpProtocol.optionalString(params, "sessionId", null),
-            AcpProtocol.requireString(params, "terminalId"));
-        return Map.of();
-    }
-
-    private Map<String, Object> handleShutdown() {
-        shutdownRequested = true;
-        sessions.values().forEach(SessionState::cancelActiveTurn);
-        failAllPendingClientRequests("Server shutting down");
-        sessions.keySet().forEach(bridge::releaseSessionTerminals);
-        bridge.close();
-        return Map.of();
-    }
-
-    private Path workspaceForParams(JsonNode params) {
-        String sessionId = AcpProtocol.optionalString(params, "sessionId", null);
-        return (sessionId == null || sessionId.isBlank()) ? defaultWorkspace : requireSession(sessionId).workspace;
-    }
-
-    private SessionState requireSession(String sessionId) {
-        SessionState session = sessions.get(sessionId);
-        return Checks.isNotNull(session,
-            () -> new AcpProtocol.RpcException(AcpProtocol.ERR_SESSION_NOT_FOUND, "Unknown sessionId: " + sessionId));
-    }
-
-    private Path resolveSessionCwd(String rawCwd) {
-        if (rawCwd == null || rawCwd.isBlank()) {
-            return defaultWorkspace;
-        }
-        Path candidate;
-        try {
-            Path given = Path.of(rawCwd.strip());
-            if (given.isAbsolute()) {
-                candidate = given.normalize();
-            } else {
-                candidate = defaultWorkspace.resolve(given).normalize();
-                Checks.isTrue(candidate.startsWith(defaultWorkspace),
-                    () -> new AcpProtocol.RpcException(AcpProtocol.ERR_WORKSPACE_VIOLATION,
-                        "Relative cwd escapes workspace: " + rawCwd));
-            }
-        } catch (InvalidPathException e) {
-            throw new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "Invalid cwd: " + rawCwd);
-        }
-        Checks.isTrue(Files.isDirectory(candidate), () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
-            "cwd is not an existing directory: " + candidate));
-        return toRealOrNormalized(candidate);
-    }
-
-    private void writeSafely(OutputStream out, Object payload) throws IOException {
-        synchronized (writeLock) {
-            AcpProtocol.writeMessage(out, mapper, payload, activeFraming);
-        }
-    }
-
-    private void writeQuietly(OutputStream out, Object payload) {
-        try {
-            writeSafely(out, payload);
-        } catch (IOException e) {
-            logErr("Failed to write ACP output: " + e.getMessage());
+            pending.getFuture().complete(message);
         }
     }
 
@@ -493,15 +325,15 @@ public final class AcpServer implements AutoCloseable {
         for (String key : keys) {
             PendingClientRequest pending = pendingClientRequests.remove(key);
             if (pending != null) {
-                pending.future.completeExceptionally(new IOException(reason));
+                pending.getFuture().completeExceptionally(new IOException(reason));
             }
         }
     }
 
     private void cancelPendingClientRequestsForSession(String sessionId, String reason) {
         pendingClientRequests.forEach((key, pending) -> {
-            if (sessionId.equals(pending.sessionId) && pendingClientRequests.remove(key, pending)) {
-                pending.future.completeExceptionally(new CancellationException(reason));
+            if (sessionId.equals(pending.getSessionId()) && pendingClientRequests.remove(key, pending)) {
+                pending.getFuture().completeExceptionally(new CancellationException(reason));
             }
         });
     }
@@ -522,30 +354,18 @@ public final class AcpServer implements AutoCloseable {
         }
     }
 
-    @Override
-    public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
+    private void writeSafely(OutputStream out, Object payload) throws IOException {
+        synchronized (writeLock) {
+            AcpProtocol.writeMessage(out, mapper, payload, activeFraming);
         }
-        shutdownRequested = true;
-        sessions.values().forEach(SessionState::cancelActiveTurn);
-        failAllPendingClientRequests("ACP server closed");
-        bridge.close();
-        promptExecutor.shutdownNow();
     }
 
-    private static Path toRealOrNormalized(Path path) {
+    private void writeQuietly(OutputStream out, Object payload) {
         try {
-            return path.toRealPath();
+            writeSafely(out, payload);
         } catch (IOException e) {
-            return path.toAbsolutePath().normalize();
+            logErr("Failed to write ACP output: " + e.getMessage());
         }
-    }
-
-    private static String serverVersion() {
-        Package pkg = AcpServer.class.getPackage();
-        String version = pkg == null ? null : pkg.getImplementationVersion();
-        return (version == null || version.isBlank()) ? DEFAULT_VERSION : version;
     }
 
     private void logErr(String message) {
@@ -554,33 +374,15 @@ public final class AcpServer implements AutoCloseable {
         }
     }
 
-    private record PendingClientRequest(String sessionId, CompletableFuture<JsonNode> future) {
-    }
+    @Getter
+    private static class PendingClientRequest {
 
-    private static final class SessionState {
-        private final String sessionId;
-        private final Path workspace;
-        private final AtomicReference<AtomicBoolean> activeTurn = new AtomicReference<>();
+        private final String sessionId; // 发起权限请求所属的会话标识
+        private final CompletableFuture<JsonNode> future; // 等待客户端回执的异步句柄
 
-        private SessionState(String sessionId, Path workspace) {
+        private PendingClientRequest(String sessionId, CompletableFuture<JsonNode> future) {
             this.sessionId = sessionId;
-            this.workspace = workspace;
-        }
-
-        private AtomicBoolean beginTurn() {
-            AtomicBoolean token = new AtomicBoolean(false);
-            return activeTurn.compareAndSet(null, token) ? token : null;
-        }
-
-        private void endTurn(AtomicBoolean token) {
-            activeTurn.compareAndSet(token, null);
-        }
-
-        private void cancelActiveTurn() {
-            AtomicBoolean token = activeTurn.get();
-            if (token != null) {
-                token.set(true);
-            }
+            this.future = future;
         }
     }
 }

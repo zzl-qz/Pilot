@@ -7,13 +7,19 @@ import java.util.Locale;
 import java.util.Map;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.server.acp.AcpSessionBridge.PermissionDecision;
+import com.pilot.server.acp.AcpSessionBridge.PermissionOption;
+import com.pilot.server.acp.AcpSessionBridge.PermissionRequest;
+import com.pilot.server.acp.AcpSessionBridge.TerminalExitStatus;
+import com.pilot.server.acp.AcpSessionBridge.TerminalOutput;
 
 import tools.jackson.databind.JsonNode;
 
 /**
- * ACP 领域方法的请求参数解析与响应载荷构造（纯数据映射，无 I/O 与会话状态）。
+ * ACP 领域方法的请求参数解析与响应载荷构造工具（纯数据映射，无 I/O 与会话状态）。
  */
 final class AcpPayloads {
+
     private AcpPayloads() {
     }
 
@@ -68,22 +74,22 @@ final class AcpPayloads {
         return update;
     }
 
-    static Map<String, Object> permissionRequestParams(String sessionId, AcpSessionBridge.PermissionRequest request) {
+    static Map<String, Object> permissionRequestParams(String sessionId, PermissionRequest request) {
         Map<String, Object> toolCall = new LinkedHashMap<>();
         toolCall.put("toolCallId", request.toolCallId());
         toolCall.put("title", request.title());
         toolCall.put("kind", request.kind() == null ? "execute" : request.kind());
         toolCall.put("status", "pending");
-        List<
-            AcpSessionBridge.PermissionOption> rawOptions =
-                (request.options() == null || request.options().isEmpty())
-                    ? List.of(new AcpSessionBridge.PermissionOption("allow_once", "Allow once", "allow_once"),
-                        new AcpSessionBridge.PermissionOption("reject_once", "Reject", "reject_once"))
-                    : request.options();
+
+        List<PermissionOption> rawOptions = (request.options() == null || request.options().isEmpty())
+            ? List.of(new PermissionOption("allow_once", "Allow once", "allow_once"),
+                new PermissionOption("reject_once", "Reject", "reject_once"))
+            : request.options();
         List<Map<String, Object>> options = new ArrayList<>(rawOptions.size());
-        for (AcpSessionBridge.PermissionOption opt : rawOptions) {
+        for (PermissionOption opt : rawOptions) {
             options.add(Map.of("optionId", opt.optionId(), "name", opt.name(), "kind", opt.kind()));
         }
+
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("sessionId", sessionId);
         params.put("toolCall", toolCall);
@@ -91,23 +97,23 @@ final class AcpPayloads {
         return params;
     }
 
-    static AcpSessionBridge.PermissionDecision parsePermissionResponse(JsonNode response) {
+    static PermissionDecision parsePermissionResponse(JsonNode response) {
         if (response == null || response.has("error")) {
-            return new AcpSessionBridge.PermissionDecision(false, "rejected", false);
+            return new PermissionDecision(false, "rejected", false);
         }
         JsonNode result = response.get("result");
         if (result == null || !result.isObject()) {
-            return new AcpSessionBridge.PermissionDecision(false, "rejected", false);
+            return new PermissionDecision(false, "rejected", false);
         }
         if (result.has("approved") && result.get("approved").isBoolean()) {
             boolean ok = result.get("approved").asBoolean();
-            return new AcpSessionBridge.PermissionDecision(ok, ok ? "allow_once" : "reject_once", false);
+            return new PermissionDecision(ok, ok ? "allow_once" : "reject_once", false);
         }
         JsonNode outcome = result.get("outcome");
         String optionId = "";
         if (outcome != null && outcome.isObject()) {
             if ("cancelled".equalsIgnoreCase(outcome.path("outcome").asText(""))) {
-                return new AcpSessionBridge.PermissionDecision(false, "cancelled", true);
+                return new PermissionDecision(false, "cancelled", true);
             }
             optionId = outcome.path("optionId").asText("");
         } else if (outcome != null && outcome.isTextual()) {
@@ -117,25 +123,21 @@ final class AcpPayloads {
         }
         String lower = optionId.strip().toLowerCase(Locale.ROOT);
         if ("cancelled".equals(lower)) {
-            return new AcpSessionBridge.PermissionDecision(false, "cancelled", true);
+            return new PermissionDecision(false, "cancelled", true);
         }
         boolean approved = lower.startsWith("allow") || "approve".equals(lower) || "approved".equals(lower);
-        return new AcpSessionBridge.PermissionDecision(approved, optionId.isBlank() ? "rejected" : optionId, false);
+        return new PermissionDecision(approved, optionId.isBlank() ? "rejected" : optionId, false);
     }
 
-    static Map<String, Object> terminalOutputResult(AcpSessionBridge.TerminalOutput output) {
+    static Map<String, Object> terminalOutputResult(TerminalOutput output) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("output", output.output());
         result.put("truncated", output.truncated());
-        if (output.exitStatus() != null) {
-            result.put("exitStatus", terminalExitResult(output.exitStatus()));
-        } else {
-            result.put("exitStatus", null);
-        }
+        result.put("exitStatus", output.exitStatus() != null ? terminalExitResult(output.exitStatus()) : null);
         return result;
     }
 
-    static Map<String, Object> terminalExitResult(AcpSessionBridge.TerminalExitStatus status) {
+    static Map<String, Object> terminalExitResult(TerminalExitStatus status) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("exitCode", status == null ? null : status.exitCode());
         result.put("signal", status == null ? null : status.signal());
