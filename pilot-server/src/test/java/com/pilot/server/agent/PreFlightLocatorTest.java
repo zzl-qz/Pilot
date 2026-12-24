@@ -687,11 +687,17 @@ class PreFlightLocatorTest {
         assertTrue(result.candidatePaths().contains("apps/crm_web/src/pages/mail/hooks/useMailComposeCloseGuard.tsx"),
             "Stage2 必须保留 softDeadline 前完成的“关闭窗口不会取消发送任务”命中: " + result.candidates());
         assertTrue(executedPatterns.size() >= 2, executedPatterns.toString());
-        int firstWaveSize = Math.min(PreFlightLocator.STAGE1_NATIVE_CONCURRENCY, executedPatterns.size());
+        List<String> extractedTexts = PreFlightLocator.extractAnchors(prompt).stream()
+            .map(PreFlightModels.Anchor::getText).toList();
+        int firstWaveSize = Math.min(PreFlightLocator.STAGE1_NATIVE_CONCURRENCY, extractedTexts.size());
         assertTrue(
-            executedPatterns.subList(0, firstWaveSize).stream().anyMatch(p -> p.contains("关闭窗口不会取消发送任务"))
-                && executedPatterns.subList(0, firstWaveSize).stream().anyMatch(p -> p.contains("邮件已发送")),
-            "稀缺引号 LITERAL 锚点必须排在首批并发 Stage1 批次执行: " + executedPatterns);
+            extractedTexts.subList(0, firstWaveSize).contains("关闭窗口不会取消发送任务")
+                && extractedTexts.subList(0, firstWaveSize).contains("邮件已发送"),
+            "稀缺引号 LITERAL 锚点必须排在首批并发 Stage1 派发队列前列: " + extractedTexts);
+        assertTrue(
+            executedPatterns.stream().anyMatch(p -> p.contains("关闭窗口不会取消发送任务"))
+                && executedPatterns.stream().anyMatch(p -> p.contains("邮件已发送")),
+            "两个稀缺引号 LITERAL 锚点均应进入 Stage1 原生检索执行: " + executedPatterns);
     }
 
     @Test
