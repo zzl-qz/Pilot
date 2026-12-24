@@ -20,19 +20,24 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
-
-/** 成果读取与人工技能审核；沿用服务统一的远程访问认证。 */
+/**
+ * 成果读取、内联评论、走查生成与人工技能草稿审核接口；沿用服务统一的远程访问认证。
+ */
 @RestController
 @RequestMapping("/api/sessions/{sessionId}")
-@RequiredArgsConstructor
 public class WorkProductsController {
-    private static final String SANDBOX_CSP = "default-src 'none'; sandbox";
 
-    private final WorkProductService products;
-    private final SkillDraftService drafts;
-    private ArtifactCommentService comments;
-    private WalkthroughService walkthroughs;
+    private static final String SANDBOX_CSP = "default-src 'none'; sandbox"; // 产物预览与下载强制沙箱隔离策略
+
+    private final WorkProductService products; // 成果快照读取与预览服务
+    private final SkillDraftService drafts; // 技能草稿列表与审核服务
+    private ArtifactCommentService comments; // 可选产物内联评论服务
+    private WalkthroughService walkthroughs; // 可选走查文档生成服务
+
+    public WorkProductsController(WorkProductService products, SkillDraftService drafts) {
+        this.products = Checks.isNotNull(products, "WorkProductService 不能为空");
+        this.drafts = Checks.isNotNull(drafts, "SkillDraftService 不能为空");
+    }
 
     @Autowired(required = false)
     public void setComments(ArtifactCommentService comments) {
@@ -56,7 +61,7 @@ public class WorkProductsController {
 
     @PostMapping("/products/walkthrough")
     public WorkProductService.Product generateWalkthrough(@PathVariable String sessionId) {
-        WalkthroughService service = Checks.isNotNull(this.walkthroughs,
+        WalkthroughService service = Checks.isNotNull(walkthroughs,
             () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "走查文档生成服务未启用"));
         return service.generate(sessionId, "");
     }
@@ -67,39 +72,31 @@ public class WorkProductsController {
     @GetMapping("/products/{id}/comments")
     public List<ArtifactCommentService.ArtifactComment> listComments(@PathVariable String sessionId,
         @PathVariable String id) {
-        ArtifactCommentService service = Checks.isNotNull(this.comments,
-            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
-        return service.list(sessionId, id);
+        return requireComments().list(sessionId, id);
     }
 
     @PostMapping("/products/{id}/comments")
     public ArtifactCommentService.ArtifactComment addComment(@PathVariable String sessionId, @PathVariable String id,
         @RequestBody CommentRequest request) {
-        ArtifactCommentService service = Checks.isNotNull(this.comments,
-            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
-        Checks.isNotNull(request, () -> new IllegalArgumentException("评论请求体不能为空"));
-        return service.add(sessionId, id, request.anchor(), request.quote(), request.body());
+        Checks.isNotNull(request, "评论请求体不能为空");
+        return requireComments().add(sessionId, id, request.anchor(), request.quote(), request.body());
     }
 
     @DeleteMapping("/products/{id}/comments/{commentId}")
     public ResponseEntity<Void> deleteComment(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable String commentId) {
-        ArtifactCommentService service = Checks.isNotNull(this.comments,
-            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
-        service.delete(sessionId, id, commentId);
+        requireComments().delete(sessionId, id, commentId);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/products/{id}/comments/submit")
     public ArtifactCommentService.SubmitResult submitComments(@PathVariable String sessionId, @PathVariable String id) {
-        ArtifactCommentService service = Checks.isNotNull(this.comments,
-            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
-        return service.submitOpenComments(sessionId, id);
+        return requireComments().submitOpenComments(sessionId, id);
     }
 
     @GetMapping("/products/{id}/download")
     public ResponseEntity<byte[]> download(@PathVariable String sessionId, @PathVariable String id) {
-        var product = products.get(sessionId, id);
+        WorkProductService.Product product = products.get(sessionId, id);
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(WorkProductService.rawMediaType(product)))
             .header(HttpHeaders.CONTENT_DISPOSITION,
                 ContentDisposition.attachment().filename(product.filename(), StandardCharsets.UTF_8).build().toString())
@@ -110,7 +107,7 @@ public class WorkProductsController {
     /** 仅光栅图片允许内联返回；HTML/SVG 等其余产物透传规范 MIME，但强制附件下载与沙箱隔离，防同源脚本执行。 */
     @GetMapping("/products/{id}/raw")
     public ResponseEntity<byte[]> raw(@PathVariable String sessionId, @PathVariable String id) {
-        var product = products.get(sessionId, id);
+        WorkProductService.Product product = products.get(sessionId, id);
         byte[] bytes = products.content(product);
         String resolvedType = WorkProductService.rawMediaType(product);
         boolean inlineImage = WorkProductService.isSafeInlineImage(resolvedType);
@@ -120,14 +117,6 @@ public class WorkProductsController {
             .header(HttpHeaders.CACHE_CONTROL, "no-store").header("X-Content-Type-Options", "nosniff")
             .header("Content-Security-Policy", SANDBOX_CSP)
             .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString()).body(bytes);
-    }
-
-    private static MediaType rawContentType(String mediaType) {
-        MediaType parsed = MediaType.parseMediaType(mediaType);
-        if ("text".equalsIgnoreCase(parsed.getType()) || MediaType.APPLICATION_JSON.isCompatibleWith(parsed)) {
-            return new MediaType(parsed.getType(), parsed.getSubtype(), StandardCharsets.UTF_8);
-        }
-        return parsed;
     }
 
     @GetMapping("/skill-drafts")
@@ -141,8 +130,20 @@ public class WorkProductsController {
     @PostMapping("/skill-drafts/{id}/{action}")
     public SkillDraftService.Draft decide(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable String action, @RequestBody Decision request) {
-        Checks.isTrue(request != null && request.version() != null && request.version() >= 1,
-            () -> new IllegalArgumentException("请提供草稿当前版本"));
+        Checks.isTrue(request != null && request.version() != null && request.version() >= 1, "请提供草稿当前版本");
         return drafts.decide(sessionId, id, request.version(), action);
+    }
+
+    private ArtifactCommentService requireComments() {
+        return Checks.isNotNull(comments,
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
+    }
+
+    private static MediaType rawContentType(String mediaType) {
+        MediaType parsed = MediaType.parseMediaType(mediaType);
+        if ("text".equalsIgnoreCase(parsed.getType()) || MediaType.APPLICATION_JSON.isCompatibleWith(parsed)) {
+            return new MediaType(parsed.getType(), parsed.getSubtype(), StandardCharsets.UTF_8);
+        }
+        return parsed;
     }
 }

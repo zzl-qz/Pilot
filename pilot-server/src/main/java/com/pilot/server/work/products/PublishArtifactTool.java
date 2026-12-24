@@ -8,12 +8,17 @@ import java.util.Map;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.validation.ValidationSnapshot;
 
 import tools.jackson.databind.ObjectMapper;
 
-/** 将工作区内已生成的交付文件或结构化内联产物（实施计划、走查文档）保存为当前运行的独立快照。 */
+/**
+ * 成果发布工具：将工作区交付文件或结构化内联产物（实施计划、走查文档等）保存为独立快照。
+ */
 @ToolMeta(name = "publish_artifact")
-public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
+public class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
+
     public record Args(@Param(required = false, desc = "工作区内已生成的交付文件路径；若直接传 content 发布实施计划/走查文档可省略") String path,
         @Param(required = true, desc = "交付成果标题") String title,
         @Param(required = false, desc = "可选：成果摘要") String summary,
@@ -22,15 +27,15 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
         @Param(required = false, desc = "可选：直接发布结构化 Markdown 正文（不向工作区写未跟踪文件）") String content) {
     }
 
-    private final WorkProductService products;
-    private final ObjectMapper mapper;
-    private final String sessionId;
-    private final String runId;
+    private final WorkProductService products; // 成果快照存储与验证服务
+    private final ObjectMapper mapper; // 工具回执序列化器
+    private final String sessionId; // 当前所属会话标识
+    private final String runId; // 当前所属运行标识
 
     public PublishArtifactTool(WorkProductService products, ObjectMapper mapper, String sessionId, String runId) {
         super(Args.class);
-        this.products = products;
-        this.mapper = mapper;
+        this.products = Checks.isNotNull(products, "WorkProductService 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
         this.sessionId = sessionId;
         this.runId = runId;
     }
@@ -52,16 +57,15 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
     @Override
     public String execute(Args args) {
         try {
-            WorkProductService.Product product;
             boolean hasPath = args.path() != null && !args.path().isBlank();
             boolean hasContent = args.content() != null && !args.content().isBlank();
-            if (!hasPath && hasContent) {
-                product = products.publishInline(sessionId, runId, null, args.title(), args.summary(), args.kind(),
-                    args.content());
-            } else {
-                product = products.publish(sessionId, runId, args.path(), args.title(), args.summary(), args.sources(),
+            WorkProductService.Product product = !hasPath && hasContent
+                ? products.publishInline(sessionId, runId, null, args.title(), args.summary(), args.kind(),
+                    args.content())
+                : products.publish(sessionId, runId, args.path(), args.title(), args.summary(), args.sources(),
                     args.kind());
-            }
+
+            // 保持短标识字段靠前，兼容 ToolCompleted 摘要截断
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("id", product.id());
             payload.put("kind", product.kind());
@@ -79,14 +83,9 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
         }
     }
 
-    /**
-     * 如实回报验证结论，不写免责句。
-     *
-     * <p>模型需要看到「这份成果有没有证据」才能决定是继续补验证还是如实收尾；
-     * 一律写「不代表内容已验证」等于什么都没告诉它，也就等于没做这件事。
-     */
+    // 如实回报验证结论，便于模型决定补充验证还是直接收尾
     private static Map<String, Object> verdict(WorkProductService.Product product) {
-        var verification = product.verification();
+        ValidationSnapshot verification = product.verification();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", verification.status());
         result.put("reason", verification.reason());
@@ -101,11 +100,10 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
         return result;
     }
 
-    private static String message(com.pilot.server.validation.ValidationSnapshot verification) {
+    private static String message(ValidationSnapshot verification) {
         return switch (verification.status()) {
-            case com.pilot.server.validation.ValidationSnapshot.VERIFIED -> "已验证：这条证据仍覆盖当前文件内容。";
-            case com.pilot.server.validation.ValidationSnapshot.STALE ->
-                "证据已过期：" + verification.reason() + "。重新运行校验后再登记。";
+            case ValidationSnapshot.VERIFIED -> "已验证：这条证据仍覆盖当前文件内容。";
+            case ValidationSnapshot.STALE -> "证据已过期：" + verification.reason() + "。重新运行校验后再登记。";
             default -> "未验证：" + verification.reason() + "。";
         };
     }

@@ -13,7 +13,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
-import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
@@ -23,43 +24,44 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.WireEnum;
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.skill.SkillService;
 import com.pilot.server.store.AutomationStore;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
-
-/** 模型只提出草稿。人工接受/撤回先记意图再写文件，重启后根据内容指纹收敛状态。 */
+/**
+ * 技能草稿管理服务：模型仅提出草稿，人工接受或撤回先记录意图再落盘，重启后按内容指纹收敛状态。
+ */
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class SkillDraftService {
-    private static final String KIND = "skill-draft";
-    private static final String ID_PREFIX = "skill_";
-    private static final int MAX_SKILL_BYTES = 128 * 1024;
-    private static final int MAX_DESCRIPTION_CHARS = 500;
-    private static final int MAX_BODY_CHARS = 32_000;
-    private static final int MAX_EVIDENCE_CHARS = 2_000;
 
-    /** 人工对草稿的操作；wire 是接口里 action 的取值。 */
-    private enum Action {
-        APPROVE("approve"), REVERT("revert"), REJECT("reject");
+    private static final String KIND = "skill-draft"; // AutomationStore 存储文档类别
+    private static final String ID_PREFIX = "skill_"; // 草稿主键前缀
+    private static final int MAX_SKILL_BYTES = 128 * 1024; // 现有技能文件最大读取体积（128 KiB）
+    private static final int MAX_DESCRIPTION_CHARS = 500; // 适用场景最大字符数
+    private static final int MAX_BODY_CHARS = 32_000; // 技能步骤正文最大字符数
+    private static final int MAX_EVIDENCE_CHARS = 2_000; // 经验依据最大字符数
+    private static final Pattern SKILL_NAME_PATTERN = Pattern.compile("[a-z][a-z0-9-]{0,63}"); // 合法技能名称规则
+    private static final Pattern RESERVED_WINDOWS_NAME_PATTERN = Pattern.compile("con|prn|aux|nul|com[1-9]|lpt[1-9]"); // Windows 保留设备名
+    private static final Set<String> YAML_RESERVED_WORDS = Set.of("true", "false", "null", "yes", "no", "on", "off", "~"); // YAML 需加引号的保留词
 
-        private final String wire;
+    private final AutomationStore store; // 草稿持久化存储
+    private final ObjectMapper mapper; // 草稿 JSON 序列化器
+    private final SessionService sessions; // 会话查询服务
+    private final WorkspaceToolFactory workspaces; // 工作区路径解析器
+    private final SkillService skills; // 技能开关与目录服务
 
-        Action(String wire) {
-            this.wire = wire;
-        }
-
-        static Action parse(String value) {
-            for (Action action : values()) {
-                if (action.wire.equals(value)) {
-                    return action;
-                }
-            }
-            throw new IllegalArgumentException("不支持的草稿操作");
-        }
+    public SkillDraftService(AutomationStore store, ObjectMapper mapper, SessionService sessions,
+        WorkspaceToolFactory workspaces, SkillService skills) {
+        this.store = Checks.isNotNull(store, "AutomationStore 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+        this.workspaces = Checks.isNotNull(workspaces, "WorkspaceToolFactory 不能为空");
+        this.skills = Checks.isNotNull(skills, "SkillService 不能为空");
     }
 
     public record Draft(String id, String sessionId, String runId, String workspace, String name, String description,
@@ -71,38 +73,35 @@ public class SkillDraftService {
         }
     }
 
-    private final AutomationStore store;
-    private final ObjectMapper mapper;
-    private final SessionService sessions;
-    private final WorkspaceToolFactory workspaces;
-    private final SkillService skills;
-
     public synchronized Draft propose(String sessionId, String runId, String name, String description, String body,
         String evidence) {
         requireEnabled();
         Path workspace = workspace(sessionId);
-        Checks.isTrue(
-            name != null && name.matches("[a-z][a-z0-9-]{0,63}") && !name.matches("con|prn|aux|nul|com[1-9]|lpt[1-9]"),
-            () -> new IllegalArgumentException("技能名称须为 1–64 位小写字母、数字或连字符，并以字母开头"));
+        Checks.isTrue(name != null && SKILL_NAME_PATTERN.matcher(name).matches()
+            && !RESERVED_WINDOWS_NAME_PATTERN.matcher(name).matches(),
+            "技能名称须为 1–64 位小写字母、数字或连字符，并以字母开头");
         String detail = WorkProductService.required(description, "适用场景", MAX_DESCRIPTION_CHARS);
-        Checks.isTrue(!detail.contains("\n") && !detail.contains("\r"),
-            () -> new IllegalArgumentException("适用场景必须写在一行中"));
+        Checks.isTrue(!detail.contains("\n") && !detail.contains("\r"), "适用场景必须写在一行中");
         String steps = WorkProductService.required(body, "技能步骤", MAX_BODY_CHARS);
         String proof = WorkProductService.required(evidence, "经验依据", MAX_EVIDENCE_CHARS);
+
+        // 基于内容与基线哈希生成幂等主键，避免重复提案产生多条草稿
         String content = content(name, detail, steps);
         Path target = target(workspace, name);
         String previous = read(target);
         String baseHash = hash(previous);
         String installedHash = hash(content);
-        String identity = mapper
-            .writeValueAsString(List.of(sessionId, Objects.toString(runId, ""), name, baseHash, installedHash, proof));
+        String normalizedRunId = Copies.text(runId);
+        String identity =
+            mapper.writeValueAsString(List.of(sessionId, normalizedRunId, name, baseHash, installedHash, proof));
         String id = ID_PREFIX + Sha256.hex(identity).substring(0, 32);
         if (store.get(KIND, id).isPresent()) {
             return get(sessionId, id);
         }
+
         Instant now = Instant.now();
-        Draft draft = new Draft(id, sessionId, Objects.toString(runId, ""), workspace.toString(), name, detail, steps,
-            proof, previous, baseHash, installedHash, SkillDraftStatus.PENDING.name(), 1, now, now);
+        Draft draft = new Draft(id, sessionId, normalizedRunId, workspace.toString(), name, detail, steps, proof,
+            previous, baseHash, installedHash, SkillDraftStatus.PENDING.name(), 1, now, now);
         if (!store.put(KIND, id, 0, mapper.writeValueAsString(draft))) {
             return get(sessionId, id);
         }
@@ -118,16 +117,16 @@ public class SkillDraftService {
 
     public synchronized Draft get(String sessionId, String id) {
         requireSession(sessionId);
-        Draft draft =
-            Checks.isNotNull(store.get(KIND, id).map(row -> mapper.readValue(row.payload(), Draft.class)).orElse(null),
-                () -> new NoSuchElementException("技能草稿不存在"));
+        Draft draft = Checks.isNotNull(
+            store.get(KIND, id).map(row -> mapper.readValue(row.payload(), Draft.class)).orElse(null),
+            () -> new NoSuchElementException("技能草稿不存在"));
         Checks.isTrue(draft.sessionId().equals(sessionId), () -> new NoSuchElementException("技能草稿不属于当前对话"));
         return recover(draft);
     }
 
     /** 删除对话记录不会卸载已接受的项目技能。 */
     public synchronized void deleteBySession(String sessionId) {
-        for (var row : store.list(KIND)) {
+        for (AutomationStore.Document row : store.list(KIND)) {
             Draft draft = mapper.readValue(row.payload(), Draft.class);
             if (draft.sessionId().equals(sessionId)) {
                 store.delete(KIND, row.id(), row.version());
@@ -145,6 +144,7 @@ public class SkillDraftService {
                 () -> new IllegalStateException("当前草稿不能拒绝"));
             return save(draft, SkillDraftStatus.REJECTED);
         }
+
         boolean approve = decision == Action.APPROVE;
         Checks.isTrue((approve ? SkillDraftStatus.PENDING : SkillDraftStatus.APPROVED).is(draft.status()),
             () -> new IllegalStateException(approve ? "只能接受待审核草稿" : "只能撤回已接受的版本"));
@@ -152,6 +152,8 @@ public class SkillDraftService {
         String expected = approve ? draft.baseHash() : draft.installedHash();
         Checks.isTrue(hash(read(target)).equals(expected),
             () -> new IllegalStateException("技能文件已被其他操作修改，未覆盖；请重新生成草稿或核对当前文件"));
+
+        // 先落盘过渡意图再修改磁盘文件，确保崩溃后能依据文件指纹幂等收敛
         Draft intent = save(draft, approve ? SkillDraftStatus.APPROVING : SkillDraftStatus.REVERTING);
         replace(Path.of(draft.workspace()), target,
             approve ? content(draft.name(), draft.description(), draft.body()) : draft.previousContent(), expected);
@@ -166,16 +168,19 @@ public class SkillDraftService {
         try {
             current = hash(read(checkedTarget(draft)));
         } catch (IllegalStateException | UncheckedIOException e) {
+            log.warn("技能草稿恢复读取目标文件失败，标记为冲突：draftId={}, name={}", draft.id(), draft.name(), e);
             return save(draft, SkillDraftStatus.CONFLICT);
         }
+
         boolean approving = SkillDraftStatus.APPROVING.is(draft.status());
         if (current.equals(approving ? draft.installedHash() : draft.baseHash())) {
             return save(draft, approving ? SkillDraftStatus.APPROVED : SkillDraftStatus.REVERTED);
         }
         if (current.equals(approving ? draft.baseHash() : draft.installedHash())) {
-            // 文件操作尚未发生，回到可由用户重试的状态；不会静默重放写操作。
+            // 文件操作尚未发生，回到可由用户重试的状态，不静默重放写操作
             return save(draft, approving ? SkillDraftStatus.PENDING : SkillDraftStatus.APPROVED);
         }
+        log.warn("技能草稿恢复检测到外部修改冲突：draftId={}, name={}", draft.id(), draft.name());
         return save(draft, SkillDraftStatus.CONFLICT);
     }
 
@@ -222,7 +227,7 @@ public class SkillDraftService {
     private void replace(Path workspace, Path file, String content, String expected) {
         try {
             Files.createDirectories(file.getParent());
-            // 目录创建后再检查一次，避免普通并发编辑被当作当前批准的版本。
+            // 目录创建后再核对一次，防止并发外部编辑被覆盖
             target(workspace, file.getParent().getFileName().toString());
             Checks.isTrue(hash(read(file)).equals(expected), () -> new IllegalStateException("技能文件已变化，操作未执行"));
             if (content == null) {
@@ -230,7 +235,7 @@ public class SkillDraftService {
                 try {
                     Files.delete(file.getParent());
                 } catch (DirectoryNotEmptyException ignored) {
-                    // 只清理空目录，保留用户另外加入的资源。
+                    // 只清理空目录，保留用户另外加入的资源
                 }
                 return;
             }
@@ -241,7 +246,7 @@ public class SkillDraftService {
     }
 
     private Path workspace(String sessionId) {
-        var session = requireSession(sessionId);
+        Session session = requireSession(sessionId);
         try {
             return workspaces.resolve(session.workspace()).toRealPath();
         } catch (IOException e) {
@@ -263,7 +268,7 @@ public class SkillDraftService {
     }
 
     static String yamlScalar(String value) {
-        String text = value == null ? "" : value;
+        String text = Copies.text(value);
         if (isSafePlainYamlScalar(text)) {
             return text;
         }
@@ -276,8 +281,7 @@ public class SkillDraftService {
             || text.startsWith("?")) {
             return false;
         }
-        String lower = text.toLowerCase(Locale.ROOT);
-        if (List.of("true", "false", "null", "yes", "no", "on", "off", "~").contains(lower)) {
+        if (YAML_RESERVED_WORDS.contains(text.toLowerCase(Locale.ROOT))) {
             return false;
         }
         for (int i = 0; i < text.length(); i++) {
@@ -293,5 +297,26 @@ public class SkillDraftService {
 
     private static String hash(String content) {
         return content == null ? "absent" : Sha256.hex(content);
+    }
+
+    /** 人工对草稿的审核动作；wire 字段对应接口路径中的 action 取值。 */
+    private enum Action {
+
+        APPROVE("approve"), REVERT("revert"), REJECT("reject");
+
+        private final String wire; // 接口协议中的操作标识
+
+        Action(String wire) {
+            this.wire = wire;
+        }
+
+        static Action parse(String value) {
+            for (Action action : values()) {
+                if (action.wire.equals(value)) {
+                    return action;
+                }
+            }
+            throw new IllegalArgumentException("不支持的草稿操作");
+        }
     }
 }
