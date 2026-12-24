@@ -127,9 +127,7 @@ class CompletionGateDeliveryChecks {
         // 命中后组装一次性核查提示，防止靠删/改松断言把红灯洗绿
         assertionGuardPrompts++;
         String summary = findings.stream().map(DeliveryDiffGuard.Finding::describe).collect(Collectors.joining("\n"));
-        String prompt = "[交付门禁：检测到测试断言被删除或放宽]\n以下既有测试文件的 git diff 存在断言净减少或宽松匹配替换：\n" + summary
-            + "\n\n请立即核对 `git diff`：\n1. 确认是否误删或放宽了原有回归断言（严禁靠删除/放宽断言让测试通过）；\n"
-            + "2. 若为误删或过度放宽，请恢复原断言并修复实现代码后重跑测试；\n" + "3. 若确因需求变更需要调整断言，请核对全部用户诉求均已真实落地，并在最终回复中说明原因。";
+        String prompt = LoopPromptCatalog.render("completion/assertion-weakening", Map.of("summary", summary)).strip();
         return new CompletionGate.Nudge(prompt, "检测到既有测试断言净减少或被放宽，已要求核实", assertionGuardPrompts,
             MAX_ASSERTION_GUARD_PROMPTS);
     }
@@ -386,17 +384,14 @@ class CompletionGateDeliveryChecks {
         if (!missingDiff && !hasOpenSteps) {
             if (!duplicateHints.isEmpty()
                 && (state.isWideDiffInspectedOnCurrentCode() || !CompletionGateTextRules.hasExplicitMultiItemGoal(goal))) {
-                String prompt = "[交付前跨文件重复逻辑收敛建议]" + dupSection
-                    + "\n\n请评估并将上述重复逻辑抽取为单一公共 helper 后逐处接入，重跑对应验证后再交付；若各处确需独立演进而保留，请在最终回复中简述理由。";
+                String prompt =
+                    LoopPromptCatalog.render("completion/reconcile-duplicates", Map.of("dupSection", dupSection))
+                        .strip();
                 return new CompletionGate.Nudge(prompt, "检测到 ≥3 个文件新增相同重复逻辑块，建议先抽公共 helper 再交付",
                     requirementReconcilePrompts, MAX_REQUIREMENT_RECONCILE_PROMPTS);
             }
-            String prompt = "[交付前多诉求全量上下文核对]\n当前任务包含多条显式需求；默认的窄上下文 3 行 diff 与粗粒度计划很容易漏掉补丁块外紧邻的遗留分支、重复调用或同级控件。\n"
-                + "\n原始用户目标：\n" + goalText + dupSection + "\n\n请执行以下一次性全量核对后再交付：\n"
-                + "1. 重新逐条阅读原始用户目标中的每一条编号/独立子诉求，1-to-1 对照实现，确认没有遗漏或仅部分落地的条目；\n"
-                + "2. 不要只依赖默认 3 行 diff：请使用 `git diff -U15` 或 `read_file` 查看每个被修改函数/模块周围的宽上下文，核查改动块之外是否存在未更新的遗留分支、重复调用或遗漏的同级控件；\n"
-                + "3. 逐条核对精确行为语义（如隐藏与禁用的区别、成功/重试后的状态或 pending 重置、终态与非终态分支处理、边界/空值/重复输入）并确认测试已覆盖；\n"
-                + "4. 若发现任何缺失或部分实现，请就地补齐并重新验证后再交付；若对照完整上下文确认全部条款均已准确实现，请直接简洁交付。";
+            String prompt = LoopPromptCatalog
+                .render("completion/reconcile-multi-item", Map.of("goal", goalText, "dupSection", dupSection)).strip();
             return new CompletionGate.Nudge(prompt, "复杂多诉求任务在交付前执行一次性宽上下文逐条核对", requirementReconcilePrompts,
                 MAX_REQUIREMENT_RECONCILE_PROMPTS);
         }
@@ -409,10 +404,8 @@ class CompletionGateDeliveryChecks {
         if (hasOpenSteps) {
             missing.append("- 计划中仍有未完成步骤：\n").append(CompletionGateTextRules.bullets(openSteps)).append('\n');
         }
-        String prompt = "[交付前需求与 Diff 逐项核对]\n待补齐项：\n" + missing + "\n原始用户目标：\n" + goalText + dupSection
-            + "\n\n请执行以下一次性核对后再交付：\n" + "1. 调用 `git_diff`（或 `run_command` 运行 `git diff -U15`）查看最新全部代码改动及周围宽上下文；\n"
-            + "2. 对照原始目标逐条 1-to-1 核对每项需求、精确枚举/常量/字段名，以及是否遗漏紧邻旧分支、同级控件或破坏非终态/边界分支；\n"
-            + "3. 如有遗漏、重复逻辑或偏差，就地补齐/抽取公共 helper 并重跑相关验证；确认全部覆盖后调用 `update_plan` 将已完成步骤标为 `completed` 再交付。";
+        String prompt = LoopPromptCatalog.render("completion/reconcile-diff",
+            Map.of("missing", missing.toString().stripTrailing(), "goal", goalText, "dupSection", dupSection)).strip();
         String reason = missingDiff && hasOpenSteps ? "最后一次改码后尚未查看 git_diff 且计划仍有未完成步骤，要求逐项核对"
             : missingDiff ? "最后一次改码后尚未查看 git_diff，要求对照原始目标逐项核对" : "计划仍有未完成步骤，要求对照 git_diff 与原始目标逐项核对";
         return new CompletionGate.Nudge(prompt, reason, requirementReconcilePrompts, MAX_REQUIREMENT_RECONCILE_PROMPTS);

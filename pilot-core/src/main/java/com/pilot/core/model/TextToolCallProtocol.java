@@ -2,10 +2,17 @@ package com.pilot.core.model;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +32,11 @@ public final class TextToolCallProtocol {
     private static final ObjectMapper JSON = Jsons.mapper();
     private static final Pattern TOOL_CALL_BLOCK = Pattern.compile("(?is)<tool_call\\b[^>]*>([\\s\\S]*?)</tool_call>");
     private static final Pattern OPEN_CALL = Pattern.compile("(?is)<tool_call\\b[^>]*>\\s*\\{");
+    private static final String PROTOCOL_RESOURCE = "prompts/model/text-tool-protocol.md"; // 内置文本工具协议模板路径
+    private static final String PROTOCOL_RELATIVE_PATH = "model/text-tool-protocol.md"; // 外部覆盖目录相对路径
+    private static final String PROMPTS_DIR_PROPERTY = "pilot.prompts.dir"; // 外部提示词目录系统属性名
+    private static final String PROMPTS_DIR_ENV = "PILOT_PROMPTS_DIR"; // 外部提示词目录环境变量名
+    private static volatile String cachedProtocolTemplate; // classpath 协议模板缓存
 
     private TextToolCallProtocol() {
     }
@@ -146,23 +158,77 @@ public final class TextToolCallProtocol {
 
     // 生成附在尾部临时上下文里的文本工具调用说明与全量工具 Schema 清单
     private static String buildInstruction(List<ToolDefinition> tools) {
-        // 先说明输出标签格式，再逐条列出当前允许调用的工具名、描述和参数 Schema
-        StringBuilder sb = new StringBuilder();
-        sb.append("[文本工具调用协议]\n");
-        sb.append("当前模型端点未启用原生函数调用。需要调用工具时，请直接在回复正文输出如下格式（不要包裹在 Markdown 代码块内）：\n");
-        sb.append("<tool_call>{\"name\":\"工具名\",\"arguments\":{...}}</tool_call>\n");
-        sb.append("如需同时调用多个工具，可按顺序输出多个 <tool_call>...</tool_call> 块；无需调用工具时直接回复用户。\n\n可用工具清单：\n");
+        // 先逐条拼出当前允许调用的工具名、描述和参数 Schema，再交给协议模板统一渲染
+        StringBuilder toolList = new StringBuilder();
         for (ToolDefinition tool : tools) {
-            sb.append("- ").append(tool.name());
+            toolList.append("- ").append(tool.name());
             if (tool.description() != null && !tool.description().isBlank()) {
-                sb.append(": ").append(tool.description().replace('\n', ' ').strip());
+                toolList.append(": ").append(tool.description().replace('\n', ' ').strip());
             }
             if (tool.parameters() != null && !tool.parameters().isEmpty()) {
-                sb.append(" | schema: ").append(JSON.writeValueAsString(CanonicalJson.ordered(tool.parameters())));
+                toolList.append(" | schema: ").append(JSON.writeValueAsString(CanonicalJson.ordered(tool.parameters())));
             }
-            sb.append('\n');
+            toolList.append('\n');
         }
-        return sb.toString().stripTrailing();
+        String template = stripFrontmatter(loadProtocolTemplate());
+        Checks.isTrue(template.contains("{{tools}}"), "文本工具调用协议模板缺少 {{tools}} 占位符");
+        return template.replace("{{tools}}", toolList.toString().stripTrailing()).strip();
+    }
+
+    // 直接读取 prompts/model/text-tool-protocol.md（支持外部目录热覆盖并回落 classpath），避免 model -> prompt 循环依赖
+    private static String loadProtocolTemplate() {
+        String override = loadExternalOverride();
+        if (override != null) return override;
+        String cached = cachedProtocolTemplate;
+        if (cached != null) return cached;
+        String loaded = readClasspathTemplate();
+        cachedProtocolTemplate = loaded;
+        return loaded;
+    }
+
+    // 外部覆盖目录配置了同名模板时实时读盘，未配置或文件不存在返回 null 交由上层回落 classpath
+    private static String loadExternalOverride() {
+        String configured = System.getProperty(PROMPTS_DIR_PROPERTY);
+        if (configured == null || configured.isBlank()) {
+            configured = System.getenv(PROMPTS_DIR_ENV);
+        }
+        if (configured == null || configured.isBlank()) return null;
+        Path override = Path.of(configured.strip()).toAbsolutePath().normalize().resolve(PROTOCOL_RELATIVE_PATH);
+        return Files.isRegularFile(override) ? readExternalTemplate(override) : null;
+    }
+
+    // 读取外部覆盖目录中的 UTF-8 协议模板
+    private static String readExternalTemplate(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException("读取文本工具协议覆盖模板失败：" + file, e);
+        }
+    }
+
+    // 从打包 classpath 资源读取内置协议模板，缺失时快速失败
+    private static String readClasspathTemplate() {
+        try (InputStream in = TextToolCallProtocol.class.getClassLoader().getResourceAsStream(PROTOCOL_RESOURCE)) {
+            Checks.isTrue(in != null, () -> new IllegalStateException(
+                    "找不到提示词资源 " + PROTOCOL_RESOURCE + "；确认它位于 pilot-core/src/main/resources/prompts 并且已打包"));
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException("读取提示词资源失败：" + PROTOCOL_RESOURCE, e);
+        }
+    }
+
+    // 若覆盖模板带有头部 frontmatter，剥离 --- 区块仅保留正文
+    private static String stripFrontmatter(String template) {
+        List<String> lines = template.lines().toList();
+        if (lines.isEmpty() || !"---".equals(lines.getFirst().strip())) {
+            return template;
+        }
+        for (int i = 1; i < lines.size(); i++) {
+            if ("---".equals(lines.get(i).strip())) {
+                return String.join("\n", lines.subList(i + 1, lines.size()));
+            }
+        }
+        return template;
     }
 
     // 解析单块 <tool_call> JSON（兼容 name/tool/function 与 arguments/args/parameters 常见别名）

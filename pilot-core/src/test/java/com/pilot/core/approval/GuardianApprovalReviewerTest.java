@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -21,6 +25,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.core.prompt.PromptLibrary;
 
 class GuardianApprovalReviewerTest {
 
@@ -199,5 +204,31 @@ class GuardianApprovalReviewerTest {
         assertEquals(GuardianApprovalReviewer.Decision.ALLOW, audits.get(0).decision());
         assertEquals(GuardianApprovalReviewer.Decision.DENY, audits.get(1).decision());
         assertEquals(GuardianApprovalReviewer.Decision.ESCALATE_TO_USER, audits.get(2).decision());
+    }
+
+    @Test
+    void usesCustomPromptLibraryOverrideAndFallsBackToStandardWhenNull(@TempDir Path dir) throws IOException {
+        Files.createDirectories(dir.resolve("approval"));
+        Files.writeString(dir.resolve("approval/guardian.md"), "CUSTOM_GUARDIAN_SYSTEM_PROMPT");
+
+        AtomicReference<String> customSystem = new AtomicReference<>("");
+        ModelClient customCapture = (messages, tools) -> {
+            customSystem.set(messages.getFirst().content());
+            return new ModelResponse("{\"decision\":\"ALLOW\",\"riskScore\":5,\"reason\":\"ok\"}", List.of());
+        };
+        GuardianApprovalReviewer customReviewer = new GuardianApprovalReviewer(customCapture, Duration.ofSeconds(3), 35,
+            ignored -> "", new PromptLibrary(dir));
+        customReviewer.review(new GuardianApprovalReviewer.ReviewRequest("run_command", "echo ok", List.of()));
+        assertEquals("CUSTOM_GUARDIAN_SYSTEM_PROMPT", customSystem.get());
+
+        AtomicReference<String> defaultSystem = new AtomicReference<>("");
+        ModelClient defaultCapture = (messages, tools) -> {
+            defaultSystem.set(messages.getFirst().content());
+            return new ModelResponse("{\"decision\":\"ALLOW\",\"riskScore\":5,\"reason\":\"ok\"}", List.of());
+        };
+        GuardianApprovalReviewer fallbackReviewer = new GuardianApprovalReviewer(defaultCapture, Duration.ofSeconds(3),
+            35, ignored -> "", null);
+        fallbackReviewer.review(new GuardianApprovalReviewer.ReviewRequest("run_command", "echo ok", List.of()));
+        assertTrue(defaultSystem.get().contains("Guardian 只读安全审批审查器"), defaultSystem.get());
     }
 }

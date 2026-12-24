@@ -1,6 +1,7 @@
 package com.pilot.core.quality;
 
 import com.pilot.core.lint.SourceFiles;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.util.FileNames;
 
 import java.nio.file.Path;
@@ -112,13 +113,15 @@ public class RefactorEvidenceGate {
             return null;
         }
 
-        // 把缺口整理成编号清单回灌给模型补证据
-        StringBuilder nudge = new StringBuilder("[防糊弄硬证据核验] 当前交付尚缺可机器核实的优化证据：\n");
+        // 把缺口整理成编号清单后经提示词库渲染回灌给模型补证据
+        StringBuilder gapLines = new StringBuilder();
         for (int i = 0; i < gaps.size(); i++) {
-            nudge.append(i + 1).append(". ").append(gaps.get(i)).append('\n');
+            if (i > 0) gapLines.append('\n');
+            gapLines.append(i + 1).append(". ").append(gaps.get(i));
         }
-        nudge.append("请补齐上述真实测试或实测证据，并在任何代码/测试修改后重新运行测试确保通过。规范问题以仓库 lint 的输出为准。");
-        return nudge.toString();
+        return PromptLibrary.standard()
+                .render("completion/refactor-evidence", Map.of("gaps", gapLines.toString()))
+                .strip();
     }
 
     /** 判断路径是否属于可执行语言的测试源码文件（排除纯测试资源和文档） */

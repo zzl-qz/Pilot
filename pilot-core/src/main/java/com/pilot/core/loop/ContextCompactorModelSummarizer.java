@@ -2,6 +2,7 @@ package com.pilot.core.loop;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -16,6 +17,7 @@ import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
@@ -76,9 +78,8 @@ class ContextCompactorModelSummarizer {
         ModelProfile profile = client.profile();
         String focus = focusNote(focusInstruction);
         String tailBoundary = prefixTailBoundaryNote(history, foldEnd);
-        String instruction =
-            "请只生成当前对话的交接摘要，不调用工具。务必保留目标、约束、已修改文件清单与改动点、关键排查结论、验证证据和未完成的改动点。\n"
-                + ContextCompactor.SUMMARY_PROMPT + tailBoundary + focus;
+        String prefixHeader = PromptLibrary.standard().render("compact/prefix-header", Map.of()).strip();
+        String instruction = prefixHeader + "\n" + ContextCompactor.SUMMARY_PROMPT + tailBoundary + focus;
         int input = ContextCompactor.estimateTokens(history)
             + ContextCompactor.estimateTokens(String.valueOf(definitions));
 
@@ -123,9 +124,9 @@ class ContextCompactorModelSummarizer {
 
         // 组装无工具调用的纯摘要请求，并先过预算预检防超窗 400
         String focus = focusNote(focusInstruction);
+        String selectionHeader = PromptLibrary.standard().render("compact/selection-header", Map.of()).strip();
         List<Message> request = List.of(
-            Message.system("请只生成从指定节点起至今的对话交接摘要，不调用工具。保留目标、已完成工作、关键结论与待办。\n"
-                + ContextCompactor.SUMMARY_PROMPT + focus),
+            Message.system(selectionHeader + "\n" + ContextCompactor.SUMMARY_PROMPT + focus),
             Message.user((pins.isBlank() ? "" : pins + "\n") + transcript));
         if (tokenBudget > 0
             && !RequestBudget.assessRequest(request, List.of(), tokenBudget, client.capacity()).fits()) {

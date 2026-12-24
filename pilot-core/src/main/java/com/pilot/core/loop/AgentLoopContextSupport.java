@@ -69,7 +69,7 @@ class AgentLoopContextSupport {
         if (!"assistant".equals(last.role()) || !last.toolCalls().isEmpty()) {
             return "";
         }
-        return "本轮为续跑/新预算分段，之前的步数或预算上限已重置。不要重复上一条未完成、PARTIAL 或预算耗尽的停止摘要；请直接对照剩余未完成项调用工具继续推进并验证，直至任务真正完成。";
+        return LoopPromptCatalog.render("loop/resume-continuation", Map.of()).strip();
     }
 
     /**
@@ -185,7 +185,7 @@ class AgentLoopContextSupport {
             () -> new ExecutionPolicy.Stop(RunFailureCode.OUTPUT_LIMIT, "模型连续 3 次达到输出长度上限，已停止自动续写以避免重复消耗。"));
         // 作废被截断的中间稿，避免下一轮续写与残缺文本拼接重复
         state.getBlockAssembler().onOutputLengthContinuation(content, reasoning, context.events());
-        context.runtimeGuidance().add("上一条响应因输出长度上限被截断。不要重复已经完成的内容；把剩余工作拆小，优先完成当前最小可验证步骤。若工作已完成，直接给出简洁最终答复。");
+        context.runtimeGuidance().add(LoopPromptCatalog.render("loop/output-limit-continuation", Map.of()).strip());
         context.events().accept(new RunContinued(outputLimitStreak, 3, "模型输出被截断，按剩余工作继续"));
         state.safeCheckpoint(context.checkpoint(), messages);
     }
@@ -341,9 +341,8 @@ class AgentLoopContextSupport {
             if (state.getExecutionPolicy() != null) state.getExecutionPolicy().beginFinalization();
             refreshTaskContext(messages);
             ArrayList<Message> request = new ArrayList<>(messages);
-            request.add(
-                Message.user("[系统收尾要求] 本轮必须现在结束，禁止调用工具，也不要假装任务已经完成。请基于已有对话和证据给用户一份可直接阅读的阶段交付："
-                    + "先说明实际完成了什么和证据，再说明未完成项；最后写明停止原因与恢复所需条件。停止代码：" + code + "；停止原因：" + reason));
+            request.add(Message.user(LoopPromptCatalog.render("loop/failure-summary",
+                Map.of("code", code == null ? "" : code, "reason", reason == null ? "" : reason)).strip()));
             Checks.isTrue(RequestBudget
                 .assessRequest(request, List.of(), contextFitter.contextLimit(), state.getClient().capacity())
                 .fits(), () -> new IllegalStateException("收尾请求超出安全上下文预算"));

@@ -2,6 +2,7 @@ package com.pilot.core.loop;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import com.pilot.core.quality.VerificationCheck;
@@ -132,36 +133,33 @@ final class IndependentVerificationReportFormatter {
     /** 拼装缺少有效测试时的自动修复引导文案 */
     static String buildMissingTestsGuidance(ProjectTestDetector.DetectedTestSuite detected, int attempt, int maxRetries,
         String relatedTestsHint) {
-        String guidance = "【独立验证门禁拦截·项目尚无有效测试（第 " + attempt + "/" + maxRetries + " 次修复机会）】\n" + "检测结论："
-            + detected.detail() + "（生态：" + detected.ecosystem() + "）。\n" + "先核对已有测试入口、项目说明和可运行的定向脚本。缺少覆盖且任务范围允许时补写回归测试。"
-            + "不要仅为通过检查改动项目配置，范围受限时明确说明尚未验证的行为。";
+        String guidance = LoopPromptCatalog.render("completion/independent-verify-missing-tests",
+            Map.of("attempt", String.valueOf(attempt), "maxRetries", String.valueOf(maxRetries), "detail",
+                detected.detail(), "ecosystem", detected.ecosystem()))
+            .strip();
         return relatedTestsHint.isEmpty() ? guidance : guidance + "\n\n" + relatedTestsHint;
     }
 
     /** 拼装测试失败后的自动修复指引：带失败指纹、结构化摘要、真实命令尾段与增量测试建议 */
     static String buildRetryGuidance(int attempt, int maxRetries, String checkLine, String fingerprint,
         VerificationFailureExtractor.FailureDigest digest, String excerpt, String relatedTestsHint) {
-        // 1. 头部写清当前是第几次重试、跑了哪条命令以及本次失败指纹
-        StringBuilder guidance = new StringBuilder();
-        guidance.append("【独立验证门禁拦截·测试失败，进入自动修复（第 ").append(attempt).append('/').append(maxRetries)
-            .append(" 次重试）】\n");
-        guidance.append("- 实际执行结果：").append(checkLine).append('\n');
-        guidance.append("- 失败指纹：`").append(fingerprint).append("`\n");
-
-        // 2. 按可用性依次附带结构化失败定位、真实命令输出摘录和增量测试建议
+        // 1. 按可用性依次拼出结构化失败定位、真实命令输出摘录和增量测试建议
+        StringBuilder sections = new StringBuilder();
         if (digest.hasDetails()) {
-            guidance.append('\n').append(digest.formatted()).append('\n');
+            sections.append('\n').append(digest.formatted()).append('\n');
         }
         if (!excerpt.isBlank()) {
-            guidance.append("\n真实命令输出摘要：\n```text\n").append(excerpt).append("\n```\n");
+            sections.append("\n真实命令输出摘要：\n```text\n").append(excerpt).append("\n```\n");
         }
         if (!relatedTestsHint.isEmpty()) {
-            guidance.append('\n').append(relatedTestsHint).append('\n');
+            sections.append('\n').append(relatedTestsHint).append('\n');
         }
 
-        // 3. 收尾强调定位根因、严禁删改或跳过失败用例
-        guidance.append("\n先定位失败断言或编译错误，核对本次改动与已有行为，再用原失败用例和相邻边界验证。若同一现象再次出现，换一个能区分原因的输入或检查调用方。不要删除或跳过失败用例。");
-        return guidance.toString();
+        // 2. 经提示词库渲染完整重试指引（含失败指纹与严禁删改失败用例红线）
+        return LoopPromptCatalog.render("completion/independent-verify-retry",
+            Map.of("attempt", String.valueOf(attempt), "maxRetries", String.valueOf(maxRetries), "checkLine",
+                checkLine, "fingerprint", fingerprint, "sections", sections.toString()))
+            .strip();
     }
 
     /** 把多子项目同批产生的多条失败合并成一个 Outcome，超过字符上限时截断并指引看落盘报告 */

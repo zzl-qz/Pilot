@@ -34,8 +34,6 @@ public class AdversarialReasoningReviewer {
 
     private static final ExecutorService ASYNC_POOL = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("pilot-adversarial-review-", 0).factory()); // 独立虚拟线程审查池
-    private static final String SYSTEM_PROMPT =
-            PromptLibrary.classpathOnly().get("completion/adversarial-reasoning").strip(); // 对抗性审查系统提示词
     private static final Pattern COMPLEX_DIAGNOSTIC_SIGNAL = Pattern.compile(
             "(排查|根因|定位|诊断|线上|生产|事故|故障|崩溃|死锁|内存泄漏|泄漏|性能瓶颈|慢查询|架构|方案设计|技术选型|重构方案|权衡|复盘|"
                     + "debug|root\\s*cause|incident|outage|deadlock|memory\\s*leak|architecture|design\\s*decision|"
@@ -74,24 +72,24 @@ public class AdversarialReasoningReviewer {
 
         /** 拼出给主 Agent 的反例复现指引，按当前可用工具提示优先走独立复测还是主线定向命令 */
         public String guidance(Set<String> available) {
-            // 先写清楚待复现的用户诉求、观察目标、触发条件和预期行为
-            StringBuilder out = new StringBuilder("【待复现反例】尚未证实问题，先用当前版本测试，不能仅凭猜测修改实现。\n");
-            out.append("用户要求「").append(requirement).append("」。观察 ").append(target)
-                    .append("，触发条件为 ").append(trigger).append("，预期 ").append(expected).append("。\n");
-
-            // 根据手头能用的工具给执行路径建议：能派 verifier 就隔离复测，否则用 run_command 定向跑
+            // 根据手头能用的工具拼出可选执行路径建议，空集时自动省略
+            StringBuilder hints = new StringBuilder();
             if (available.contains(ToolNames.SPAWN_AGENT)) {
-                out.append("用户允许委派时，优先用 spawn_agent(agent=\"verifier\", mode=\"read\", background=false) 在当前工作区独立复测。")
+                hints.append("用户允许委派时，优先用 spawn_agent(agent=\"verifier\", mode=\"read\", background=false) 在当前工作区独立复测。")
                         .append("确需补测试且有授权时，用隔离 worktree 的 worker 并用 owned_paths 限定测试文件，合入后在主工作区复测。\n");
             }
             if (available.contains(ToolNames.RUN_COMMAND)) {
-                out.append("也可用 run_command 在主工作区定向复测，如实标明主线执行。\n");
+                hints.append("也可用 run_command 在主工作区定向复测，如实标明主线执行。\n");
             }
 
-            // 末尾把候选测试命令和“禁止放宽断言”的红线交代清楚
-            return out.append("候选测试 ").append(testCommand)
-                    .append("。先核对命令、目标和权限，保留原始输出，尽量对照修复前、修复后与正常输入。")
-                    .append("禁止放宽断言。无法运行时说明缺口和原因。").toString();
+            // 经提示词库渲染待复现反例指引，并兜底空字段避免插值抛错
+            return PromptLibrary.standard().render("completion/adversarial-experiment", Map.of(
+                    "requirement", requirement == null ? "" : requirement,
+                    "target", target == null ? "" : target,
+                    "trigger", trigger == null ? "" : trigger,
+                    "expected", expected == null ? "" : expected,
+                    "executionHints", hints.toString(),
+                    "testCommand", testCommand == null ? "" : testCommand)).strip();
         }
     }
 
@@ -233,8 +231,9 @@ public class AdversarialReasoningReviewer {
         }
 
         // 只喂系统提示词和客观证据包，彻底隔绝主对话里的自我说服历史；推理强度降到 medium 防止超时
+        String systemPrompt = PromptLibrary.standard().render("completion/adversarial-reasoning", Map.of()).strip();
         List<Message> cleanMessages = List.of(
-                Message.system(SYSTEM_PROMPT),
+                Message.system(systemPrompt),
                 Message.user(AdversarialReviewCodec.renderPacket(packet)));
         String sessionId = callerScope == null ? "" : callerScope.sessionId();
         String runId = callerScope == null ? "" : callerScope.runId();

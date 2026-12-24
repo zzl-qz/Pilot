@@ -48,9 +48,7 @@ class CompletionGateVerificationRules {
 
         // 否则把具体报错喂回给模型，要求先修语法再补跑验证
         syntaxPrompts++;
-        String prompt = "[交付门禁：存在未修复语法错误]\n以下已改动文件仍存在语法诊断错误，禁止直接交付：\n" + detail + "\n\n请立即：\n1. 先修复上述全部语法/缩进错误；\n"
-            + "2. 运行与改动最相关的验证命令（构建、测试或语法检查）确认最新代码可通过；\n"
-            + "3. 核对 `git diff` 并逐条对照用户需求，确认每项行为改动均已真实落地且补齐对应回归断言（不要仅依赖基线旧测试）。";
+        String prompt = LoopPromptCatalog.render("completion/syntax-errors", Map.of("detail", detail)).strip();
         return new CompletionGate.Nudge(prompt, "存在未修复语法诊断错误，已要求先修复并验证", syntaxPrompts, MAX_SYNTAX_PROMPTS);
     }
 

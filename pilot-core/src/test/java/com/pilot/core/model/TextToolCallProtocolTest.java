@@ -5,10 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -114,5 +118,28 @@ class TextToolCallProtocolTest {
         assertEquals("user", adapted.get(4).role());
         assertTrue(adapted.get(4).content().contains("[文本工具调用协议]"));
         assertTrue(adapted.get(4).content().contains("read_file"));
+    }
+
+    @Test
+    void supportsExternalPromptOverrideForTextToolProtocol(@TempDir Path dir) throws IOException {
+        Files.createDirectories(dir.resolve("model"));
+        Files.writeString(dir.resolve("model/text-tool-protocol.md"),
+            "---\nrequires: []\n---\n[自定义文本工具协议]\n{{tools}}");
+
+        String previous = System.getProperty("pilot.prompts.dir");
+        System.setProperty("pilot.prompts.dir", dir.toString());
+        try {
+            List<Message> adapted = TextToolCallProtocol.adaptRequest(List.of(Message.user("hi")), TOOLS);
+            assertEquals(2, adapted.size());
+            assertTrue(adapted.get(1).content().contains("[自定义文本工具协议]"), adapted.get(1).content());
+            assertFalse(adapted.get(1).content().contains("requires"), adapted.get(1).content());
+            assertTrue(adapted.get(1).content().contains("- read_file"), adapted.get(1).content());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.prompts.dir");
+            } else {
+                System.setProperty("pilot.prompts.dir", previous);
+            }
+        }
     }
 }

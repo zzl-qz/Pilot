@@ -134,7 +134,7 @@ public class AgentLoop {
     static final int IDLE_OBSERVATION_ABORT_AT = 10; // 连续纯去重无新观察熔断阈值
     static final int DEFAULT_PHASE_HINT_TURNS = 2; // 阶段尾部提示默认存活的模型请求轮数
     static final String WITHDRAWN_DRAFT_GUIDANCE =
-        "[草稿已撤回] 你上一版候选答复已被系统撤回，未展示给用户。请重新输出完整、独立的正式答复（包含全部方案、清单或结论），严禁写“已在上一条给出”“见上文”或仅用简短回顾代替正文。";
+        LoopPromptCatalog.render("loop/withdrawn-draft", Map.of()).strip();
 
     private final AgentLoopState state; // 共享配置与运行状态容器
     private final LoopContextFitter contextFitter; // 上下文窗口与压缩裁剪器

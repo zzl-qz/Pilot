@@ -3,6 +3,7 @@ package com.pilot.core.quality;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.AdversarialReasoningReviewer.Challenge;
 import com.pilot.core.quality.AdversarialReasoningReviewer.EvidencePacket;
 import com.pilot.core.quality.AdversarialReasoningReviewer.Experiment;
@@ -198,25 +199,20 @@ final class AdversarialReviewCodec {
     /** 把结构化质疑列表渲染成回灌给主 Agent 的纠偏提示，同时严禁主 Agent 对用户暴露内部审查过程 */
     private static String formatGuidance(List<Challenge> challenges) {
         // 先逐条列出漏洞类型、原主张、质疑点和必须执行的核查动作
-        StringBuilder out = new StringBuilder();
-        out.append("【对抗性审查质疑】独立审查 Agent 审核了你的推理摘要与客观工具结果，发现以下逻辑或证据漏洞：\n");
+        StringBuilder items = new StringBuilder();
         for (int i = 0; i < challenges.size(); i++) {
             Challenge item = challenges.get(i);
-            out.append(i + 1).append(". [").append(item.fallacy()).append("] ");
+            items.append(i + 1).append(". [").append(item.fallacy()).append("] ");
             if (!item.claim().isEmpty()) {
-                out.append("针对「").append(Texts.oneLine(item.claim(), 120)).append("」：");
+                items.append("针对「").append(Texts.oneLine(item.claim(), 120)).append("」：");
             }
-            out.append(item.challenge()).append("\n   → 必须动作：").append(item.requiredAction()).append('\n');
+            items.append(item.challenge()).append("\n   → 必须动作：").append(item.requiredAction()).append('\n');
         }
 
-        // 再强调表达边界：用户看不到审查质疑，最终答复必须是一份面向原始需求的完整独立汇报
-        out.append("\n请你在最终答复前先核查上述质疑：若质疑成立，立即调用工具补充验证并修正结论或代码；")
-                .append("若质疑不成立，请基于具体工具证据核实关键事实，禁止忽略真实漏洞直接复述错误结论。\n")
-                .append("重要表达要求：用户看不到被拦截的上一版草稿，也看不到上述内部审查质疑。")
-                .append("你的最终答复必须是一份面向用户原始需求的完整、独立交付汇报（包含改动说明、验证命令与结果、未完成项），")
-                .append("仅把已核实的关键证据自然融入对应章节；严禁以「三条都对上了证据」「逐条回应」「针对质疑」「上一版说错了」")
-                .append("等对未公开问题逐条答辩的形式开头或替代正式交付总结。");
-        return out.toString().strip();
+        // 经提示词库套入正式交付表达边界，避免向用户暴露内部审稿与草稿
+        return PromptLibrary.standard()
+                .render("completion/adversarial-challenge", Map.of("challenges", items.toString().stripTrailing()))
+                .strip();
     }
 
     /** 倒序抽取本轮客观工具输出（跳过规划/派发等元工具），预算内尽量保住最近实测结果 */
