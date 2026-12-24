@@ -1,0 +1,332 @@
+package com.pilot.server.multi;
+
+import static com.pilot.server.multi.SubagentServiceSettlement.formatCompletedProgress;
+import static com.pilot.server.multi.SubagentServiceSettlement.recoveryBlock;
+import static com.pilot.server.multi.SubagentServiceSettlement.runtimeResumeHint;
+import static com.pilot.server.multi.SubagentServiceWorktrees.worktreeReport;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
+
+import com.pilot.core.message.Message;
+import com.pilot.core.multi.swarm.SwarmBoardService;
+import com.pilot.core.session.repository.ConversationRepository;
+import com.pilot.core.tool.ToolResult;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.multi.JdbcSubagentStore.SubagentRecord;
+import com.pilot.server.multi.SubagentLiveState.LiveAgent;
+import com.pilot.server.multi.SubagentLiveState.RunSession;
+import com.pilot.server.multi.SubagentLiveState.SubagentOutcome;
+import com.pilot.server.multi.SubagentService.ApprovalResolution;
+import com.pilot.server.multi.SubagentService.PendingSubagentApproval;
+import com.pilot.server.multi.SubagentService.RecoveryInfo;
+import com.pilot.server.multi.SubagentService.RunContext;
+import com.pilot.server.multi.SubagentService.SubagentDetail;
+import com.pilot.server.multi.SubagentService.SubagentSummary;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 子代理等待、状态观测与操控台审批协作者：负责事件驱动的 {@code wait_agents} 聚合等待、
+ * 会话子代理列表/详情查询、运行态实时视图合并以及挂起审批的就地裁决。
+ */
+@Slf4j
+class SubagentServiceConsole {
+
+    private static final long WAIT_CANCEL_CHECK_MILLIS = 200L; // 事件等待复检非中断父取消标志的最大切片时长
+
+    private final ConversationRepository conversations; // 可选对话历史仓储
+    private final JdbcSubagentStore store; // 子代理元数据存储
+    private final SubagentServiceRegistry registry; // 在途子代理与取消信号注册表
+    private final SubagentServiceWorktrees worktrees; // Worktree 预览协作者
+    private final Supplier<SwarmBoardService> swarmBoardProvider; // 动态读取可选蜂群消息板
+
+    SubagentServiceConsole(ConversationRepository conversations, JdbcSubagentStore store,
+        SubagentServiceRegistry registry, SubagentServiceWorktrees worktrees,
+        Supplier<SwarmBoardService> swarmBoardProvider) {
+        this.conversations = conversations;
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.registry = Checks.isNotNull(registry, "registry 不能为空");
+        this.worktrees = Checks.isNotNull(worktrees, "worktrees 不能为空");
+        this.swarmBoardProvider = Checks.isNotNull(swarmBoardProvider, "swarmBoardProvider 不能为空");
+    }
+
+    /** 等待一个或多个后台子代理完成并汇总返回。 */
+    ToolResult waitAgents(RunContext ctx, List<String> requestedIds, int timeoutSeconds, boolean waitAny) {
+        int clampedTimeout = timeoutSeconds <= 0 ? 120 : Math.min(timeoutSeconds, 600);
+        List<String> targetIds = collectWaitTargetIds(ctx, requestedIds);
+        if (targetIds.isEmpty()) {
+            return ToolResult.text("当前没有运行中的后台子代理。");
+        }
+
+        Map<String, LiveAgent> tracked = new LinkedHashMap<>();
+        List<LiveAgent> activeTargets = new ArrayList<>();
+        List<String> unknownIds = new ArrayList<>();
+        for (String id : targetIds) {
+            LiveAgent live = registry.findLive(id);
+            if (live != null && ctx.parentSessionId().equals(live.parentSessionId)) {
+                tracked.put(id, live);
+                if (!live.completion.isDone()) {
+                    activeTargets.add(live);
+                }
+                continue;
+            }
+            Optional<SubagentRecord> stored =
+                store.find(id).filter(record -> ctx.parentSessionId().equals(record.parentSessionId()));
+            if (stored.isEmpty()) {
+                unknownIds.add(id);
+            }
+        }
+        if (!unknownIds.isEmpty() && unknownIds.size() == targetIds.size()) {
+            return ToolResult.text("ERROR: 未找到以下子代理：" + String.join("、", unknownIds)
+                + registry.availableAgentsHint(ctx.parentSessionId()));
+        }
+
+        awaitActiveTargets(ctx, activeTargets, clampedTimeout, waitAny);
+        return buildWaitReport(ctx, targetIds, tracked, unknownIds);
+    }
+
+    /** 列出父会话下的全部子代理（持久化 + 实时运行状态）。 */
+    List<SubagentSummary> list(String parentSessionId) {
+        return store.listByParentSession(parentSessionId).stream().map(this::toSummary).toList();
+    }
+
+    /** 查询单个子代理详情（支持 full=true 返回全部轮次无截断对话与每条工具调用）。 */
+    Optional<SubagentDetail> detail(String parentSessionId, String agentId, boolean full) {
+        SubagentRecord record = store.find(agentId).orElse(null);
+        if (record == null || !record.parentSessionId().equals(parentSessionId)) {
+            return Optional.empty();
+        }
+        List<Message> messages = loadDetailMessages(record, full);
+        GitWorktrees.Preview preview = worktrees.loadPreview(record, agentId);
+        SubagentSummary summary = toSummary(record);
+        return Optional.of(new SubagentDetail(summary, messages, preview, summary.pendingApprovals(),
+            summary.pendingApprovalCount(), summary.currentStep()));
+    }
+
+    /** 就地批准或拒绝指定子代理挂起中的待审批工具调用，唤醒阻塞线程并清理挂起状态。 */
+    ApprovalResolution resolveApproval(String parentSessionId, String rawAgentId, String rawCallId, boolean approved,
+        String reason) {
+        String agentId = SubagentSupport.text(rawAgentId);
+        String callId = SubagentSupport.text(rawCallId);
+        SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
+            .orElseThrow(
+                () -> new NoSuchElementException("没有找到子代理：" + agentId + registry.availableAgentsHint(parentSessionId)));
+        LiveAgent live = registry.findLive(agentId);
+        if (live == null || !parentSessionId.equals(live.parentSessionId)) {
+            throw new NoSuchElementException("子代理 " + agentId + " 当前没有待审批项：" + callId);
+        }
+        String namespacedCallId = SubagentSupport.namespaceCallId(agentId, callId);
+        boolean resolved = live.resolveApproval(namespacedCallId, approved, reason);
+        if (!resolved) {
+            throw new NoSuchElementException("没有找到待审批项：" + callId + "（可能已超时或已处理）");
+        }
+        return new ApprovalResolution(namespacedCallId, true, toSummary(record));
+    }
+
+    SubagentSummary toSummary(SubagentRecord record) {
+        LiveAgent live = registry.findLive(record.agentId());
+        boolean isLive = live != null && !live.completion.isDone();
+        boolean hasUnmerged = !record.worktreePath().isEmpty() && Files.isDirectory(Path.of(record.worktreePath()));
+        String status = isLive ? "running" : record.status();
+        List<PendingSubagentApproval> pending = isLive ? live.pendingApprovalsSnapshot() : List.of();
+        String step = isLive ? live.currentStep : "";
+        return new SubagentSummary(record.agentId(), record.parentSessionId(), record.childSessionId(), record.name(),
+            record.role(), record.mode(), record.isolation(), record.workspace(), record.worktreePath(),
+            record.worktreeBranch(), record.task(), status, record.stopReason(), record.summary(),
+            record.changedFiles(), record.checks(), record.background(), isLive, hasUnmerged, record.createdAt(),
+            record.updatedAt(), record.finishedAt(), record.ownedPaths(), pending, pending.size(), step);
+    }
+
+    private List<String> collectWaitTargetIds(RunContext ctx, List<String> requestedIds) {
+        List<String> targetIds = new ArrayList<>();
+        if (requestedIds != null && !requestedIds.isEmpty()) {
+            for (String raw : requestedIds) {
+                String id = SubagentSupport.text(raw);
+                if (!id.isEmpty() && !targetIds.contains(id)) {
+                    targetIds.add(id);
+                }
+            }
+            return targetIds;
+        }
+        for (LiveAgent live : registry.liveAgents()) {
+            if (ctx.parentSessionId().equals(live.parentSessionId) && !live.completion.isDone()) {
+                targetIds.add(live.agentId);
+            }
+        }
+        return targetIds;
+    }
+
+    /** 基于 CompletableFuture.anyOf/allOf 与父取消信号事件驱动等待，消除忙等轮询延迟。 */
+    private void awaitActiveTargets(RunContext ctx, List<LiveAgent> activeTargets, int clampedTimeout,
+        boolean waitAny) {
+        if (activeTargets.isEmpty()) {
+            return;
+        }
+        CompletableFuture<?>[] futures =
+            activeTargets.stream().map(agent -> agent.completion).toArray(CompletableFuture[]::new);
+        CompletableFuture<?> barrier = futures.length == 1 ? futures[0]
+            : (waitAny ? CompletableFuture.anyOf(futures) : CompletableFuture.allOf(futures));
+        CompletableFuture<Void> cancelSignal = registry.cancelSignalFor(ctx.parentRunId());
+        CompletableFuture<?> gate = CompletableFuture.anyOf(barrier, cancelSignal);
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(clampedTimeout);
+        while (!barrier.isDone() && !cancelSignal.isDone()) {
+            if (ctx.parentCancelled().getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                break;
+            }
+            long sliceMillis =
+                Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos), WAIT_CANCEL_CHECK_MILLIS));
+            try {
+                gate.get(sliceMillis, TimeUnit.MILLISECONDS);
+                break;
+            } catch (TimeoutException timeout) {
+                log.trace("wait_agents 切片到期，复检父取消标志与剩余超时");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (ExecutionException executionError) {
+                log.debug("wait_agents 等待子代理完成捕获异常终态：{}", executionError.getMessage());
+                break;
+            }
+        }
+    }
+
+    private ToolResult buildWaitReport(RunContext ctx, List<String> targetIds, Map<String, LiveAgent> tracked,
+        List<String> unknownIds) {
+        StringBuilder report = new StringBuilder();
+        StringBuilder indexSummary = new StringBuilder();
+        RunSession runSession = registry.sessionFor(ctx.parentRunId());
+        LinkedHashSet<String> allChanged = new LinkedHashSet<>();
+        LinkedHashSet<String> allChecks = new LinkedHashSet<>();
+        int pendingCount = 0;
+
+        for (String id : targetIds) {
+            if (unknownIds.contains(id)) {
+                indexSummary.append("- ").append(id).append(" [missing]\n");
+                report.append("### ").append(id).append("（不存在）")
+                    .append(registry.availableAgentsHint(ctx.parentSessionId())).append("\n\n");
+                continue;
+            }
+            LiveAgent live = tracked.getOrDefault(id, registry.findLive(id));
+            if (live != null && !live.completion.isDone()) {
+                pendingCount++;
+                indexSummary.append("- ").append(id).append(" [running]\n");
+                report.append("### ").append(id)
+                    .append("（仍在运行）\n- 状态：running（等待超时或提前返回，可稍后再次 wait_agents 或 close_agent）\n\n");
+                continue;
+            }
+            if (live != null && live.completion.isDone()) {
+                SubagentOutcome outcome = live.completion.getNow(null);
+                if (outcome != null) {
+                    allChanged.addAll(outcome.toolResult().changedPaths());
+                    if (canForwardChecks(ctx, live.parentRunId, outcome.status())) {
+                        allChecks.addAll(outcome.toolResult().checks());
+                    }
+                    appendAgentIndexLine(indexSummary, id, store.find(id).orElse(null), outcome.status(),
+                        runSession.reviewedRevisions.get(id));
+                    report.append("### ").append(id).append("（").append(outcome.status()).append("）\n")
+                        .append(outcome.toolResult().text()).append("\n\n");
+                    continue;
+                }
+            }
+            appendStoredWaitEntry(ctx, runSession, id, indexSummary, report, allChanged, allChecks);
+        }
+
+        String header = pendingCount == 0 ? "已回收 " + targetIds.size() + " 个子代理结果：\n\n"
+            : "子代理等待返回（仍有 " + pendingCount + " 个在运行）：\n\n";
+        // 回收含 worktree 预览或多子代理时，将状态与 preview_revision 置顶，避免长 Diff 截断导致合入校验丢失 revision
+        boolean showIndex =
+            !indexSummary.isEmpty() && (targetIds.size() > 1 || indexSummary.indexOf("preview_revision=") >= 0);
+        String summaryBlock = showIndex ? "子代理总览：\n" + indexSummary + "\n" : "";
+        SwarmBoardService swarmBoard = swarmBoardProvider.get();
+        String boardSummary = swarmBoard == null ? ""
+            : swarmBoard.summaryLine(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()));
+        String footer = boardSummary.isEmpty() ? "" : "\n\n" + boardSummary;
+        return new ToolResult(header + summaryBlock + report.toString().strip() + footer, List.copyOf(allChanged),
+            List.copyOf(allChecks));
+    }
+
+    private void appendStoredWaitEntry(RunContext ctx, RunSession runSession, String id, StringBuilder indexSummary,
+        StringBuilder report, LinkedHashSet<String> allChanged, LinkedHashSet<String> allChecks) {
+        SubagentRecord record = store.find(id).orElse(null);
+        if (record == null) {
+            return;
+        }
+        boolean isolated = "worktree".equals(record.isolation()) || !record.worktreePath().isEmpty();
+        if (!isolated) {
+            allChanged.addAll(record.changedFiles());
+            if (canForwardChecks(ctx, record.parentRunId(), record.status())) {
+                allChecks.addAll(record.checks());
+            }
+        }
+        report.append("### ").append(id).append("（").append(record.status()).append("）\n")
+            .append(record.summary().isBlank() ? "（无文本摘要）" : record.summary());
+        if (!record.worktreeBranch().isEmpty()) {
+            GitWorktrees.Preview preview = worktrees.loadPreview(record, id);
+            if (preview == null) {
+                report.append("\nworktree_branch: ").append(record.worktreeBranch())
+                    .append("\n无法核实当前差异，请检查独立工作区后重新预览。");
+            } else {
+                report.append(worktreeReport(runSession, record, preview));
+            }
+        }
+        if (!"done".equals(record.status()) && !"running".equals(record.status())
+            && !record.summary().contains("<subagent_recovery>")) {
+            String progress = formatCompletedProgress(List.of(), 0, record.changedFiles(), record.checks());
+            report.append(recoveryBlock(
+                new RecoveryInfo(id, record.status(), record.stopReason(), record.changedFiles(), record.checks(),
+                    progress),
+                record.worktreeBranch(), runtimeResumeHint(id)));
+        }
+        appendAgentIndexLine(indexSummary, id, record, record.status(), runSession.reviewedRevisions.get(id));
+        report.append("\n\n");
+    }
+
+    private List<Message> loadDetailMessages(SubagentRecord record, boolean full) {
+        List<Message> persisted = conversations == null || record.childSessionId().isEmpty() ? List.of()
+            : conversations.load(record.childSessionId());
+        LiveAgent live = registry.findLive(record.agentId());
+        List<Message> liveMessages = live == null ? List.of() : live.latestMessagesSnapshot();
+        List<Message> effective = liveMessages.size() > persisted.size() ? liveMessages : persisted;
+        return full ? List.copyOf(effective) : effective;
+    }
+
+    private static void appendAgentIndexLine(StringBuilder out, String agentId, SubagentRecord record, String status,
+        String previewRevision) {
+        out.append("- ").append(agentId);
+        if (record != null && !record.name().isBlank()) {
+            out.append(" (").append(record.name()).append(')');
+        }
+        out.append(" [").append(status).append(']');
+        if (record != null && !record.changedFiles().isEmpty()) {
+            out.append(" files=").append(record.changedFiles());
+        }
+        if (previewRevision != null && !previewRevision.isBlank()) {
+            out.append(" preview_revision=").append(previewRevision);
+        }
+        out.append('\n');
+    }
+
+    /** 旧运行和未成功结束的检查仅保留在子代理历史，不能作为当前主工作区的验收证据。 */
+    private static boolean canForwardChecks(RunContext ctx, String parentRunId, String status) {
+        return "done".equals(status) && parentRunId != null && !parentRunId.isBlank()
+            && parentRunId.equals(ctx.parentRunId());
+    }
+}

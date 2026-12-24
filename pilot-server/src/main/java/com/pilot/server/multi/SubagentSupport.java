@@ -34,7 +34,8 @@ import com.pilot.kit.util.Checks;
  * 子代理工具与多智能体调度共享的事件转发、预算限流、模型路由和结论收口辅助。
  */
 final class SubagentSupport {
-    static final int MAX_SUMMARY_CHARS = 6_000;
+
+    static final int MAX_SUMMARY_CHARS = 6_000; // 子代理返回摘要最大字符数
 
     private SubagentSupport() {
     }
@@ -208,14 +209,11 @@ final class SubagentSupport {
         return "提前结束（" + code + "），以下为已收集证据的阶段结论";
     }
 
-    /**
-     * 收集子代理本次运行产生的改动路径与检查名，供父端写结算。
-     *
-     * <p>生产路径与未绑定运行时的单测路径都用这一份，避免两边对“哪些结果算工件”判断不一致。
-     */
-    static final class ArtifactCollector implements ExecutionPolicy {
-        private final LinkedHashSet<String> changedPaths = new LinkedHashSet<>();
-        private final ArrayList<String> checks = new ArrayList<>();
+    /** 收集子代理本次运行产生的改动路径与检查名，生产路径与独立单测路径共用同一口径。 */
+    static class ArtifactCollector implements ExecutionPolicy {
+
+        private final LinkedHashSet<String> changedPaths = new LinkedHashSet<>(); // 观测到的改动文件集合
+        private final ArrayList<String> checks = new ArrayList<>(); // 观测到的已执行验证项列表
 
         @Override
         public void beforeRequest(List<Message> history) {
