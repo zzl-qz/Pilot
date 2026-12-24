@@ -61,8 +61,10 @@ class LocalWhisperLocator {
         return new LocalWhisperTranscriber.ResolvedEngine(kind, binary, model);
     }
 
+    /** 按系统搜索顺序找转写程序，再补上桌面启动时可能缺少的安装目录。 */
     static List<Path> defaultSearchDirs() {
         Set<Path> dirs = new LinkedHashSet<>();
+        // 用有序集合去重，用户在 PATH 里排在前面的程序优先。
         addPathEntries(dirs, System.getenv("PATH"));
         if (HostOs.isWindows()) {
             addWindowsWhisperDirs(dirs);
@@ -71,6 +73,7 @@ class LocalWhisperLocator {
             dirs.add(Path.of("/usr/local/bin"));
             dirs.add(Path.of("/usr/bin"));
         }
+        // 有些用户只给自己装了命令行工具，还要查个人目录。
         String home = System.getProperty("user.home", "");
         if (!home.isBlank()) {
             dirs.add(Path.of(home, ".local", "bin"));
@@ -78,6 +81,7 @@ class LocalWhisperLocator {
         return List.copyOf(dirs);
     }
 
+    /** 先找用户放在 Pilot 目录或 Whisper 缓存里的模型，再查系统安装的副本。 */
     static List<Path> defaultModelSearchDirs() {
         Set<Path> dirs = new LinkedHashSet<>();
         String home = System.getProperty("user.home", "");
@@ -92,6 +96,7 @@ class LocalWhisperLocator {
         return List.copyOf(dirs);
     }
 
+    /** 指定了程序就只认这个选择，路径写错时应提示用户检查配置。 */
     private Path findBinary() {
         if (!configuredBinary.isEmpty()) {
             if (configuredBinary.contains("/") || configuredBinary.contains("\\")) {
@@ -119,6 +124,7 @@ class LocalWhisperLocator {
         return findOnDirs(searchDirs, "whisper");
     }
 
+    /** 旧版程序叫 main，这个名字太常见，只在 Whisper 自己的安装位置找。 */
     private Path findWhisperMainBinary() {
         List<Path> dedicated = new ArrayList<>();
         String home = System.getProperty("user.home", "");
@@ -134,6 +140,7 @@ class LocalWhisperLocator {
         return findOnDirs(dedicated, "main");
     }
 
+    /** 从环境变量取 Windows 的个人和公共安装目录，不能假定系统装在某个盘。 */
     private static void addWindowsWhisperDirs(Collection<Path> target) {
         String localAppData = System.getenv("LOCALAPPDATA");
         if (localAppData != null && !localAppData.isBlank()) {
@@ -152,6 +159,7 @@ class LocalWhisperLocator {
         }
     }
 
+    /** 每个目录里的文件名都试过再去下一处，保证目录顺序优先于扩展名。 */
     private static Path findOnDirs(List<Path> dirs, String name) {
         List<String> candidates = executableVariants(name);
         for (Path dir : dirs) {
@@ -170,6 +178,7 @@ class LocalWhisperLocator {
         return null;
     }
 
+    /** 在 Windows 上兼容用户省略扩展名的写法，已经写全的文件名直接使用。 */
     static List<String> executableVariants(String name) {
         if (!HostOs.isWindows()) {
             return List.of(name);
@@ -188,6 +197,7 @@ class LocalWhisperLocator {
         return HostOs.isWindows() || Files.isExecutable(path);
     }
 
+    /** 去掉启动脚本或程序的扩展名再认命令，两种引擎接收的参数不同。 */
     static LocalWhisperTranscriber.EngineKind inferEngineKind(Path binary) {
         String name = binary.getFileName().toString().toLowerCase(Locale.ROOT);
         for (String suffix : List.of(".exe", ".cmd", ".bat", ".sh")) {
@@ -200,6 +210,7 @@ class LocalWhisperLocator {
             : LocalWhisperTranscriber.EngineKind.WHISPER_CPP;
     }
 
+    /** 用户指定的模型文件不存在时返回空值，避免无意中换成另一份模型。 */
     private String resolveGgmlModel() {
         if (!configuredModelPath.isEmpty()) {
             Path path = Path.of(configuredModelPath).toAbsolutePath().normalize();
@@ -213,11 +224,13 @@ class LocalWhisperLocator {
         return "";
     }
 
+    /** 优先按预设的文件名和顺序选模型，没找到再查目录里的其他 GGML 模型。 */
     private static String findGgmlModelInDir(Path dir) {
         for (String preferred : PREFERRED_GGML_MODELS) {
             Path candidate = dir.resolve(preferred).toAbsolutePath().normalize();
             if (Files.isRegularFile(candidate)) return candidate.toString();
         }
+        // 自行下载的模型可能带量化版本等后缀，按文件名前后两段也能找到。
         try (Stream<Path> entries = Files.list(dir)) {
             Path any = entries.filter(Files::isRegularFile).filter(p -> {
                 String lower = p.getFileName().toString().toLowerCase(Locale.ROOT);
@@ -225,11 +238,13 @@ class LocalWhisperLocator {
             }).findFirst().orElse(null);
             return any == null ? "" : any.toAbsolutePath().normalize().toString();
         } catch (IOException e) {
+            // 这一处目录打不开时让上层继续找下一处。
             log.debug("扫描本地 Whisper 模型目录失败 {}: {}", dir, e.getMessage());
             return "";
         }
     }
 
+    /** OpenAI Whisper 既接受模型名也接受本机文件，只有后者需要检查文件是否存在。 */
     private String resolveOpenAiModel() {
         if (configuredModelPath.isEmpty()) {
             return "base";

@@ -45,6 +45,7 @@ public class DiagnosticsController {
         this.runStates = Checks.isNotNull(runStates, "runStates 不能为空");
     }
 
+    /** 指定会话就先确认它存在，诊断内容只供下载，不在浏览器里缓存。 */
     @GetMapping(value = "/diagnostics/export", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<byte[]> export(@RequestParam(required = false) String sessionId) {
         if (sessionId != null && !sessionId.isBlank()) {

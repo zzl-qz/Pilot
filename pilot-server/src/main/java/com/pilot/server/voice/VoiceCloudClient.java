@@ -78,16 +78,19 @@ class VoiceCloudClient {
         }
     }
 
+    /** 把模型、可选的提示词和原始录音放在同一次表单上传里。 */
     static byte[] buildMultipartBody(String boundary, String model, String prompt, String extension, String mime,
         byte[] audio) throws IOException {
         ByteArrayOutputStream body = new ByteArrayOutputStream(audio.length + prompt.length() + 1024);
         body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + model + "\r\n")
             .getBytes(StandardCharsets.UTF_8));
+        // 没有提示词时省去这一项，让服务端采用默认处理方式。
         if (!prompt.isBlank()) {
             body.write(
                 ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n" + prompt + "\r\n")
                     .getBytes(StandardCharsets.UTF_8));
         }
+        // 文件头沿用录音的格式，音频字节直接写入，不能当文字转码。
         body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording."
             + extension + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         body.write(audio);
@@ -95,6 +98,7 @@ class VoiceCloudClient {
         return body.toByteArray();
     }
 
+    /** 根据上游状态码给出可操作的提示，再附上服务商返回的简短原因。 */
     VoiceService.VoiceException upstreamFailure(int statusCode, Target target, byte[] result) {
         // 中转站的 503 通常是没有该模型的渠道，带出上游可读原因便于定位
         String upstream = upstreamError(result);
@@ -111,6 +115,7 @@ class VoiceCloudClient {
         return new VoiceService.VoiceException(withUpstream(message, upstream));
     }
 
+    /** 区分响应格式不对、没听出文字和结果过长，方便用户决定改配置还是重录。 */
     String parseTranscriptionText(byte[] result) {
         Checks.isTrue(result.length <= MAX_RESPONSE_BYTES,
             () -> new VoiceService.VoiceException("语音服务返回内容过大，请缩短录音后重试"));
@@ -132,10 +137,12 @@ class VoiceCloudClient {
         }
         try {
             var node = mapper.readTree(body);
+            // 有的服务把报错放在 error 里，也有网关直接返回顶层的 message。
             String text = node.path("error").path("message").asText("");
             if (text.isBlank()) {
                 text = node.path("message").asText("");
             }
+            // 压成一行并限制长度，避免一条错误把整段上游日志带到界面上。
             text = MULTI_SPACE.matcher(text.strip()).replaceAll(" ");
             return text.length() > MAX_UPSTREAM_ERROR_CHARS ? text.substring(0, MAX_UPSTREAM_ERROR_CHARS) + "…" : text;
         } catch (RuntimeException e) {

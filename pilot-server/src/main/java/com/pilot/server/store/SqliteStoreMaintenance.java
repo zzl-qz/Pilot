@@ -28,6 +28,7 @@ final class SqliteStoreMaintenance {
             statement -> statement.setString(1, operationId), rows -> rows.getString(1), "读取历史操作提交记录失败");
     }
 
+    /** 记住这次历史操作的结果，重启后可以据此判断哪些操作已经提交。 */
     static void commitHistoryOperation(SqliteStore store, String operationId, String result) {
         store.update("INSERT INTO history_commits(operation_id, result) VALUES (?, ?)", statement -> {
             statement.setString(1, operationId);
@@ -55,6 +56,7 @@ final class SqliteStoreMaintenance {
         String timestamp = SqliteStore.canonicalInstant(cutoff);
         String excludeLive = liveSessions.isEmpty() ? ""
             : " AND session_id NOT IN (" + String.join(",", Collections.nCopies(liveSessions.size(), "?")) + ")";
+        // 删除时同时排除内存里仍在运行的会话和库里还有机会恢复的检查点。
         return store.transaction(() -> {
             try (Connection connection = store.open();
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM events WHERE created_at < ? "
@@ -67,11 +69,13 @@ final class SqliteStoreMaintenance {
                 for (String session : liveSessions) {
                     statement.setString(parameter++, session);
                 }
+                // 根据实际删掉的事件记录受影响的会话，不能只看原定的截止时间。
                 Set<String> changed = new HashSet<>();
                 int removed;
                 try (ResultSet rows = statement.executeQuery()) {
                     removed = collectDeletedSessions(rows, changed);
                 }
+                // 一次清理无论删了多少条，同一会话的历史版本只加一次。
                 for (String session : changed) {
                     store.exec(connection, "UPDATE sessions SET history_revision = history_revision + 1 WHERE id = ?",
                         update -> update.setString(1, session));
@@ -83,6 +87,7 @@ final class SqliteStoreMaintenance {
         });
     }
 
+    /** 每删一条事件就计一次数，会话编号则只需要保留一份。 */
     private static int collectDeletedSessions(ResultSet rows, Set<String> changed) throws SQLException {
         int removed = 0;
         while (rows.next()) {
@@ -92,6 +97,7 @@ final class SqliteStoreMaintenance {
         return removed;
     }
 
+    /** 中断的任务可以按时间限制保留范围，正在运行或暂停的任务不受这个截止时间影响。 */
     static Set<String> recoverableIds(SqliteStore store, String column, Instant interruptedNotBefore, String failure) {
         if (interruptedNotBefore == null) {
             return Set.copyOf(store.query("SELECT DISTINCT " + column + " FROM run_checkpoints WHERE status IN ("

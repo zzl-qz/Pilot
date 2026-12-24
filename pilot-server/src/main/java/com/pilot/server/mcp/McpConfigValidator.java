@@ -50,6 +50,7 @@ final class McpConfigValidator {
             || REMOTE_TYPES.contains(normalizedTransport);
     }
 
+    /** 整个参数没传可以视为空集合，传了具体字段却给 null 则报错。 */
     static Map<String, String> sanitizeStringMap(Map<String, String> raw, String fieldName) {
         Checks.isTrue(raw == null || raw.values().stream().noneMatch(value -> value == null),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, fieldName + " 的值不能为 null"));
@@ -59,6 +60,7 @@ final class McpConfigValidator {
             String key = entry.getKey();
             String value = entry.getValue();
             if (key == null || key.isBlank() || value == null) continue;
+            // 只修剪名字，值里的前后空格可能是密钥或参数的一部分。
             String trimmedKey = key.strip();
             validateMapEntry(fieldName, trimmedKey, value);
             clean.put(trimmedKey, value);
@@ -76,6 +78,7 @@ final class McpConfigValidator {
 
     /** 导入白名单：接受 stdio（command/args/env）与远程 HTTP（url/headers/oauth/type）及 disabled。 */
     static ObjectNode sanitizeImport(ObjectMapper mapper, String name, JsonNode entry) {
+        // 只收连接所需的字段，不能从外部配置顺带导入本地授权。
         for (String field : entry.propertyNames()) {
             Checks.isTrue(IMPORT_FIELDS.contains(field),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 含不允许导入的字段 " + field
@@ -90,6 +93,7 @@ final class McpConfigValidator {
         }
         String type = parseImportType(name, entry);
 
+        // 老配置不一定写了类型，还得看给的是地址还是启动命令。
         JsonNode urlNode = entry.path("url");
         JsonNode commandNode = entry.path("command");
         boolean remote = REMOTE_TYPES.contains(type)
@@ -98,6 +102,7 @@ final class McpConfigValidator {
             return sanitizeRemoteImport(mapper, name, entry, commandNode, urlNode, disabled);
         }
 
+        // 走到这里就是本地进程，远程授权字段不适用。
         JsonNode oauthNode = entry.path("oauth");
         Checks.isTrue(oauthNode.isMissingNode() || oauthNode.isNull(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 是 stdio 类型，不支持 oauth 配置"));
@@ -118,6 +123,7 @@ final class McpConfigValidator {
         return clean;
     }
 
+    /** 没填类型可以根据其他字段判断，明确填了不认识的类型就提示用户修改。 */
     private static String parseImportType(String name, JsonNode entry) {
         JsonNode typeNode = entry.path("type");
         if (typeNode.isMissingNode()) return "";
@@ -130,6 +136,7 @@ final class McpConfigValidator {
         return type;
     }
 
+    /** 每个启动参数都得是字符串，不能把整个数组拼成一条命令。 */
     private static void copyValidatedArgs(String name, JsonNode entry, ObjectNode clean) {
         JsonNode args = entry.path("args");
         if (args.isMissingNode()) return;
@@ -142,11 +149,13 @@ final class McpConfigValidator {
         clean.set("args", args.deepCopy());
     }
 
+    /** 空白的授权表单可以跳过，一旦填了就要检查取令牌所需的信息。 */
     static OAuthPayload validateOAuthRequest(OAuthPayload oauth, boolean remote) {
         if (!hasOAuthInput(oauth)) {
             return null;
         }
         Checks.isTrue(remote, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅远程 HTTP MCP 服务器支持 oauth 配置"));
+        // 客户端密钥保留原样，其他字段去掉误输入的首尾空格。
         String tokenUrl = Copies.trimmed(oauth.tokenUrl());
         String clientId = Copies.trimmed(oauth.clientId());
         String clientSecret = Copies.text(oauth.clientSecret());
@@ -160,6 +169,7 @@ final class McpConfigValidator {
         return new OAuthPayload(tokenUrl, clientId, clientSecret, scope, !clientSecret.isEmpty());
     }
 
+    /** 没提交授权配置和主动把表单清空，保存时含义不同。 */
     static void applyRemoteOAuth(ObjectMapper mapper, ObjectNode entry, JsonNode existing, OAuthPayload rawRequest,
         OAuthPayload validOAuth, boolean mayPreserve) {
         if (rawRequest == null) {
@@ -168,10 +178,12 @@ final class McpConfigValidator {
             }
             return;
         }
+        // 提交了空表单就是要取消原来的授权设置。
         if (validOAuth == null) {
             entry.remove("oauth");
             return;
         }
+        // 除了服务器地址，发放令牌的地址也要核对，避免把旧密钥交给新服务。
         JsonNode existingOAuth = existing.path("oauth");
         String existingTokenUrl = existingOAuth.path("tokenUrl").asString("");
         boolean mayPreserveOAuth = mayPreserve && existingOAuth.isObject()
@@ -184,6 +196,7 @@ final class McpConfigValidator {
             buildOAuthNode(mapper, effectiveTokenUrl, validOAuth.clientId(), effectiveSecret, validOAuth.scope()));
     }
 
+    /** 老配置可能只有 URL，没写类型也能认出是远程服务。 */
     static boolean isExistingRemote(JsonNode existing) {
         if (existing == null || !existing.isObject()) {
             return false;
@@ -196,6 +209,7 @@ final class McpConfigValidator {
             && existing.path("command").asString("").isBlank();
     }
 
+    /** 启动参数的位置也有含义，判断是否能沿用凭据时必须逐个对得上。 */
     static boolean sameStringList(JsonNode node, List<String> expected) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return expected.isEmpty();
@@ -211,6 +225,7 @@ final class McpConfigValidator {
         return true;
     }
 
+    /** 远程连接只保留地址、请求头和授权等适用的设置。 */
     private static ObjectNode sanitizeRemoteImport(ObjectMapper mapper, String name, JsonNode entry,
         JsonNode commandNode, JsonNode urlNode, Boolean disabled) {
         Checks.isTrue(commandNode.isMissingNode(),
@@ -220,6 +235,7 @@ final class McpConfigValidator {
         String url = urlNode.asString().strip();
         validateRemoteUrl(url, "服务器 " + name + "：");
 
+        // 重新组装允许保存的字段，不把导入内容整块复制进配置。
         ObjectNode clean = mapper.createObjectNode();
         clean.put("type", McpServerConfig.TRANSPORT_HTTP);
         clean.put("url", url);
@@ -238,6 +254,7 @@ final class McpConfigValidator {
         return clean;
     }
 
+    /** 外部导入的授权信息也要检查字段名和内容，不能直接照抄。 */
     private static ObjectNode sanitizeImportOAuth(ObjectMapper mapper, String name, JsonNode oauthNode) {
         Checks.isTrue(oauthNode.isObject(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 oauth 必须是对象"));
@@ -249,6 +266,7 @@ final class McpConfigValidator {
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "服务器 " + name + " 的 oauth." + field + " 必须是无控制字符的字符串"));
         }
+        // 取令牌的地址和客户端编号缺一不可，密钥和权限范围可以不填。
         String tokenUrl = oauthNode.path("tokenUrl").asString("").strip();
         String clientId = oauthNode.path("clientId").asString("").strip();
         String clientSecret = oauthNode.path("clientSecret").asString("");
@@ -260,6 +278,7 @@ final class McpConfigValidator {
         return buildOAuthNode(mapper, tokenUrl, clientId, clientSecret, scope);
     }
 
+    /** 可选字段有值才写，避免用空字符串占住配置项。 */
     private static ObjectNode buildOAuthNode(ObjectMapper mapper, String tokenUrl, String clientId, String clientSecret,
         String scope) {
         ObjectNode node = mapper.createObjectNode();
@@ -274,6 +293,7 @@ final class McpConfigValidator {
         return node;
     }
 
+    /** 表单可能传来一个空的授权对象，填过任意一项才按用户要配置授权处理。 */
     private static boolean hasOAuthInput(OAuthPayload oauth) {
         if (oauth == null) {
             return false;
@@ -282,6 +302,7 @@ final class McpConfigValidator {
             || !Copies.text(oauth.clientSecret()).isEmpty() || !Copies.trimmed(oauth.scope()).isEmpty();
     }
 
+    /** 导入 JSON 时先检查原始值类型，防止数字或对象被悄悄转成字符串。 */
     private static void validateJsonStringMap(String serverName, String fieldName, JsonNode node) {
         Checks.isTrue(node.isObject(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "服务器 " + serverName + " 的 " + fieldName + " 必须是字符串映射"));
@@ -293,6 +314,7 @@ final class McpConfigValidator {
         }
     }
 
+    /** 请求头的名字和值都不能换行，环境变量名还不能含等号。 */
     private static void validateMapEntry(String fieldName, String key, String value) {
         if ("headers".equals(fieldName)) {
             Checks.isTrue(!containsControlChars(key) && !containsControlChars(value),

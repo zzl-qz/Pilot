@@ -141,12 +141,14 @@ public class LocalWhisperTranscriber {
             return Availability.unavailable("本地离线 Whisper 已禁用（pilot.voice.local.enabled=false）");
         }
         ResolvedEngine resolved = locator.resolveEngine();
+        // 用户指定的程序找不到时回显原路径，没指定时再提示可以安装哪些命令。
         if (resolved == null) {
             if (!locator.configuredBinary().isEmpty()) {
                 return Availability.unavailable("配置的本地 Whisper 可执行文件不存在或不可执行：" + locator.configuredBinary());
             }
             return Availability.unavailable("未检测到本地 Whisper 可执行文件（whisper-cli / whisper-cpp / whisper）");
         }
+        // 找到程序还不够，whisper.cpp 必须配套本机的模型文件。
         if (resolved.getKind() == EngineKind.WHISPER_CPP && resolved.getModel().isEmpty()) {
             String detail = locator.configuredModelPath().isEmpty()
                 ? "未找到本地 GGML 模型文件（请配置 pilot.voice.local.model-path）"
@@ -221,6 +223,7 @@ public class LocalWhisperTranscriber {
         return LocalWhisperRunner.sanitizeCliPrompt(rawPrompt);
     }
 
+    /** 每次录音单独建目录，两个请求同时转写也不会覆盖对方的音频或结果。 */
     private Path createWorkDir() {
         try {
             if (tempBaseDir != null) {
@@ -246,6 +249,7 @@ public class LocalWhisperTranscriber {
         return timeout.compareTo(max) > 0 ? max : timeout;
     }
 
+    /** 语言设置缺失或格式不对时交给引擎自行识别。 */
     private static String normalizeLanguage(String raw) {
         if (raw == null || raw.isBlank()) {
             return "auto";

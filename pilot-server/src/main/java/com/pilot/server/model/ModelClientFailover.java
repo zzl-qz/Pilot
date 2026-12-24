@@ -84,6 +84,7 @@ class ModelClientFailover implements ModelClient {
         return (active != null ? active : primarySupplier.get()).disableRejectedNativeTools(failure);
     }
 
+    /** 本次运行遇到可切换的故障时，找一个还没试过的备用模型接手。 */
     @Override
     public synchronized String failover(Throwable failure) {
         ModelProfile activeProfile = snapshot().profile();
@@ -128,6 +129,7 @@ class ModelClientFailover implements ModelClient {
         return callWithOptionalFailback(client -> client.chat(messages, tools, tracked), emitted);
     }
 
+    /** 正文和推理内容只要有一项发出，换模型重试都可能让用户看到重复内容。 */
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
         Consumer<String> reasoning) {
@@ -142,6 +144,7 @@ class ModelClientFailover implements ModelClient {
         if (failure == null) {
             return false;
         }
+        // 优先看已经识别出的失败原因，再用状态码或额度提示补判断。
         ModelFailureKind kind = classifyFailure(failure, profile);
         if (NON_FAILOVER_KINDS.contains(kind)) {
             return false;
@@ -153,6 +156,7 @@ class ModelClientFailover implements ModelClient {
             return ModelFailureSignals.billingOrQuota(failure.getMessage());
         }
         int status = mce.statusCode();
+        // 请求本身有问题时，换一个服务重发也未必能解决。
         if (status == 400 || status == 422) return false;
         if (FAILOVER_HTTP_STATUSES.contains(status) || status >= 500) return true;
         return ModelFailureSignals.billingOrQuota(failure.getMessage());
@@ -180,6 +184,7 @@ class ModelClientFailover implements ModelClient {
         return endpoint + "\n" + model;
     }
 
+    /** 先看主模型列出的备用项，再接上当前备用模型自己的候选项。 */
     private List<ModelProfileStore.FallbackTarget> collectCandidates(ModelSettings.Snapshot primarySnap) {
         List<ModelProfileStore.FallbackTarget> candidates = new ArrayList<>();
         List<ModelProfileStore.FallbackTarget> fromPrimary = provider.fallbackTargets(primarySnap);
@@ -192,6 +197,7 @@ class ModelClientFailover implements ModelClient {
         return candidates;
     }
 
+    /** 排除主模型和已经试过的目标，防止几份预设互相指回去。 */
     private ModelProfileStore.FallbackTarget pickNextTarget(List<ModelProfileStore.FallbackTarget> candidates,
         String primaryKey) {
         for (ModelProfileStore.FallbackTarget candidate : candidates) {
@@ -207,6 +213,7 @@ class ModelClientFailover implements ModelClient {
         return null;
     }
 
+    /** 冷却期过后借下一次真实请求试主模型，成功就切回去。 */
     private ModelResponse callWithOptionalFailback(Function<ModelClient, ModelResponse> invocation,
         AtomicBoolean emitted) {
         ModelClient activeBackup = backup;
@@ -229,6 +236,7 @@ class ModelClientFailover implements ModelClient {
         return invocation.apply(activeBackup);
     }
 
+    /** 确认备用模型没被其他请求换过，才清掉这轮的切换记录。 */
     private synchronized void markPrimaryRecovered(ModelClient activeBackup) {
         if (backup != activeBackup) return;
         backup = null;
@@ -253,6 +261,7 @@ class ModelClientFailover implements ModelClient {
         return ModelRetryPolicy.classify(runtimeFailure);
     }
 
+    /** 记住有没有文字已经发给用户，决定失败后还能不能安全重试。 */
     private static Consumer<String> trackConsumer(Consumer<String> delegate, AtomicBoolean emitted) {
         if (delegate == null) {
             return null;

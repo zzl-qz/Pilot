@@ -48,6 +48,7 @@ class InteractionHubStreamBroker {
     private final ExecutorService delivery; // 单连接异步写帧虚拟线程执行器
     private final ScheduledExecutorService heartbeat; // 定时心跳广播调度器
 
+    /** 心跳由一个定时任务统一发，各个连接自己从队列取消息。 */
     InteractionHubStreamBroker(int maxSubscribers, int queueCapacity, int replayCapacity) {
         this.maxSubscribers = Math.max(1, maxSubscribers);
         this.queueCapacity = Math.max(4, queueCapacity);
@@ -73,6 +74,7 @@ class InteractionHubStreamBroker {
         return subscribers.size();
     }
 
+    /** 新连接先收当前待办，再补断线期间错过的提醒。 */
     SseEmitter subscribe(String lastEventId, SseEmitter emitter, Supplier<String> snapshotJsonSupplier) {
         Checks.isNotNull(emitter, "SseEmitter 不能为空");
         Checks.isNotNull(snapshotJsonSupplier, "快照生成器不能为空");
@@ -104,6 +106,7 @@ class InteractionHubStreamBroker {
         return emitter;
     }
 
+    /** 快照记下它覆盖到的事件编号，重连时从这个位置继续收增量消息。 */
     void broadcastSnapshot(String payload) {
         if (closed.get() || subscribers.isEmpty()) {
             return;
@@ -112,12 +115,14 @@ class InteractionHubStreamBroker {
         enqueueAll(SseFrame.event(watermark, EVENT_SNAPSHOT, payload));
     }
 
+    /** 把提醒存一份供断线重连时补发，同时交给在线的页面。 */
     void publishRunAttention(String payload) {
         if (closed.get()) {
             return;
         }
         SseFrame frame;
         List<Subscriber> targets;
+        // 记下事件和圈定接收者要一起做，避免刚连上的页面既补发又实时收到。
         synchronized (attentionHistory) {
             long id = eventIds.incrementAndGet();
             frame = SseFrame.event(id, EVENT_RUN_ATTENTION, payload);
@@ -127,11 +132,13 @@ class InteractionHubStreamBroker {
             }
             targets = List.copyOf(subscribers.values());
         }
+        // 离开锁再往各自队列里放，慢连接的清理不会挡住后面的发布。
         for (Subscriber subscriber : targets) {
             enqueue(subscriber, frame);
         }
     }
 
+    /** 先停止心跳，再断开连接，最后关掉写消息的线程。 */
     boolean shutdown() {
         if (!closed.compareAndSet(false, true)) {
             return false;
@@ -144,23 +151,27 @@ class InteractionHubStreamBroker {
         return true;
     }
 
+    /** 在同一把锁下排好快照和补发消息，之后才能接收新事件。 */
     private boolean registerSubscriberLocked(String lastEventId, SseEmitter emitter, Subscriber subscriber,
         String snapshotJson, List<Subscriber> evicted) {
         if (closed.get()) return false;
         long latest = eventIds.get();
         Long parsedLast = parseLastEventId(lastEventId, latest);
         List<SseFrame> replay = collectReplayFrames(parsedLast);
+        // 后面还有消息要补时，快照沿用上次的编号，免得中途断开后跳过未读消息。
         long snapshotWatermark = parsedLast != null && !replay.isEmpty() ? parsedLast : latest;
         enqueue(subscriber, SseFrame.event(snapshotWatermark, EVENT_SNAPSHOT, snapshotJson));
         for (SseFrame frame : replay) {
             enqueue(subscriber, frame);
         }
+        // 补发消息太多可能已经挤满队列，连接关了就别再登记。
         if (subscriber.isClosed()) return false;
         collectOverflowSubscribers(evicted);
         subscribers.put(emitter, subscriber);
         return true;
     }
 
+    /** 上次收到的那条不用再发，只补编号更大的提醒。 */
     private List<SseFrame> collectReplayFrames(Long parsedLast) {
         List<SseFrame> replay = new ArrayList<>();
         if (parsedLast == null) {
@@ -174,6 +185,7 @@ class InteractionHubStreamBroker {
         return replay;
     }
 
+    /** 连接满了先为新连接腾位置，旧连接的关闭回调留到锁外执行。 */
     private void collectOverflowSubscribers(List<Subscriber> evicted) {
         while (subscribers.size() >= maxSubscribers) {
             Subscriber oldest =
@@ -193,6 +205,7 @@ class InteractionHubStreamBroker {
         }
     }
 
+    /** 单个页面读得太慢就断开它，发布者不用等它腾出位置。 */
     private void enqueue(Subscriber subscriber, SseFrame frame) {
         if (subscriber.isClosed()) {
             return;
@@ -202,6 +215,7 @@ class InteractionHubStreamBroker {
         }
     }
 
+    /** 写任务提交到登记之间连接也可能关闭，所以要再检查一次。 */
     private void startWriter(Subscriber subscriber) {
         if (subscriber.isClosed()) {
             return;
@@ -217,6 +231,7 @@ class InteractionHubStreamBroker {
         }
     }
 
+    /** 无论中断还是正常退出，都要清掉这条连接还没发完的消息。 */
     private void drain(Subscriber subscriber) {
         try {
             drainQueue(subscriber);
@@ -230,6 +245,7 @@ class InteractionHubStreamBroker {
         }
     }
 
+    /** 同一个页面只由自己的发送线程按顺序写，收到结束标记就退出等待。 */
     private void drainQueue(Subscriber subscriber) throws InterruptedException {
         while (!subscriber.isClosed()) {
             SseFrame frame = subscriber.getQueue().take();
@@ -238,6 +254,7 @@ class InteractionHubStreamBroker {
         }
     }
 
+    /** 心跳写成 SSE 注释，浏览器不会把它当成一条新的待办。 */
     private void sendFrame(Subscriber subscriber, SseFrame frame) {
         try {
             SseEmitter.SseEventBuilder event =
@@ -261,23 +278,27 @@ class InteractionHubStreamBroker {
         enqueueAll(SseFrame.HEARTBEAT);
     }
 
+    /** 超时、断连和主动关闭可能同时发生，只有先标记成功的一方负责收尾。 */
     private void closeSubscriber(Subscriber subscriber, boolean completeEmitter) {
         if (!subscriber.markClosed()) {
             subscribers.remove(subscriber.getEmitter(), subscriber);
             return;
         }
         subscribers.remove(subscriber.getEmitter(), subscriber);
+        // 清掉积压的消息，再唤醒可能还在等下一条消息的写线程。
         subscriber.getQueue().clear();
         subscriber.getQueue().offer(SseFrame.CLOSE);
         Future<?> task = subscriber.getWriter();
         if (task != null) {
             task.cancel(true);
         }
+        // 容器已经结束响应时，不需要再手动完成一次。
         if (completeEmitter) {
             completeQuietly(subscriber.getEmitter());
         }
     }
 
+    /** 浏览器带回的编号超过当前最新值时无法续接，按首次连接处理。 */
     private static Long parseLastEventId(String raw, long latest) {
         if (raw == null || raw.isBlank()) {
             return null;

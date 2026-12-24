@@ -85,6 +85,7 @@ public class ValidationStatusService {
             target.recordedAt());
     }
 
+    /** 从最近的校验往前找，跳过没有检查这份文件的记录。 */
     private static ValidationEvidence latestCovering(List<ValidationEvidence> recent, String artifactPath) {
         for (int index = recent.size() - 1; index >= 0; index--) {
             ValidationEvidence candidate = recent.get(index);

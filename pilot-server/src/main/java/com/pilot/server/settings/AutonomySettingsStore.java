@@ -117,6 +117,7 @@ public class AutonomySettingsStore {
         return Math.clamp(raw, MIN_STALL_TIMEOUT_SECONDS, MAX_STALL_TIMEOUT_SECONDS);
     }
 
+    /** 兼容只保存了部分开关的旧配置，文件无法读取时用整套默认值。 */
     private AutonomySettings loadFromDiskOrDefault() {
         Path file = settingsFile();
         if (!Files.isRegularFile(file)) {
@@ -128,6 +129,7 @@ public class AutonomySettingsStore {
             if (persisted == null) {
                 return defaults;
             }
+            // 逐项判断有没有保存，用户明确选的 false 也要保留。
             return new AutonomySettings(
                 persisted.autoResumeGoals() != null ? persisted.autoResumeGoals() : defaults.autoResumeGoals(),
                 persisted.autoWakeMaster() != null ? persisted.autoWakeMaster() : defaults.autoWakeMaster(),
@@ -141,6 +143,7 @@ public class AutonomySettingsStore {
         }
     }
 
+    /** 整份设置一次替换，写入失败让调用方知道这次没有保存成功。 */
     private void persist(AutonomySettings settings) {
         Path file = settingsFile();
         try {

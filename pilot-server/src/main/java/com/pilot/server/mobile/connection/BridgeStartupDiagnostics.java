@@ -27,11 +27,13 @@ class BridgeStartupDiagnostics {
         if (line == null || line.isEmpty()) {
             return;
         }
+        // 只看行首这一段找启动失败的原因，不保留子进程的整段输出。
         String text = line.substring(0, Math.min(line.length(), MAX_LINE_LENGTH)).toLowerCase(Locale.ROOT);
         if (text.contains("unsupportedclassversionerror")) {
             failure = Failure.JAVA_VERSION;
             return;
         }
+        // 找不到类可能只是连带报错，已经知道具体原因时别把它覆盖掉。
         if (text.contains("could not find or load main class") || text.contains("noclassdeffounderror")
             || text.contains("classnotfoundexception")) {
             if (failure == Failure.UNKNOWN) {
@@ -46,6 +48,7 @@ class BridgeStartupDiagnostics {
             }
             return;
         }
+        // 权限错误比加载失败更具体，但仍优先提示不兼容的 Java 版本。
         if (text.contains("accessdeniedexception") || text.contains("permission denied")
             || text.contains("read-only file system")) {
             if (failure != Failure.JAVA_VERSION) {

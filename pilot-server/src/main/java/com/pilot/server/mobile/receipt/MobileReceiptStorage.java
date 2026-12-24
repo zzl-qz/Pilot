@@ -131,6 +131,7 @@ class MobileReceiptStorage {
             () -> new Rejected(Rejection.INVALID_REQUEST_ID));
     }
 
+    /** 请求标识的第二段是过期时间，前后两段用点分隔。 */
     static long parseExpiry(String token) {
         int firstDot = token.indexOf('.');
         int secondDot = token.indexOf('.', firstDot + 1);
@@ -141,6 +142,7 @@ class MobileReceiptStorage {
         return Sha256.hex(bytes);
     }
 
+    /** 回执必须整份落盘，不能让重试请求碰到只写了一半的文件。 */
     private void writeAtomic(Path file, Object value) throws IOException {
         byte[] encoded = mapper.writeValueAsString(value).getBytes(StandardCharsets.UTF_8);
         FileTrees.writeAtomicSyncNewOrFail(file, encoded, ATOMIC_REPLACE_ERROR);

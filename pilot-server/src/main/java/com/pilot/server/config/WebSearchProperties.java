@@ -116,11 +116,13 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(fieldName + " 必须为不含凭据、查询参数或片段的 HTTP/HTTPS 地址");
         }
+        // 搜索时还要拼上请求参数，基础地址里不能先带一段查询串或片段。
         Checks.isTrue(
             ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
                 && uri.getHost() != null && uri.getUserInfo() == null && uri.getRawQuery() == null
                 && uri.getRawFragment() == null && uri.getPort() != 0 && uri.getPort() <= 65_535,
             fieldName + " 必须为不含凭据、查询参数或片段的 HTTP/HTTPS 地址");
+        // 云主机上的元数据服务可能返回本机凭据，不能把它当作搜索服务访问。
         Checks.isTrue(!EndpointSecurity.isCloudMetadataHost(uri.getHost()), fieldName + " 不能指向云元数据地址");
         return value;
     }
@@ -135,8 +137,10 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
             throw new IllegalArgumentException("代理地址格式无效，请使用 http://host:port 或 socks5://host:port");
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        // 单独指出账号密码的配置问题，报错时不要把原地址和密码一起带出来。
         Checks.isTrue(uri.getUserInfo() == null, "代理地址不支持内嵌账号密码，请使用无凭据的代理地址（如 http://127.0.0.1:7890）");
         Checks.isTrue(!EndpointSecurity.isCloudMetadataHost(uri.getHost()), "代理地址不能指向云元数据地址");
+        // 代理比搜索地址多支持两种 SOCKS 写法，端口范围仍按同一标准检查。
         Checks.isTrue(
             ("http".equals(scheme) || "https".equals(scheme) || "socks5".equals(scheme) || "socks5h".equals(scheme))
                 && uri.getHost() != null && uri.getRawQuery() == null && uri.getRawFragment() == null

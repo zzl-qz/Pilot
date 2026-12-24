@@ -16,6 +16,7 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 public class RuntimeSnapshotInitializer {
 
+    /** 启动时留存一份编译好的类文件，运行期间重新构建项目时还能补回被清掉的类。 */
     @PostConstruct
     void prepare() {
         int files = ClasspathSelfHeal.ensureSnapshot();

@@ -54,6 +54,7 @@ public class McpTrustController {
         return servers.values().stream().map(config -> trustedServer(manager, workspace, config)).toList();
     }
 
+    /** 按会话所在的工作区处理信任请求，区分批准服务器和单独允许某个工具。 */
     @PostMapping
     public TrustResponse resolve(@PathVariable String id, @RequestBody TrustRequest request) {
         McpManager manager = required();
@@ -65,6 +66,7 @@ public class McpTrustController {
                 && !request.server().isBlank(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "action 与 server 必填"));
 
+        // 工作区由会话决定，不能只凭一个服务器名修改其他项目的记录。
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         String server = request.server().strip();
         return switch (request.action()) {
@@ -76,6 +78,7 @@ public class McpTrustController {
         };
     }
 
+    /** 确认启动配置仍是用户看到的那一版，已运行时顺便记下当前工具定义。 */
     private static TrustResponse trustServer(McpManager manager, Path workspace, String server, String configHash) {
         McpServerConfig config = requireConfig(manager, workspace, server);
         String currentHash = McpTrustStore.hash(config);
@@ -85,6 +88,7 @@ public class McpTrustController {
         return new TrustResponse("trust", server, pinned ? "TRUSTED" : "TRUSTED_UNPINNED");
     }
 
+    /** 允许某个工具前，启动配置和工具定义都要跟用户确认时一致。 */
     private static TrustResponse allowTool(McpManager manager, Path workspace, String server, TrustRequest request) {
         String tool = Checks.isNotBlank(request.tool(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "allow-tool 需要 tool"));
@@ -128,6 +132,7 @@ public class McpTrustController {
             () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MCP 未启用"));
     }
 
+    /** 授权前区分服务已经删除和配置还不能用，后者要说明需要修正的原因。 */
     private static McpServerConfig requireConfig(McpManager manager, Path workspace, String server) {
         McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(server),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + server + " 的 MCP 服务器"));

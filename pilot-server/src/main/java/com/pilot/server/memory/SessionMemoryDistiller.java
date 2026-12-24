@@ -122,6 +122,7 @@ public class SessionMemoryDistiller {
         return new DistillationResult(saved, skill);
     }
 
+    /** 只有能串起失败、修复和复验通过三步，才把这次经历记为踩坑记录。 */
     private static List<String> extractPitfalls(List<Message> conversation) {
         Map<String, ToolCall> callsById = new LinkedHashMap<>();
         List<String> pitfalls = new ArrayList<>();
@@ -138,9 +139,11 @@ public class SessionMemoryDistiller {
             if (call == null) continue;
             String toolName = call.name();
             String body = msg.content() == null ? "" : msg.content();
+            // 用户拒绝或跳过的操作没有实际执行，不能把它当作待修复的问题。
             if (ToolResults.isDenied(body) || ToolResults.isSkipped(body)) continue;
             String command = ToolNames.RUN_COMMAND.equals(toolName) && call.args() != null
                 && call.args().get("command") instanceof String text ? text : "";
+            // 同一条命令换个目录可能检查的是另一个项目，后面核对复验结果时要一起比。
             String target = command.isBlank() ? ""
                 : VerificationCheck.commandKey(command) + "\n" + call.args().getOrDefault("workdir", ".");
 
@@ -148,6 +151,7 @@ public class SessionMemoryDistiller {
                 pending = recordToolFailure(call, target, body);
                 continue;
             }
+            // 读文件只能帮助定位，先等到实际修复动作，再找后面的复验结果。
             if (pending == null || READ_ONLY_TOOLS.contains(toolName)) continue;
             if (isFixTool(toolName)) {
                 pending = pending.withFix(describeCall(call));
@@ -157,6 +161,7 @@ public class SessionMemoryDistiller {
                 || (!pending.getTarget().isEmpty() && !pending.getTarget().equals(target))) {
                 continue;
             }
+            // 命令刚启动、还没跑完或在内层环境出错时，外层返回成功也不算修好了。
             String header = commandHeader(body);
             if (!ZERO_EXIT_CODE.matcher(header).find() || UNFINISHED.matcher(header).find()
                 || ToolResults.isNestedSandboxFailure(body) || body.contains("这次不把结果算作验证")) {
@@ -178,6 +183,7 @@ public class SessionMemoryDistiller {
         }
     }
 
+    /** 临时故障和结果未知的命令先放过，不能把它们当成项目本身的问题。 */
     private static PendingFailure recordToolFailure(ToolCall call, String target, String body) {
         if (TEMPORARY.matcher(body).find() || ToolResults.isResultUnknown(body)
             || ToolResults.isNestedSandboxFailure(body)) {
@@ -193,6 +199,7 @@ public class SessionMemoryDistiller {
             || VerificationCheck.passingKind(VerifyCoordinator.testCheck(command, 0, body)).qualifies();
     }
 
+    /** 只读工具失败不记作待修复问题，命令还要单独看退出码。 */
     private static boolean isToolFailure(String toolName, String body) {
         if (toolName == null || READ_ONLY_TOOLS.contains(toolName)) {
             return false;
@@ -203,6 +210,7 @@ public class SessionMemoryDistiller {
         return ToolResults.isError(body);
     }
 
+    /** 只在结果开头找退出状态，防止命令打印的示例文字干扰判断。 */
     private static String commandHeader(String body) {
         String normalized = body.replace("\r\n", "\n").replace('\r', '\n');
         int outputIdx = normalized.indexOf("\n输出:");
@@ -229,12 +237,14 @@ public class SessionMemoryDistiller {
             if (text.isBlank() || text.startsWith("## 仓库现状")) {
                 continue;
             }
+            // 第一条是这次要做的事，后续用户主动补充的要求才可能是纠偏。
             boolean followup = hasGoal;
             hasGoal = true;
             if (!followup || text.contains(ContextCompactor.CONTINUATION_NOTICE) || text.startsWith("[上下文交接摘要")
                 || text.contains("<pilot_context_metadata>") || text.contains("## 任务前持久记忆召回")) {
                 continue;
             }
+            // 排除只对本次有效的要求，遇到多次纠正时以最后一次为准。
             if (EXPLICIT_DECISION.matcher(text).find() && !ONE_OFF.matcher(text).find()
                 && !TEMPORARY.matcher(text).find()) {
                 latest = "用户纠偏/约束：" + Texts.oneLine(SecretScrubber.scrub(text), 240);
@@ -243,6 +253,7 @@ public class SessionMemoryDistiller {
         return Optional.ofNullable(latest);
     }
 
+    /** 只提炼有检查记录的发现，附上相关文件方便回看。 */
     private static Optional<String> extractFinding(List<String> changedFiles, List<String> checks) {
         // 仅当存在真实通过的构建/测试验证记录时才沉淀仓库发现；过滤纯文件改动流水账，防止记忆库被低价值噪音撑满
         boolean hasChecks = checks != null && checks.stream().anyMatch(c -> c != null && !c.isBlank());
@@ -259,6 +270,7 @@ public class SessionMemoryDistiller {
         return Optional.of(sb.toString());
     }
 
+    /** 留下能识别这一步的命令或路径，写进记忆前先遮掉敏感内容。 */
     private static String describeCall(ToolCall call) {
         if (call == null) {
             return "tool";
@@ -281,6 +293,7 @@ public class SessionMemoryDistiller {
         return List.copyOf(tags);
     }
 
+    /** 标签只保留文件名，两种系统的目录分隔符都要认。 */
     private static void addFileTags(List<String> changedFiles, LinkedHashSet<String> tags) {
         if (changedFiles == null) return;
         for (String file : changedFiles) {

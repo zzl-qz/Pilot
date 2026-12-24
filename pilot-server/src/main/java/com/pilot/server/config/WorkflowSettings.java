@@ -92,6 +92,7 @@ public class WorkflowSettings {
         return store.find(PLAN_APPROVAL_KEY).map(saved -> parseBoolean(saved, fallback)).orElse(fallback);
     }
 
+    /** 库里开关写错了就用原来的默认值，别直接跳过计划审批。 */
     private static boolean parseBoolean(String saved, boolean fallback) {
         String normalized = saved == null ? "" : saved.strip();
         if ("true".equalsIgnoreCase(normalized)) {

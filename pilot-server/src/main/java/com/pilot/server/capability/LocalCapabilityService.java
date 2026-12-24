@@ -58,6 +58,7 @@ public class LocalCapabilityService {
             if (found.available()) {
                 return found;
             }
+            // 桌面应用经常不在 PATH 里，再去常见安装目录找一次。
             for (Path candidate : applicationCandidates(spec.getId(), HostOs.name(), System.getenv(), home)) {
                 if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
                     return new LocalCapability(spec.getId(), spec.getLabel(), true, candidate.toString(),
@@ -74,6 +75,7 @@ public class LocalCapabilityService {
         return List.of();
     }
 
+    /** .app 是目录，要检查的是里面实际启动的程序。 */
     private static List<Path> macCandidates(String id, Path home) {
         List<String> names = switch (id) {
             case "browser" -> List.of("Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -86,6 +88,7 @@ public class LocalCapabilityService {
         };
         if (names.isEmpty()) return List.of();
         List<Path> result = new ArrayList<>();
+        // 系统安装和当前用户自己安装的应用可能在两个地方。
         for (Path root : List.of(Path.of("/Applications"), home.resolve("Applications"))) {
             for (String name : names) {
                 result.add(root.resolve(name));
@@ -94,6 +97,7 @@ public class LocalCapabilityService {
         return result;
     }
 
+    /** 按应用的默认安装位置拼路径，盘符由机器上的环境变量决定。 */
     private static List<Path> windowsCandidates(String id, Map<String, String> environment) {
         List<String> names = switch (id) {
             case "browser" -> List.of("Google/Chrome/Application/chrome.exe",
@@ -104,6 +108,7 @@ public class LocalCapabilityService {
         };
         if (names.isEmpty()) return List.of();
         List<Path> result = new ArrayList<>();
+        // 32 位程序和只给当前用户安装的程序也要找。
         for (String variable : List.of("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")) {
             appendCandidates(result, environment.get(variable), names);
         }
@@ -128,9 +133,11 @@ public class LocalCapabilityService {
         return discover(spec, windows, pathEntries);
     }
 
+    /** 一个工具可能有几个启动命令，按清单顺序取第一个能用的。 */
     private static LocalCapability discover(CapabilitySpec spec, boolean windows, List<Path> pathEntries) {
         for (String command : spec.getCommands()) {
             String lowerCommand = command.toLowerCase(Locale.ROOT);
+            // 在其他系统上跳过 Windows 专用的启动文件。
             if (!windows && (lowerCommand.endsWith(".cmd") || lowerCommand.endsWith(".exe"))) {
                 continue;
             }
@@ -144,6 +151,7 @@ public class LocalCapabilityService {
             "未在 PATH 或受支持的系统应用目录中发现程序；不代表本机未安装", spec.getPurpose(), preparationAdvice(spec.getId(), windows));
     }
 
+    /** 沿用 PATH 的查找顺序，碰到无权访问的目录就接着找。 */
     private static Optional<Path> find(String command, List<Path> entries, boolean windows) {
         return ExecutablePath.executableCandidates(entries.stream(), command, windows).flatMap(path -> {
             try {
@@ -151,6 +159,7 @@ public class LocalCapabilityService {
                 if (!Files.isRegularFile(normalized)) {
                     return Stream.empty();
                 }
+                // Windows 商店可能只放了个同名的空文件，不能当成工具已装好。
                 if (windows) {
                     return !isWindowsAppsStub(normalized) && hasExecutableOnWindows(normalized) ? Stream.of(normalized)
                         : Stream.empty();
@@ -162,6 +171,7 @@ public class LocalCapabilityService {
         }).findFirst();
     }
 
+    /** 有些文件系统查不到执行权限，Windows 下还可以按启动文件的后缀判断。 */
     private static boolean hasExecutableOnWindows(Path path) {
         try {
             if (Files.isExecutable(path)) {
@@ -174,6 +184,7 @@ public class LocalCapabilityService {
         }
     }
 
+    /** WindowsApps 下的空文件可能只是商店入口，读不到大小时也不算找到。 */
     private static boolean isWindowsAppsStub(Path path) {
         if (!path.toString().toLowerCase(Locale.ROOT).replace('\\', '/').contains("/windowsapps/")) {
             return false;

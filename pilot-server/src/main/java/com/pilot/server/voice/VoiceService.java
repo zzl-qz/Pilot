@@ -103,6 +103,7 @@ public class VoiceService {
         }
     }
 
+    /** 同时返回用户填写的地址和实际使用的地址，密钥只说明有没有设置。 */
     public synchronized Settings settings() {
         String configured = configuredEndpoint();
         String effective = effectiveEndpoint(configured);
@@ -111,15 +112,18 @@ public class VoiceService {
             local.available(), local.engine(), local.guidance());
     }
 
+    /** 先检查各项设置再一次保存，表单没传的字段沿用原值。 */
     public synchronized Settings update(Update update) {
         Checks.isNotNull(update, "语音配置不能为空");
         String endpoint = update.endpoint() == null ? configuredEndpoint() : update.endpoint().strip();
+        // 允许留空以沿用聊天服务的地址，填了就要能转换成有效的转写地址。
         if (!endpoint.isBlank()) {
             transcriptionEndpoint(endpoint);
         }
         String model = update.model() == null || update.model().isBlank() ? model() : update.model().strip();
         Checks.isTrue(MODEL_NAME_PATTERN.matcher(model).matches(), "语音模型名称格式不正确");
         String mode = normalizeMode(update.mode() == null || update.mode().isBlank() ? mode() : update.mode());
+        // 页面可能留空密钥输入框，只有明确要求清除时才删掉旧值。
         String key = Boolean.TRUE.equals(update.clearApiKey()) ? ""
             : update.apiKey() == null || update.apiKey().isBlank() ? key() : update.apiKey().strip();
         store.saveAll(
@@ -127,15 +131,18 @@ public class VoiceService {
         return settings();
     }
 
+    /** 只把明确写出的本机回环地址视为可以免密钥尝试的服务。 */
     public static boolean isLoopbackEndpoint(String endpoint) {
         if (endpoint == null || endpoint.isBlank()) {
             return false;
         }
         try {
+            // 只看解析出来的主机名，避免路径里出现 localhost 就把远程服务当成本机。
             String host = URI.create(endpoint.strip()).getHost();
             if (host == null) {
                 return false;
             }
+            // IPv6 的回环地址兼容带方括号和不带方括号的写法。
             String lower = host.toLowerCase(Locale.ROOT);
             return "localhost".equals(lower) || "127.0.0.1".equals(lower) || "::1".equals(lower)
                 || "[::1]".equals(lower);
@@ -152,6 +159,7 @@ public class VoiceService {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("语音端点不是有效 URL");
         }
+        // 后面要替换接口路径，地址里不能夹带账号密码、查询参数或片段。
         Checks.isTrue(
             uri.getHost() != null
                 && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
@@ -159,9 +167,11 @@ public class VoiceService {
             "语音端点应为不含凭据、查询参数的 HTTP/HTTPS 地址");
         String rawPath = uri.getRawPath();
         String path = rawPath == null ? "" : TRAILING_SLASHES.matcher(rawPath).replaceAll("");
+        // 已经填了转写接口或推理接口时直接沿用，避免再追加一遍路径。
         if (path.endsWith("/audio/transcriptions") || path.endsWith("/inference")) {
             return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path);
         }
+        // 复用聊天地址时只换掉接口后缀，保留网关自定义的路径前缀。
         path = CHAT_ENDPOINT_SUFFIX.matcher(path).replaceFirst("");
         if (path.isEmpty()) path = "/v1";
         return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path + "/audio/transcriptions");
@@ -175,6 +185,7 @@ public class VoiceService {
         return transcribeDetailed(audio, contentType, contextPrompt, terms).getText();
     }
 
+    /** 根据用户选择的识别方式处理录音，只有允许自动选择时才尝试其他服务。 */
     TranscriptionResult transcribeDetailed(byte[] audio, String contentType, String contextPrompt, List<String> terms) {
         // 1. 校验录音体积与音频格式，并清理上下文提示词
         Checks.isTrue(audio != null && audio.length > 0, "录音为空，请重新录音");
@@ -201,6 +212,7 @@ public class VoiceService {
         throw new VoiceException("未配置云端语音 API Key，且" + localStatus.reason() + "。" + localStatus.guidance());
     }
 
+    /** 本机转写报错后先看备用服务是否可用，没法切换时保留最初的错误。 */
     private TranscriptionResult transcribeLocalWithCloudFallback(byte[] audio, String mime, String extension,
         String safePrompt, List<String> terms) {
         try {
@@ -239,6 +251,7 @@ public class VoiceService {
         }
     }
 
+    /** 没有设置独立语音地址时才沿用聊天服务的地址和凭据。 */
     private synchronized VoiceCloudClient.Target resolveCloudTarget() {
         var chat = models.snapshot();
         String configured = configuredEndpoint();
@@ -248,6 +261,7 @@ public class VoiceService {
         return new VoiceCloudClient.Target(endpoint, apiKey, model());
     }
 
+    /** 只在判断能否切换到云端时忽略配置错误，避免盖过本机转写的失败原因。 */
     private VoiceCloudClient.Target resolveCloudTargetOrNull() {
         try {
             return resolveCloudTarget();
@@ -256,6 +270,7 @@ public class VoiceService {
         }
     }
 
+    /** 远程转写服务需要密钥，本机运行的兼容服务可以免密钥试用。 */
     private static boolean canUseCloudEndpoint(VoiceCloudClient.Target target) {
         if (target == null || target.getEndpoint() == null) {
             return false;
@@ -276,6 +291,7 @@ public class VoiceService {
         return store.find("voice.api-key").orElse("");
     }
 
+    /** 存储里留下了不支持的识别方式时，改用启动配置里的默认方式。 */
     private String mode() {
         String raw = store.find("voice.mode").orElse(defaultMode).strip().toLowerCase(Locale.ROOT);
         return isSupportedMode(raw) ? raw : defaultMode;
@@ -297,6 +313,7 @@ public class VoiceService {
         return value;
     }
 
+    /** 浏览器可能在录音格式后附上编码参数，选文件扩展名时只用分号前的部分。 */
     private static String extractMimeType(String contentType) {
         if (contentType == null) {
             return "";
@@ -306,6 +323,7 @@ public class VoiceService {
         return base.strip().toLowerCase(Locale.ROOT);
     }
 
+    /** 统一浏览器上报的格式别名，遇到不支持的录音不要靠改扩展名强行转写。 */
     private static String resolveAudioExtension(String mime) {
         return switch (mime) {
             case "audio/webm" -> "webm";

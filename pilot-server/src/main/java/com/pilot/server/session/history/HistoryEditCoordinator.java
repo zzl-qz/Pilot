@@ -145,6 +145,7 @@ public class HistoryEditCoordinator {
         }
     }
 
+    /** 出错后先按日志尝试恢复，恢复也失败时暂停其他写入，保留现场供处理。 */
     private void recoverAfterFailure(String id, Path pendingFile, Exception failure) {
         try {
             recoverOne(pendingFile);
@@ -189,6 +190,7 @@ public class HistoryEditCoordinator {
         return access[(sessionId.hashCode() & Integer.MAX_VALUE) % access.length];
     }
 
+    /** 同一会话的历史修改要串行，自己还在读时不能直接等写锁。 */
     private DataMaintenance.Scope writeAccess(String key) {
         int separator = key.indexOf(':');
         Checks.isTrue(separator > 0, "历史操作键格式无效");
@@ -201,6 +203,7 @@ public class HistoryEditCoordinator {
         return lock::unlock;
     }
 
+    /** 写回退日志前核对每个目标，保存前后两份内容和能读到的权限。 */
     private List<JournalEntry> buildJournalEntries(List<HistoryFileChange> changes) throws IOException {
         List<JournalEntry> entries = new ArrayList<>(changes.size());
         long bytes = 0;
@@ -208,9 +211,11 @@ public class HistoryEditCoordinator {
         for (HistoryFileChange change : changes) {
             Checks.isTrue(targets.add(change.target()) && RunSnapshotService.safePath(change.root(), change.target()),
                 () -> new IOException("恢复目标不安全或重复：" + change.target()));
+            // 操作大小要把回退前后的两份文件都算进去。
             bytes += (change.before() == null ? 0L : change.before().length)
                 + (change.after() == null ? 0L : change.after().length);
             Checks.isTrue(bytes <= MAX_BYTES && entries.size() < MAX_FILES, () -> new IOException("恢复文件超过单次操作预算"));
+            // 准备清单时用户还可能继续编辑，落日志前再核对原内容。
             Checks.isTrue(Objects.equals(currentHash(change.target()), hash(change.before())),
                 () -> new IOException("文件在准备期间已变化：" + change.target()));
             String permissions = readPosixPermissions(change.target());
@@ -220,6 +225,7 @@ public class HistoryEditCoordinator {
         return entries;
     }
 
+    /** 提交标记决定重启后往哪边恢复，有数据库时与历史修改一起提交。 */
     private void commitTransaction(String id, String key, Object result, Consumer<Runnable> commit) {
         String value = mapper.writeValueAsString(new CommittedRecord(key, mapper.writeValueAsString(result)));
         AtomicBoolean memoryMarked = new AtomicBoolean();
@@ -235,6 +241,7 @@ public class HistoryEditCoordinator {
         }
     }
 
+    /** 处理一份中断的历史操作，已提交的补做完，没提交的退回原样。 */
     private void recoverOne(Path file) throws IOException {
         if (!Files.exists(file)) {
             return;
@@ -242,9 +249,11 @@ public class HistoryEditCoordinator {
         Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_BYTES * 2,
             () -> new IOException("历史操作日志无效"));
         PendingJournal pending = mapper.readValue(Files.readAllBytes(file), PendingJournal.class);
+        // 日志里的操作编号要和文件名一致，还要确认是能读的版本。
         Checks.isTrue(pending.getVersion() == JOURNAL_VERSION
             && file.equals(pendingFile(operationId(pending.getOperationId()))) && pending.getFiles() != null
             && pending.getFiles().size() <= MAX_FILES, () -> new IOException("历史操作日志格式无效"));
+        // 提交标记必须属于同一次操作，不能凭同名文件决定恢复方向。
         Optional<CommittedRecord> committed = committed(pending.getOperationId());
         Checks.isTrue(committed.isEmpty() || Objects.equals(committed.get().getKey(), pending.getKey()),
             () -> new IOException("历史提交标记不匹配"));
@@ -253,6 +262,7 @@ public class HistoryEditCoordinator {
         forceDirectory(directory);
     }
 
+    /** 继续执行按原顺序写，撤销时从最后一步往回退。 */
     private void apply(PendingJournal pending, boolean forward) throws IOException {
         List<JournalEntry> entries = forward ? pending.getFiles() : pending.getFiles().reversed();
         for (int i = 0; i < entries.size(); i++) {
@@ -263,11 +273,13 @@ public class HistoryEditCoordinator {
                 && Objects.equals(hash(entry.getAfter()), entry.getAfterHash())
                 && RunSnapshotService.safePath(root, target), () -> new IOException("历史文件记录校验失败：" + target));
 
+            // 上次可能已经处理过这个文件，内容正确就不用再动。
             String current = currentHash(target);
             String desired = forward ? entry.getAfterHash() : entry.getBeforeHash();
             if (Objects.equals(current, desired)) {
                 continue;
             }
+            // 如果前后的内容都对不上，说明有人另外改过，不能覆盖。
             Checks.isTrue(Objects.equals(current, forward ? entry.getBeforeHash() : entry.getAfterHash()),
                 () -> new IOException("恢复期间文件被外部修改：" + target));
 
@@ -278,6 +290,7 @@ public class HistoryEditCoordinator {
         }
     }
 
+    /** 有持久化数据库就查提交记录，否则从操作目录读完成标记。 */
     private Optional<CommittedRecord> committed(String id) {
         if (store != null) {
             return store.historyCommit(id).map(value -> mapper.readValue(value, CommittedRecord.class));
@@ -296,6 +309,7 @@ public class HistoryEditCoordinator {
         return directory.resolve(id + PENDING_SUFFIX);
     }
 
+    /** 写入日志后同步所在目录，重启恢复时才能找到这份文件。 */
     private void writeJournal(Path file, byte[] bytes) {
         try {
             RunSnapshotService.writeContent(file, bytes);
@@ -306,6 +320,7 @@ public class HistoryEditCoordinator {
         }
     }
 
+    /** 原文件存在且系统支持 POSIX 权限时，连同执行位一起记下来。 */
     private static String readPosixPermissions(Path target) throws IOException {
         if (!Files.exists(target)) {
             return null;
@@ -318,6 +333,7 @@ public class HistoryEditCoordinator {
         }
     }
 
+    /** 恢复文件内容后再恢复原来的权限，文件已删除时无需处理。 */
     private static void restorePosixPermissions(Path target, String permissions) throws IOException {
         if (!Files.exists(target) || permissions == null) {
             return;
@@ -329,6 +345,7 @@ public class HistoryEditCoordinator {
         }
     }
 
+    /** 文件原来不存在用空值表示，和内容为空的文件区分开。 */
     private static String currentHash(Path path) throws IOException {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
             return null;
@@ -342,6 +359,7 @@ public class HistoryEditCoordinator {
         return bytes == null ? null : Sha256.hex(bytes);
     }
 
+    /** 把新增或移除的目录项同步到磁盘，避免只存下文件内容。 */
     private static void forceDirectory(Path directory) throws IOException {
         // Windows 不允许打开目录 FileChannel；原子文件替换仍依赖标准 NIO 语义
         if (HostOs.isWindows()) {

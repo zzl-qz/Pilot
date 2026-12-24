@@ -97,9 +97,11 @@ public class SqliteConnectionPool implements AutoCloseable {
         }
     }
 
+    /** 从空闲连接里取一条可用的，发现已经失效的就关闭再找下一条。 */
     private Connection pollHealthyIdleConnection() throws SQLException {
         while (true) {
             Connection candidate;
+            // 锁内只取出候选连接，检查和关闭放到锁外，其他线程还能借还。
             synchronized (poolLock) {
                 Checks.isTrue(!closed, () -> new SQLException("SQLite 连接池已关闭"));
                 candidate = idleConnections.pollFirst();
@@ -120,6 +122,7 @@ public class SqliteConnectionPool implements AutoCloseable {
             (proxy, method, arguments) -> handleProxyCall(proxy, handle, method, arguments));
     }
 
+    /** 同一个底层连接借给不同调用方时，每次借出的对象都要有自己的身份。 */
     private Object handleProxyCall(Object proxy, PooledHandle handle, Method method, Object[] arguments)
         throws Throwable {
         String methodName = method.getName();
@@ -135,6 +138,7 @@ public class SqliteConnectionPool implements AutoCloseable {
         return invokeConnectionMethod(handle, method, arguments);
     }
 
+    /** 调用方关闭的是这次借用，归还后即使底层连接还开着也不能再用。 */
     private Object invokeConnectionMethod(PooledHandle handle, Method method, Object[] arguments) throws Throwable {
         String methodName = method.getName();
         if ("close".equals(methodName)) {
@@ -148,6 +152,7 @@ public class SqliteConnectionPool implements AutoCloseable {
         return invokePhysical(handle.getPhysical(), method, arguments);
     }
 
+    /** 把连接真正抛出的异常交回调用方，便于识别数据库占用等可以重试的错误。 */
     private Object invokePhysical(Connection physical, Method method, Object[] arguments) throws Throwable {
         try {
             return method.invoke(physical, arguments);
@@ -156,7 +161,9 @@ public class SqliteConnectionPool implements AutoCloseable {
         }
     }
 
+    /** 归还时只保留状态正常的连接，池已关闭或空位用完就真正关掉它。 */
     private void releaseConnection(Connection physical, AtomicBoolean released) {
+        // 重复调用 close 也只能归还一次，避免一条连接同时被借给两个线程。
         if (!released.compareAndSet(false, true)) {
             return;
         }
@@ -165,6 +172,7 @@ public class SqliteConnectionPool implements AutoCloseable {
             return;
         }
         boolean stored;
+        // 归还时再检查连接池是否还开着，不能把连接放回已关闭的池子。
         synchronized (poolLock) {
             stored = !closed && idleConnections.size() < maxIdle;
             if (stored) {
@@ -176,6 +184,7 @@ public class SqliteConnectionPool implements AutoCloseable {
         }
     }
 
+    /** 未完成的事务必须先撤销，不能留给下一个借到连接的人。 */
     private static boolean canRecycleConnection(Connection connection) {
         try {
             if (connection.isClosed()) {
@@ -193,6 +202,7 @@ public class SqliteConnectionPool implements AutoCloseable {
         }
     }
 
+    /** 借出前确认连接仍然打开，并且没有遗留在手动提交的状态。 */
     private static boolean isConnectionHealthy(Connection connection) {
         try {
             return !connection.isClosed() && connection.getAutoCommit();
@@ -210,6 +220,7 @@ public class SqliteConnectionPool implements AutoCloseable {
         }
     }
 
+    /** 关闭连接失败时把原因附到最初的错误上，优先保留操作本身失败的原因。 */
     private static void closeWithSuppressed(Connection connection, Throwable primaryError) {
         try {
             connection.close();

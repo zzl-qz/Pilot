@@ -47,6 +47,7 @@ public class JdbcSettingsStore implements SettingsStore {
                 statement.setString(2, value);
             });
         }
+        // 这批设置要么全部生效，要么全部保留旧值，不能只换了模型地址却没换密钥。
         store.inTransaction(connection -> {
             store.batch(connection, UPSERT_SQL, binders);
         }, "批量保存设置失败");

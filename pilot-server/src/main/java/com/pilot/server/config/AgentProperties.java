@@ -293,12 +293,14 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
             return List.of();
         }
         List<Path> parsed = new ArrayList<>();
+        // 分隔符里别加冒号，否则 Windows 的盘符会和后面的路径分开。
         for (String entry : raw.split("[;,\\r\\n]+")) {
             String trimmed = entry.strip();
             if (trimmed.isEmpty()) {
                 continue;
             }
             try {
+                // 逐项解析，一个路径写错时仍让其余目录生效。
                 parsed.add(Path.of(trimmed));
             } catch (InvalidPathException pathError) {
                 log.warn("忽略非法只读参考目录配置项 ({}): {}", trimmed, pathError.getMessage());

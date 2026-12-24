@@ -22,6 +22,7 @@ import tools.jackson.databind.ObjectMapper;
 @Configuration
 public class McpConfiguration {
 
+    /** 用同一套用户配置和信任记录管理 MCP 连接，插件包里的配置再按工作区补充。 */
     @Bean(destroyMethod = "close")
     public McpManager mcpManager(ObjectMapper mapper, PilotDataDir dataDir,
         ObjectProvider<PluginBundleService> pluginBundles) {
@@ -29,9 +30,11 @@ public class McpConfiguration {
         Checks.isNotNull(dataDir, "dataDir 不能为空");
         Checks.isNotNull(pluginBundles, "pluginBundles 不能为空");
 
+        // 服务器怎么连接和用户批准了什么分开存，不能拿配置当授权。
         McpTrustStore trustStore = new McpTrustStore(mapper, dataDir.file("mcp-trust.json"));
         McpManager manager = new McpManager(mapper, dataDir.file("mcp.json"), dataDir.file("mcp-logs"),
             RuntimeEnvironment::bundledBinPath, trustStore);
+        // 只有启用插件包的工作区才需要额外查找配置。
         PluginBundleService bundles = pluginBundles.getIfAvailable();
         if (bundles != null) {
             manager

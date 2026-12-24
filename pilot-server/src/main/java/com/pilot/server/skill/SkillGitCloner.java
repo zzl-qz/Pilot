@@ -36,6 +36,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
         clone(url, target, null, "");
     }
 
+    /** 按指定的分支或提交取技能，克隆、补取提交和检出共用同一个截止时间。 */
     @Override
     public void clone(String url, Path target, String ref, String path) throws Exception {
         boolean remoteHttp = url != null
@@ -67,6 +68,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
             deadline, remoteHttp);
     }
 
+    /** 禁用交互式输入，等待 Git 结束期间持续检查时间和磁盘占用。 */
     private static void run(List<String> arguments, Path hooks, Path target, long deadline, boolean remoteHttp)
         throws Exception {
         List<String> command = new ArrayList<>(List.of("git", "-c", "core.hooksPath=" + hooks));
@@ -78,6 +80,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
         command.addAll(arguments);
 
         ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
+        // 后台安装没有人能回答密码提示，要求 Git 和凭据管理器都不要弹出询问。
         builder.environment().put("GIT_TERMINAL_PROMPT", "0");
         builder.environment().put("GCM_INTERACTIVE", "Never");
         if (remoteHttp) {
@@ -92,10 +95,12 @@ class SkillGitCloner implements SkillInstallService.Cloner {
             throw new SkillInstallService.InstallException("无法启动 Git，请安装 Git 或使用可直接下载的公共 GitHub 技能链接");
         }
 
+        // 单独读走输出，避免 Git 的输出管道写满后停在原地等待读取。
         process.getOutputStream().close();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Thread reader = startOutputReader(process, output);
         try {
+            // 下载过程中也要检查目录大小，不能等仓库全部拉完才发现空间超限。
             while (!process.waitFor(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)) {
                 Checks.isTrue(System.nanoTime() < deadline,
                     () -> new SkillInstallService.InstallException("Git 下载超时（60 秒），请检查网络或使用本机目录"));
@@ -108,12 +113,14 @@ class SkillGitCloner implements SkillInstallService.Cloner {
                         "Git 下载失败：" + output.toString(StandardCharsets.UTF_8).strip());
                 }
             }
+            // 最后一次轮询到进程退出之间还可能写入文件，结束时再核对一次。
             checkDiskBudget(target);
         } finally {
             destroyProcessTree(process, reader);
         }
     }
 
+    /** 远程仓库在交给 Git 之前还要确认实际指向允许访问的地址。 */
     private static void validateRemoteHttp(String url, boolean remoteHttp) {
         if (!remoteHttp) return;
         try {
@@ -123,6 +130,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
         }
     }
 
+    /** 边等进程边读输出，输出管道满了会让 Git 卡在那里。 */
     private static Thread startOutputReader(Process process, ByteArrayOutputStream output) {
         return Thread.ofVirtual().start(() -> {
             try (var stream = process.getInputStream()) {
@@ -144,6 +152,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
         }
     }
 
+    /** 先结束 Git 拉起的子进程，再关掉读输出的线程。 */
     private static void destroyProcessTree(Process process, Thread reader) throws IOException {
         process.descendants().forEach(handle -> {
             if (handle.isAlive()) {
@@ -164,6 +173,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
         }
     }
 
+    /** 按临时目录里实际生成的文件数量和大小判断是否还能继续下载。 */
     private static void verifyWalkBudget(Iterator<Path> iterator) throws IOException {
         long bytes = 0;
         int files = 0;
@@ -178,6 +188,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
         }
     }
 
+    /** Git 下载时临时文件随时可能消失，遍历到已删除的文件时跳过它即可。 */
     private static BasicFileAttributes readAttributesOrNull(Path file) throws IOException {
         try {
             return Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);

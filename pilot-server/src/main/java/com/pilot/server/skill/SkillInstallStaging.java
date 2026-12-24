@@ -39,6 +39,7 @@ final class SkillInstallStaging {
     static String repoNameOf(SkillInstallSource src) {
         String raw;
         if (src.isGit()) {
+            // 仓库链接末尾可能带斜杠或 .git，去掉后再取最后一段当目录名。
             String trimmed = URI.create(src.getValue()).getPath();
             while (trimmed.endsWith("/")) {
                 trimmed = trimmed.substring(0, trimmed.length() - 1);
@@ -52,6 +53,7 @@ final class SkillInstallStaging {
             Path path = Path.of(src.getValue()).normalize();
             raw = path.getFileName() == null ? "" : path.getFileName().toString();
         }
+        // 解析不出可用名字时也不能拿当前目录或父目录做临时仓库。
         if (raw.isEmpty() || ".".equals(raw) || "..".equals(raw)) {
             return "repository";
         }
@@ -69,6 +71,7 @@ final class SkillInstallStaging {
                 if (!Files.isRegularFile(dir.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
                     return FileVisitResult.CONTINUE;
                 }
+                // 找到一份技能后就停在这里，别把它自带的例子当成另一个候选。
                 found.add(dir);
                 Checks.isTrue(found.size() <= MAX_CANDIDATES,
                     () -> new IOException("来源超过 256 个技能，请使用具体技能目录链接"));
@@ -76,6 +79,7 @@ final class SkillInstallStaging {
             }
         });
 
+        // 按安装名分别存放候选，来自不同子目录的同名技能不能互相覆盖。
         Path normalized = Files.createDirectories(stageRoot.resolve("candidates"));
         for (Path source : found.stream().sorted().toList()) {
             String name = SkillCatalog.installationName(source);
@@ -97,6 +101,7 @@ final class SkillInstallStaging {
         Path previous = transaction.resolve(".previous");
         boolean[] retainedBackup = {false};
         try {
+            // 新版本先复制完再重新检查，检查通过之前不动用户正在用的版本。
             copyTree(from, next, "技能", skillMaxFiles, skillMaxBytes);
             Checks.isTrue(!SkillCatalog.installationCandidates(transaction).find(name).isEmpty(),
                 () -> new IOException("复制后的技能校验失败"));
@@ -105,10 +110,12 @@ final class SkillInstallStaging {
             if (hadPrevious) Files.move(to, previous);
             moveIntoPlace(next, to, previous, hadPrevious, retainedBackup);
         } finally {
+            // 回滚也失败时，临时目录里可能只剩唯一的旧版本，不能跟着清掉。
             if (!retainedBackup[0]) deleteTreeQuietly(transaction);
         }
     }
 
+    /** 新技能没移到位时，先尝试把之前的版本放回原处。 */
     private static void moveIntoPlace(Path next, Path to, Path previous, boolean hadPrevious, boolean[] retainedBackup)
         throws IOException {
         try {
@@ -120,6 +127,7 @@ final class SkillInstallStaging {
         }
     }
 
+    /** 旧版本实在移不回去就保留原件，并把实际位置告诉用户。 */
     private static void restoreBackupOrThrow(Path previous, Path to, boolean[] retainedBackup) throws IOException {
         try {
             Files.move(previous, to);
@@ -135,6 +143,7 @@ final class SkillInstallStaging {
         Files.walkFileTree(from, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                // 目录里的版本历史不属于技能内容，整个跳过。
                 if (".git".equals(dir.getFileName().toString())) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
@@ -148,8 +157,10 @@ final class SkillInstallStaging {
                 if (".git".equals(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
                 }
+                // 只复制普通文件，不能顺着链接把来源目录以外的文件带进来。
                 Checks.isTrue(attrs.isRegularFile() && !attrs.isSymbolicLink(),
                     () -> new IOException(what + "包含符号链接或特殊文件，无法安全导入：" + from.relativize(file)));
+                // 文件数量和字节数在整棵目录树上累计，换子目录不清零。
                 budget.files += 1;
                 budget.bytes += attrs.size();
                 Checks.isTrue(budget.files <= maxFiles,
@@ -176,6 +187,7 @@ final class SkillInstallStaging {
         }
     }
 
+    /** 直接给了技能目录就从这里读，给了仓库才去找常用的技能目录。 */
     private static Path resolveScanBase(Path repo) {
         if (Files.isRegularFile(repo.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
             return repo;

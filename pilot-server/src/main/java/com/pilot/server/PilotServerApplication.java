@@ -24,6 +24,7 @@ public class PilotServerApplication {
 
     private static final String MAINTENANCE_COMMAND = "maintenance"; // 离线维护备份子命令入口
 
+    /** 命令行任务跑完就退出，只有开服务时才准备前端、锁住数据目录。 */
     public static void main(String[] args) {
         String[] safeArgs = args == null ? new String[0] : args;
         if (dispatchCliMode(safeArgs)) {
@@ -35,6 +36,7 @@ public class PilotServerApplication {
         application.run(safeArgs);
     }
 
+    /** 返回 true 说明参数已经交给对应的命令行入口处理，别再启动 Web 服务。 */
     private static boolean dispatchCliMode(String[] args) {
         if (args.length > 0 && MAINTENANCE_COMMAND.equals(args[0])) {
             int status = MaintenanceCli.run(Arrays.copyOfRange(args, 1, args.length), System.out, System.err);

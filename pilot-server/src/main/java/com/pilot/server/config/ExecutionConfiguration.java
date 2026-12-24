@@ -19,6 +19,7 @@ public class ExecutionConfiguration {
 
     private static final String COMMAND_NETWORK_PROPERTY = "pilot.execution.command-network"; // 命令网络访问系统属性键
 
+    /** 显式指定的联网开关优先，内存、CPU 和进程数再按允许的下限补齐。 */
     @Bean
     ExecutionSettings executionSettings(PilotDataDir dataDir,
         @Value("${pilot.execution.isolation:local}") String isolation,

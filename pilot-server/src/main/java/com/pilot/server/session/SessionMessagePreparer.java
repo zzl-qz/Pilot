@@ -41,6 +41,7 @@ class SessionMessagePreparer {
         this.skills = Checks.isNotNull(skills, "skills 不能为空");
     }
 
+    /** 把这次消息要用的技能、附件和执行选项先确定下来，排队和直接运行共用同一份。 */
     PreparedMessageRun prepare(Session session, MessageInputSpec input, HttpServletRequest httpRequest) {
         String skill = input.getSkill() == null || input.getSkill().isBlank() ? null : input.getSkill().strip();
         String mode = normalizeMode(input.getMode());
@@ -49,11 +50,13 @@ class SessionMessagePreparer {
             : input.getModelProfileId().strip();
         boolean boost = Boolean.TRUE.equals(input.getBoost());
         String contentInput = input.getRawContent();
+        // 消息开头指定的推理强度优先于表单里的选择。
         EffortCommand parsedEffort = parseEffortPrefix(contentInput);
         if (parsedEffort != null) {
             reasoningEffort = parsedEffort.getEffort();
             contentInput = parsedEffort.getRemainingContent();
         }
+        // 技能按当前工作区查，加载失败时把具体原因一起告诉用户。
         if (skill != null) {
             var catalog = skills.catalogFor(session.workspace());
             Checks.isTrue(catalog.find(skill).isPresent(),
@@ -69,6 +72,7 @@ class SessionMessagePreparer {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
         String conflictPolicy = normalizeConflictPolicy(input.getConflictPolicy());
+        // 侧边问答、追问需求和用户选了只做计划的冲突处理都不直接执行。
         if ("plan".equals(conflictPolicy) || session.isSide() || GrillMode.parse(prepared.content(), skill).active()) {
             mode = "plan";
         }
@@ -90,6 +94,7 @@ class SessionMessagePreparer {
         return VALID_EFFORT_LEVELS.contains(normalized) ? normalized : null;
     }
 
+    /** 没指定冲突处理方式时直接拒绝，不能擅自换目录或并行写入。 */
     private static String normalizeConflictPolicy(String raw) {
         if (raw == null || raw.isBlank()) {
             return "reject";
@@ -102,6 +107,7 @@ class SessionMessagePreparer {
             "不支持的冲突处理策略: " + raw + "，可选: reject / queue / worktree / plan / coordinate");
     }
 
+    /** 省略模式表示执行，写了不认识的值则提示用户改正。 */
     private static String normalizeMode(String raw) {
         if (raw == null || raw.isBlank()) {
             return "act";
@@ -113,6 +119,7 @@ class SessionMessagePreparer {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的执行模式: " + raw + "，可选: plan / act");
     }
 
+    /** 只认消息开头的强度指令，正文中提到同样的词不用处理。 */
     private static EffortCommand parseEffortPrefix(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -121,6 +128,7 @@ class SessionMessagePreparer {
         if (!trimmed.toLowerCase(Locale.ROOT).startsWith(EFFORT_PREFIX)) {
             return null;
         }
+        // 第一段是强度，空格后面才是用户真正想问的内容。
         String after = trimmed.substring(EFFORT_PREFIX.length()).strip();
         int space = after.indexOf(' ');
         String levelToken = space < 0 ? after : after.substring(0, space);
@@ -128,6 +136,7 @@ class SessionMessagePreparer {
         if (normalized == null) {
             return null;
         }
+        // 只有指令没有正文时保留原文，别把一条消息变成空输入。
         String rest = space < 0 ? "" : after.substring(space + 1).strip();
         return new EffortCommand(normalized, rest.isBlank() ? trimmed : rest);
     }

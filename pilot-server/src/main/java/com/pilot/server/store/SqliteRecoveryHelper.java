@@ -117,6 +117,7 @@ final class SqliteRecoveryHelper {
      * 明确排除锁冲突、权限不足、只读文件系统、磁盘满等环境错误，绝不误伤健康数据库
      */
     static boolean isRecoverableCorruption(Path dbFile, Throwable error) {
+        // 文件正被占用或路径本身就不对时，不能按库损坏去移动文件。
         if (Files.isDirectory(dbFile) || Files.isSymbolicLink(dbFile) || !hasExistingDatabaseFiles(dbFile)
             || isBusy(error)) {
             return false;
@@ -124,6 +125,7 @@ final class SqliteRecoveryHelper {
 
         boolean corrupt = false;
         Throwable cursor = error;
+        // 即使外层看起来是损坏，也要继续找有没有权限不足等其他原因。
         for (int depth = 0; cursor != null && depth < 16; depth++, cursor = cursor.getCause()) {
             if (cursor instanceof AccessDeniedException) return false;
             if (cursor instanceof CorruptDatabaseException) {
@@ -180,11 +182,13 @@ final class SqliteRecoveryHelper {
     private static void verifySqliteHeaderIfNonEmpty(Path dbFile) throws IOException {
         if (!Files.isRegularFile(dbFile)) return;
         long size = Files.size(dbFile);
+        // 空文件可能是刚建的数据库，已经有内容却连文件头都放不下才算截断。
         if (size == 0) return;
         if (size < SQLITE_MIN_HEADER_BYTES) {
             throw new CorruptDatabaseException("SQLite 数据库文件已截断（仅 " + size + " 字节）");
         }
 
+        // 长度够了还要核对开头的固定字节，避免把其他文件当成 SQLite 库。
         byte[] header = new byte[SQLITE_MAGIC.length];
         int read;
         try (InputStream in = Files.newInputStream(dbFile)) {
@@ -210,6 +214,7 @@ final class SqliteRecoveryHelper {
         return Files.isRegularFile(file) && Files.size(file) > 0;
     }
 
+    /** 先用错误码的低八位识别占用和锁冲突，驱动没给出相应编号时再看报错文字。 */
     private static boolean isBusySqlException(SQLException sql) {
         int primary = sql.getErrorCode() & 0xFF;
         if (primary == 5 || primary == 6) return true;
@@ -218,6 +223,7 @@ final class SqliteRecoveryHelper {
             || message.contains("database is locked") || message.contains("database table is locked"));
     }
 
+    /** 先排除权限、锁和磁盘空间等问题，这些情况换个空库也解决不了。 */
     private static boolean isNonCorruptionSqlError(SQLException sql) {
         int primary = sql.getErrorCode() & 0xFF;
         // 3=PERM, 5=BUSY, 6=LOCKED, 7=NOMEM, 8=READONLY, 13=FULL, 14=CANTOPEN
@@ -230,6 +236,7 @@ final class SqliteRecoveryHelper {
             || lower.contains("unable to open database file") || lower.contains("database is locked");
     }
 
+    /** 只认明确表示数据库损坏或读取不完整的错误，普通读写失败要留给用户排查。 */
     private static boolean isCorruptionSqlError(SQLException sql) {
         int code = sql.getErrorCode();
         int primary = code & 0xFF;
@@ -241,6 +248,7 @@ final class SqliteRecoveryHelper {
             || lower.contains("database disk image is malformed") || lower.contains("malformed database schema");
     }
 
+    /** 主库和它的日志文件按同一组转移，每成功一项就记下原位置。 */
     private static void moveCorruptGroup(Path dbFile, Path backupBase, List<Map.Entry<Path, Path>> moved)
         throws IOException {
         for (String suffix : QUARANTINE_SUFFIXES) {
@@ -252,6 +260,7 @@ final class SqliteRecoveryHelper {
         }
     }
 
+    /** 中途移动失败时倒着放回已经移走的文件，恢复过程中的错误也保留下来。 */
     private static void rollbackQuarantineMoves(List<Map.Entry<Path, Path>> moved, IOException moveFailure) {
         for (int i = moved.size() - 1; i >= 0; i--) {
             Map.Entry<Path, Path> pair = moved.get(i);
@@ -272,6 +281,7 @@ final class SqliteRecoveryHelper {
         return suffix.isEmpty() ? dbFile : Path.of(dbFile.toString() + suffix);
     }
 
+    /** 同一秒可能出过不止一次故障，换个序号也不能覆盖已有的备份。 */
     private static Path allocateCorruptBackupPath(Path dbFile) {
         Path parent = dbFile.getParent();
         String baseName = dbFile.getFileName().toString();
@@ -286,6 +296,7 @@ final class SqliteRecoveryHelper {
         throw new IllegalStateException("无法为损坏数据库分配唯一备份路径: " + dbFile);
     }
 
+    /** 目标下只剩日志也算已占用，不能把另一份主库和它混在一起。 */
     private static boolean anyDatabaseGroupFileExists(Path base) {
         if (Files.exists(base)) {
             return true;
@@ -298,6 +309,7 @@ final class SqliteRecoveryHelper {
         return false;
     }
 
+    /** 操作系统可能暂时还占着数据库文件，短暂等待后重试，最后保留具体的失败原因。 */
     private static void moveWithRetry(Path source, Path target) throws IOException {
         IOException last = null;
         for (int attempt = 1; attempt <= QUARANTINE_MOVE_ATTEMPTS; attempt++) {
@@ -326,6 +338,7 @@ final class SqliteRecoveryHelper {
         }
     }
 
+    /** 等待时收到中断就停止重试，不能把服务关闭请求吞掉。 */
     private static boolean sleepBeforeQuarantineRetry() {
         try {
             Thread.sleep(QUARANTINE_MOVE_DELAY_MS);

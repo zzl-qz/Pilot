@@ -34,6 +34,7 @@ public class TempInitializer {
         this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
     }
 
+    /** 没指定临时目录时，统一写到 Pilot 数据目录下，启动时顺手清掉过期内容。 */
     @PostConstruct
     void prepare() {
         // 将 Spring 解析的数据目录同步到系统属性，供 core 路径解析保持一致
@@ -61,6 +62,7 @@ public class TempInitializer {
         restoreProperty(PilotTemp.PROPERTY, appliedTempDir, previousTempDir);
     }
 
+    /** 只撤回自己设过且还没被别人改掉的值，避免把后来的设置覆盖掉。 */
     private static void restoreProperty(String key, String applied, String previous) {
         if (applied == null || !Objects.equals(System.getProperty(key), applied)) {
             return;

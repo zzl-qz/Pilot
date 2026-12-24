@@ -74,11 +74,13 @@ final class DesktopEndpointClient {
             if (!matcher.find()) {
                 return discardAndFalse(file);
             }
+            // 窗口异常退出时文件可能还在，先确认进程还活着。
             long pid = Long.parseLong(matcher.group(1));
             Optional<ProcessHandle> handle = ProcessHandle.of(pid);
             if (handle.isEmpty() || !handle.get().isAlive()) {
                 return discardAndFalse(file);
             }
+            // 系统可能把旧进程号分给了别的程序，再核对启动命令和启动时间。
             String command = commandOf.apply(pid);
             if (command != null && !isDesktopShell(command)) {
                 return discardAndFalse(file);
@@ -91,6 +93,7 @@ final class DesktopEndpointClient {
         }
     }
 
+    /** 进程号可能被复用，有启动时间可比时再核对一次，旧记录缺时间时仍允许继续检查。 */
     private static boolean isStartTimeMatched(ProcessHandle handle, String json) {
         Matcher start = START_MILLIS.matcher(json);
         if (!start.find()) return true;
@@ -149,6 +152,7 @@ final class DesktopEndpointClient {
         return SyncOutcome.FAILED;
     }
 
+    /** 读取窗口留下的控制地址，文件只写了一半时先放弃这次连接。 */
     static Optional<RunningEndpoint> readRunningEndpoint(Path file) {
         if (file == null || !Files.isRegularFile(file)) {
             return Optional.empty();
@@ -160,11 +164,13 @@ final class DesktopEndpointClient {
             if (!portMatcher.find() || !tokenMatcher.find()) {
                 return Optional.empty();
             }
+            // 控制端口和令牌必须成对有效，不能拿着空令牌去联系窗口。
             int port = Integer.parseInt(portMatcher.group(1));
             String token = tokenMatcher.group(1);
             if (port <= 0 || port > 65535 || token.isBlank()) {
                 return Optional.empty();
             }
+            // 老版本可能没记工作台地址，留给调用方判断能否同步。
             Matcher originMatcher = WORKBENCH_ORIGIN.matcher(json);
             String origin = originMatcher.find() ? originMatcher.group(1) : "";
             return Optional.of(new RunningEndpoint(port, token, origin));
@@ -185,6 +191,7 @@ final class DesktopEndpointClient {
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
+    /** 删不掉旧文件也不能把它算作窗口还开着。 */
     private static boolean discardAndFalse(Path file) {
         try {
             Files.deleteIfExists(file);

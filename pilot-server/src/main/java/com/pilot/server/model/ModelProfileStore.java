@@ -51,6 +51,7 @@ public class ModelProfileStore {
         restore();
     }
 
+    /** 根据当前生效的地址和模型标出正在用的预设，另标出备用项。 */
     public synchronized ProfilesView list() {
         ModelSettings.Snapshot current = models.snapshot();
         String effectiveActive = resolveEffectiveActive(current);
@@ -60,6 +61,7 @@ public class ModelProfileStore {
         return new ProfilesView(effectiveActive, effectiveFallback, views);
     }
 
+    /** 保存一套可切换的模型设置，只有勾选立即启用才改当前连接。 */
     public synchronized ProfilesView create(SaveRequest request) {
         Checks.isNotNull(request, "请求体不能为空");
         Checks.isTrue(profiles.size() < MAX_PROFILES, "模型预设数量已达上限（最多 " + MAX_PROFILES + " 个）");
@@ -69,11 +71,13 @@ public class ModelProfileStore {
         String model = Checks.isNotBlank(request.model(), "模型名称不能为空");
         String apiKey = resolveCreateKey(request);
 
+        // 用独立编号引用预设，以后改名也能找到同一条记录。
         String id = "prof_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         StoredProfile created = new StoredProfile(id, name, endpoint, model, apiKey,
             positiveLong(request.contextTokens()), positiveInt(request.maxOutputTokens()),
             Copies.trimmed(request.childModel()));
         profiles.add(created);
+        // 保存预设和切换模型是两件事，不能一新增就切走正在用的模型。
         if (Boolean.TRUE.equals(request.activate())) {
             models.applySnapshot(toSnapshot(created));
             activeProfileId = id;
@@ -82,6 +86,7 @@ public class ModelProfileStore {
         return list();
     }
 
+    /** 编辑预设时保留没提交的字段，换到其他站点则不能照搬原密钥。 */
     public synchronized ProfilesView update(String id, SaveRequest request) {
         Checks.isNotNull(request, "请求体不能为空");
         int index = requireIndex(id);
@@ -92,6 +97,7 @@ public class ModelProfileStore {
             Texts.isBlank(request.endpoint()) ? existing.getEndpoint() : requireHttpEndpoint(request.endpoint());
         String model = Texts.isBlank(request.model()) ? existing.getModel() : request.model().strip();
 
+        // 明确清空优先于填入新值，表单留空时再判断旧密钥还能不能沿用。
         String apiKey;
         if (Boolean.TRUE.equals(request.clearApiKey())) {
             apiKey = "";
@@ -100,6 +106,7 @@ public class ModelProfileStore {
         } else {
             apiKey = EndpointSecurity.sameOrigin(existing.getEndpoint(), endpoint) ? existing.getApiKey() : "";
         }
+        // 数量没传表示沿用旧值，传了非正数则去掉原来的限制值。
         Long context =
             request.contextTokens() == null ? existing.getContextTokens() : positiveLong(request.contextTokens());
         Integer output =
@@ -109,6 +116,7 @@ public class ModelProfileStore {
         StoredProfile updated =
             new StoredProfile(existing.getId(), name, endpoint, model, apiKey, context, output, child);
         profiles.set(index, updated);
+        // 用户要求马上启用时才把更新后的设置交给当前模型。
         if (Boolean.TRUE.equals(request.activate())) {
             models.applySnapshot(toSnapshot(updated));
             activeProfileId = updated.getId();
@@ -117,6 +125,7 @@ public class ModelProfileStore {
         return list();
     }
 
+    /** 删除预设后一起清掉引用它的当前和备用标记。 */
     public synchronized ProfilesView delete(String id) {
         int index = requireIndex(id);
         profiles.remove(index);
@@ -130,6 +139,7 @@ public class ModelProfileStore {
         return list();
     }
 
+    /** 先把预设应用到模型，再把它标成当前项。 */
     public synchronized ProfilesView activate(String id) {
         int index = requireIndex(id);
         StoredProfile target = profiles.get(index);
@@ -162,6 +172,7 @@ public class ModelProfileStore {
             return Optional.empty();
         }
         StoredProfile target = profiles.get(index);
+        // 即使是两份不同的预设，只要地址和模型相同就不用再试一遍。
         if (current != null && target.getEndpoint().equals(Copies.trimmed(current.endpoint()))
             && target.getModel().equals(Copies.trimmed(current.model()))) {
             return Optional.empty();
@@ -183,6 +194,7 @@ public class ModelProfileStore {
         return Optional.empty();
     }
 
+    /** 只有用户选择继承、而且服务地址同源，才能带上当前密钥。 */
     private String resolveCreateKey(SaveRequest request) {
         if (Boolean.TRUE.equals(request.clearApiKey())) {
             return "";
@@ -198,6 +210,7 @@ public class ModelProfileStore {
         return "";
     }
 
+    /** 用户可能在预设之外改过连接，原来的选中标记不一定还有效。 */
     private String resolveEffectiveActive(ModelSettings.Snapshot current) {
         if (Texts.isBlank(activeProfileId)) {
             return "";
@@ -235,6 +248,7 @@ public class ModelProfileStore {
         return index;
     }
 
+    /** 改名时排除预设自己，其他名称只差大小写也算重名。 */
     private void ensureUniqueName(String name, String ignoreId) {
         for (StoredProfile profile : profiles) {
             if (profile.getId().equals(ignoreId)) {
@@ -244,6 +258,7 @@ public class ModelProfileStore {
         }
     }
 
+    /** 启动时读回保存的预设，列表损坏也不能挡住服务启动。 */
     private void restore() {
         activeProfileId = store.find(KEY_ACTIVE).orElse("").strip();
         fallbackProfileId = store.find(KEY_FALLBACK).orElse("").strip();
@@ -257,6 +272,7 @@ public class ModelProfileStore {
             return;
         }
         if (loaded == null) return;
+        // 单条缺必要字段就跳过，其他完整预设仍然保留。
         for (StoredProfile item : loaded) {
             if (item == null || Texts.isBlank(item.getId()) || Texts.isBlank(item.getName())
                 || Texts.isBlank(item.getEndpoint()) || Texts.isBlank(item.getModel())) {
@@ -269,6 +285,7 @@ public class ModelProfileStore {
         }
     }
 
+    /** 一起保存预设列表和当前、备用两处选择，没选时写空值。 */
     private void persist() {
         try {
             store.save(KEY_PROFILES, mapper.writeValueAsString(profiles));
@@ -284,6 +301,7 @@ public class ModelProfileStore {
             profile.getContextTokens(), profile.getMaxOutputTokens(), profile.getChildModel());
     }
 
+    /** 返回配置列表时只展示密钥是否设置和遮挡后的样子，完整密钥留在服务端。 */
     private static ProfileView toView(StoredProfile profile, boolean active, boolean fallback) {
         ModelSettings.Snapshot snap = toSnapshot(profile);
         return new ProfileView(profile.getId(), profile.getName(), profile.getEndpoint(), profile.getModel(),
@@ -297,6 +315,7 @@ public class ModelProfileStore {
         return trimmed;
     }
 
+    /** 地址先按 URL 解析，再限定只能用 HTTP 或 HTTPS。 */
     private static String requireHttpEndpoint(String endpoint) {
         String trimmed = Checks.isNotBlank(endpoint, "模型端点不能为空");
         URI uri;

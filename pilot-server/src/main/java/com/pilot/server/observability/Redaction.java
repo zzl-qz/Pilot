@@ -100,6 +100,7 @@ public final class Redaction {
         return result;
     }
 
+    /** 先在完整文本中找到并遮掉密钥，再截短，避免半截密钥躲过识别。 */
     public static String text(String value) {
         if (value == null || value.isEmpty()) {
             return value == null ? "" : value;
@@ -108,6 +109,7 @@ public final class Redaction {
         return result.length() <= MAX_LENGTH ? result : result.substring(0, MAX_LENGTH) + "…";
     }
 
+    /** 自定义用户目录既可能是原始路径，也可能已经在 JSON 里转义过。 */
     private static String scrubCustomUserHome(String text, String userHome) {
         if (userHome == null || userHome.isBlank() || userHome.length() < 3) {
             return text;

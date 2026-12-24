@@ -89,10 +89,12 @@ public class SkillService {
         }
         List<SkillCatalog.Root> roots = new ArrayList<>();
         Set<Path> seen = new LinkedHashSet<>();
+        // 项目目录优先于用户目录，同名技能先用当前项目的版本。
         for (Path projectDir : projectRootsFor(workspace)) {
             addRoot(roots, seen, projectDir, SkillSource.PROJECT);
         }
         addRoot(roots, seen, userRootOf(), SkillSource.USER);
+        // 其他工具使用的技能目录只有开启兼容发现后才扫描。
         if (Boolean.TRUE.equals(properties.discoverUserCompat())) {
             for (Path compatDir : userCompatRoots()) {
                 addRoot(roots, seen, compatDir, SkillSource.USER);
@@ -102,6 +104,7 @@ public class SkillService {
         return SkillCatalog.scan(roots, Boolean.TRUE.equals(properties.builtin()));
     }
 
+    /** 插件包里的技能跟随插件的作用范围，工作区插件不会变成全局技能。 */
     private void addPluginBundleRoots(String workspace, List<SkillCatalog.Root> roots, Set<Path> seen) {
         if (pluginBundles == null) return;
         for (PluginBundle bundle : pluginBundles.activeBundles(workspace)) {
@@ -165,17 +168,20 @@ public class SkillService {
         return manifest != null && isEager(manifest, preferences.load());
     }
 
+    /** 能用的技能不一定要提前放到提示里，还要看来源和用户的固定选择。 */
     boolean isEager(SkillManifest manifest, SkillPreferencesStore.SkillPreferences prefs) {
         if (!isEnabled(manifest, prefs)) {
             return false;
         }
         String key = manifest.name().toLowerCase(Locale.ROOT);
+        // 兼容目录里可能有大量技能，只有用户主动固定的才提前列出。
         if (isUserCompatSkill(manifest)) {
             return prefs.pinnedBuiltins().contains(key);
         }
         if (manifest.source() != SkillSource.BUILTIN) {
             return true;
         }
+        // 内置技能先看用户改没改过，没改过才用技能自带的默认值。
         if (prefs.pinnedBuiltins().contains(key)) {
             return true;
         }
@@ -185,12 +191,14 @@ public class SkillService {
         return manifest.defaultEager();
     }
 
+    /** 同样标了用户来源的技能，可能是 Pilot 自己安装的，也可能来自其他工具的目录。 */
     boolean isUserCompatSkill(SkillManifest manifest) {
         if (manifest == null || manifest.source() != SkillSource.USER || manifest.directory() == null) {
             return false;
         }
         Path dir = manifest.directory().toAbsolutePath().normalize();
         Path pilotUserRoot = userRootOf().toAbsolutePath().normalize();
+        // 先排除 Pilot 本身的目录，防止它和某个兼容目录重叠。
         if (dir.startsWith(pilotUserRoot)) {
             return false;
         }
@@ -217,11 +225,13 @@ public class SkillService {
         String normalizedName = name == null ? "" : name.strip();
         Checks.isTrue(VALID_NAME.matcher(normalizedName).matches(), "非法的技能名：" + name);
 
+        // 只从用户指定的来源卸载，用户级卸载不能去改其他工具的兼容目录。
         List<Path> roots = "project".equals(normalizedSource) ? projectRootsFor(workspace)
             : List.of(userRootOf().toAbsolutePath().normalize());
         for (Path root : roots) {
             Path normalizedRoot = root.toAbsolutePath().normalize();
             Path target = normalizedRoot.resolve(normalizedName).toAbsolutePath().normalize();
+            // 只允许操作技能根目录的直接子目录，防止名字被当成多级路径。
             Checks.isTrue(target.startsWith(normalizedRoot) && normalizedRoot.equals(target.getParent()),
                 "非法的技能目录路径：" + name);
             if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
@@ -230,6 +240,7 @@ public class SkillService {
             if (!Files.isSymbolicLink(target) && !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
                 continue;
             }
+            // 文件删成功后再清理这个名字的启用和固定偏好。
             deleteSkillTarget(target, normalizedName);
             preferences.remove(normalizedName);
             return true;
@@ -237,6 +248,7 @@ public class SkillService {
         return false;
     }
 
+    /** 技能目录是链接时只删链接本身，不碰它指向的原始文件。 */
     private static void deleteSkillTarget(Path target, String normalizedName) {
         try {
             if (Files.isSymbolicLink(target)) Files.delete(target);
@@ -257,6 +269,7 @@ public class SkillService {
             if (!isEnabled(manifest, prefs)) {
                 continue;
             }
+            // 预加载的逐项给出名称和描述，其余只分来源统计数量。
             if (isEager(manifest, prefs)) {
                 lines.add("- " + manifest.name() + "：" + compactDescription(manifest.description())
                     + (manifest.command() == null ? "" : "（快捷命令 " + manifest.command() + "）"));
@@ -266,6 +279,7 @@ public class SkillService {
                 onDemandBuiltinCount++;
             }
         }
+        // 按需技能没列出名字时，还得告诉模型可以怎么查。
         appendOnDemandSummary(lines, onDemandBuiltinCount, onDemandCompatCount);
         return String.join("\n", lines);
     }
@@ -279,8 +293,10 @@ public class SkillService {
         if (skill == null) {
             return null;
         }
+        // 把实际目录和说明放在一起，技能里写的相对路径才有参照。
         StringBuilder body = new StringBuilder();
         body.append("技能目录：").append(skill.manifest().directory()).append("\n\n").append(skill.body());
+        // 附加资源先列清单，需要具体内容时再按文件取。
         String resources = formatResources(catalog, skill, name);
         if (!resources.isEmpty()) {
             body.append(resources);
@@ -288,6 +304,7 @@ public class SkillService {
         return PROMPTS.render("skills/activate", Map.of("name", name, "body", body.toString().strip())).strip();
     }
 
+    /** 同时查找 Pilot 和其他工具约定的项目技能目录，已有技能不必搬家。 */
     private List<Path> projectRootsFor(String workspace) {
         Path root = resolveWorkspace(workspace);
         return List.of(root.resolve(".pilot").resolve("skills"), root.resolve(".agent").resolve("skills"),
@@ -310,6 +327,7 @@ public class SkillService {
         return Path.of(home == null || home.isBlank() ? "." : home).toAbsolutePath().normalize();
     }
 
+    /** 同一目录只扫一次，保留最先找到它时的来源。 */
     private static void addRoot(List<SkillCatalog.Root> roots, Set<Path> seen, Path dir, SkillSource source) {
         if (dir == null) {
             return;
@@ -327,6 +345,7 @@ public class SkillService {
         return !prefs.disabledSkills().contains(name.strip().toLowerCase(Locale.ROOT));
     }
 
+    /** 根据还有哪些技能没列出来，提示是查内置库还是本机的兼容目录。 */
     private static void appendOnDemandSummary(List<String> lines, int onDemandBuiltinCount, int onDemandCompatCount) {
         if (onDemandBuiltinCount > 0 && onDemandCompatCount == 0) {
             lines.add("- （内置技能库另有 " + onDemandBuiltinCount
@@ -339,6 +358,7 @@ public class SkillService {
         }
     }
 
+    /** 目录页每个技能只占一行，长说明留到打开技能时再读。 */
     private static String compactDescription(String description) {
         if (description == null || description.isBlank()) {
             return "";
@@ -348,6 +368,7 @@ public class SkillService {
             : singleLine.substring(0, MAX_CATALOG_DESC_CHARS) + "…";
     }
 
+    /** 只列出可以使用的资源，一个都没有就连标题一起省掉。 */
     private static String formatResources(SkillCatalog catalog, Skill skill, String name) {
         List<String> files = skill.files();
         if (files.isEmpty()) {
@@ -362,6 +383,7 @@ public class SkillService {
         return included == 0 ? "" : section.toString();
     }
 
+    /** 外部技能的脚本单独检查，其他资源也要确认可以安全读取。 */
     private static boolean appendResourceLine(StringBuilder section, SkillCatalog catalog, Skill skill, String file) {
         if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
             return appendScriptResource(section, catalog, skill, file);

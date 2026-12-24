@@ -184,6 +184,7 @@ public class ScheduleService {
         }
     }
 
+    /** 创建失败时尽量收回刚建的工作树，清理失败也保留最初的报错。 */
     private void removeIsolatedSuppressing(Created isolated, RuntimeException primary) {
         if (isolated == null) return;
         try {
@@ -193,6 +194,7 @@ public class ScheduleService {
         }
     }
 
+    /** 只允许还没执行或已停下等待的任务调整模型和时间。 */
     public synchronized ScheduledTask update(String id, Update request) {
         Checks.isNotNull(request, "缺少任务更新配置");
         var job = get(id);
@@ -202,21 +204,25 @@ public class ScheduleService {
         String modelProfileId = ScheduleLimits.normalizeModelProfileId(request.modelProfileId());
         String reasoningEffort = ScheduleLimits.normalizeReasoningEffort(request.reasoningEffort());
         Instant nextRunAt = job.runAt();
+        // 只改模型时沿用原计划时间，重新指定时间才要求在未来。
         if (request.runAt() != null) {
             Checks.isTrue(request.runAt().isAfter(clock.instant()), "执行时间必须在未来");
             nextRunAt = request.runAt();
         }
         String nextMessage = Objects.equals(nextRunAt, job.runAt()) ? job.message() : "执行时间与模型配置已更新";
         var updated = job.withOptions(modelProfileId, reasoningEffort, nextRunAt, nextMessage);
+        // 检查到写入之间任务可能已经启动，更新时再核对版本。
         Checks.isTrue(repository.replace(job, updated), () -> new IllegalStateException("任务状态已变化，请刷新后重试"));
         return updated;
     }
 
+    /** 控制计划时还要照顾正在执行的步骤，不能误停同一会话里的其他任务。 */
     public synchronized ScheduledTask control(String id, String action, Instant runAt) {
         var job = get(id);
         switch (ScheduleAction.parse(action)) {
             case CANCEL -> {
                 Checks.isTrue(!ScheduleState.COMPLETED.is(job.state()), "已完成的任务不能取消");
+                // 先记下取消，阻止新一轮派发，再通知当前运行停下。
                 dispatcher.transition(job, ScheduleState.CANCELLED, "已取消；正在执行的步骤将在安全边界停止", job.runAt());
                 dispatcher.ownedActive(job).ifPresent(runs::cancel);
             }
@@ -227,12 +233,14 @@ public class ScheduleService {
             }
             case RESUME -> {
                 Checks.isTrue(ScheduleState.PAUSED.is(job.state()), "只有暂停的计划可以恢复");
+                // 上一步可能还在收尾，等它真的停下再恢复。
                 Checks.isTrue(runs.activeRun(job.sessionId()).isEmpty(), "当前步骤正在暂停，请稍后恢复");
                 dispatcher.clearPausedContract(job);
                 dispatcher.transition(job, job.taskId() == null ? ScheduleState.SCHEDULED : ScheduleState.WAITING,
                     "等待执行", clock.instant());
             }
             case RESCHEDULE -> {
+                // 只改时间时保留原来的等待或暂停状态。
                 var state = dispatcher.parseReschedulable(job);
                 Checks.isTrue(state.isPresent() && runs.activeRun(job.sessionId()).isEmpty(), "执行中的任务不能修改时间");
                 Checks.isTrue(runAt != null && runAt.isAfter(clock.instant()), "执行时间必须在未来");
@@ -258,6 +266,7 @@ public class ScheduleService {
         }
     }
 
+    /** 某条任务调度失败先留给下一轮检查，其余任务照常处理。 */
     public void tick() {
         for (var job : repository.list()) {
             try {
@@ -284,6 +293,7 @@ public class ScheduleService {
         return dispatcher.waitUntil(sessionId, at, reason);
     }
 
+    /** 在创建隔离目录前核对任务来源、时间和技能是否可用。 */
     private PreparedOccurrence validateOccurrence(Create request, String occurrenceId, boolean dispatchIfPast) {
         Checks.isTrue(request != null && request.content() != null && !request.content().isBlank(), "请填写任务目标");
         Checks.isTrue(request.content().length() <= ScheduleLimits.MAX_CONTENT_CHARS, "任务目标过长");
@@ -318,8 +328,10 @@ public class ScheduleService {
             !Boolean.FALSE.equals(request.isolated()), modelProfileId, reasoningEffort);
     }
 
+    /** 为这一轮单独建执行会话，任务没存进去就把新会话撤掉。 */
     private synchronized ScheduledTask insertOccurrence(PreparedOccurrence prepared, String path,
         ScheduledTask.Workspace executionWorkspace) {
+        // 准备目录期间另一条请求可能已经创建了这一轮，直接沿用已有任务。
         var concurrent = repository.find(prepared.getId());
         if (concurrent.isPresent()) {
             return concurrent.get();
@@ -332,6 +344,7 @@ public class ScheduleService {
                 prepared.getZone(), ScheduleState.SCHEDULED.name(), null, 0, 0, null, "等待执行", List.of(), 0,
                 executionWorkspace, null, prepared.getModelProfileId(), prepared.getReasoningEffort());
             repository.insert(createdTask);
+            // 新增成功返回空，调用方据此区分本次创建和复用了已有任务。
             return null;
         } catch (RuntimeException e) {
             sessions.delete(target.id());

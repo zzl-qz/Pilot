@@ -89,6 +89,7 @@ public class SessionQueueController {
         return buildQueueResponse(id, runStarter, attachments);
     }
 
+    /** 删除时同时核对位置和队列版本，排在前面的消息可能刚被取走。 */
     @DeleteMapping("/{id}/queue/{index}")
     public QueueResponse removeQueued(@PathVariable String id, @PathVariable int index,
         @RequestParam(required = false) String revision) {
@@ -98,6 +99,7 @@ public class SessionQueueController {
         return buildQueueResponse(id, runStarter, attachments);
     }
 
+    /** 从队列里挑一条引导当前任务，运行编号和队列版本都要对得上。 */
     @PostMapping("/{id}/queue/{index}/steer")
     public QueueResponse steerQueued(@PathVariable String id, @PathVariable int index,
         @RequestBody QueueSteerRequest request) {
@@ -109,6 +111,7 @@ public class SessionQueueController {
         return buildQueueResponse(id, runStarter, attachments);
     }
 
+    /** 根据同一批消息生成显示列表和版本号，方便后续操作核对队列是否变化。 */
     static QueueResponse buildQueueResponse(String sessionId, RunStarter runStarter, AttachmentService attachments) {
         List<RunStarter.QueuedMessage> messages = runStarter.queuedMessages(sessionId);
         List<QueueEntry> entries = messages.stream()
@@ -117,6 +120,7 @@ public class SessionQueueController {
             runStarter.queueWaitingReason(sessionId));
     }
 
+    /** 把排队时保存的附件和验收要求还原成页面能预览的内容。 */
     private static QueueEntry toQueueEntry(String sessionId, RunStarter.QueuedMessage message,
         AttachmentService attachments) {
         List<AttachmentService.DisplayAttachment> displayAttachments = attachments == null ? List.of()

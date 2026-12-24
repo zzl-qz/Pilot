@@ -50,6 +50,7 @@ public class ScheduleRepository {
             r -> mapper.readValue(r.getString(1), ScheduledTask.class), "读取定时任务失败");
     }
 
+    /** 同一个计划编号只能首次写入，已存在的轮次不能被新数据重置。 */
     public synchronized void insert(ScheduledTask task) {
         Checks.isNotNull(task, "task 不能为空");
         if (store == null) {
@@ -64,6 +65,7 @@ public class ScheduleRepository {
         }, "保存定时任务失败");
     }
 
+    /** 只允许从读到的版本更新到下一版，返回失败说明中途有人先改了计划。 */
     public synchronized boolean replace(ScheduledTask old, ScheduledTask next) {
         Checks.isNotNull(old, "old 不能为空");
         Checks.isNotNull(next, "next 不能为空");

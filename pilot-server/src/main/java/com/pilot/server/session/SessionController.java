@@ -54,6 +54,7 @@ public class SessionController {
     private final SessionLifecycleHelper lifecycle; // 会话生命周期与配置协作器
     private final SessionRunCoordinator runs; // 消息发送与运行调度协作器
 
+    /** 会话本身的操作和在会话里发起的一次运行分开处理。 */
     public SessionController(SessionService sessions, RunStarter runStarter, WorkspaceService workspaces,
         EffectivePermissionResolver permissions, AgentProperties agentProperties, PlanRepository plans,
         AttachmentService attachments, ProjectRepository projects, SessionCleanupService cleanup, SkillService skills,
@@ -69,6 +70,7 @@ public class SessionController {
         this.cleanup = Checks.isNotNull(cleanup, "cleanup 不能为空");
         Checks.isNotNull(skills, "skills 不能为空");
         Checks.isNotNull(conversations, "conversations 不能为空");
+        // 改目录和删除交给会话管理，准备消息、附件和启动任务交给运行入口。
         this.lifecycle = new SessionLifecycleHelper(sessions, runStarter, workspaces, permissions, agentProperties,
             projects, cleanup, conversations);
         this.runs = new SessionRunCoordinator(sessions, runStarter, agentProperties, attachments, cleanup, skills,

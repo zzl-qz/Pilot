@@ -91,6 +91,7 @@ class AppearanceBackgroundStorage {
         }
     }
 
+    /** 读图片格式前先拦住空文件和过大的上传，超限和格式错误分别提示。 */
     private static byte[] validateUploadBytes(UploadPayload payload) {
         if (payload == null || payload.bytes() == null || payload.bytes().length == 0) {
             throw new IllegalArgumentException("上传的背景图片为空：expected non-empty PNG/JPEG/WebP/GIF");
@@ -102,6 +103,7 @@ class AppearanceBackgroundStorage {
         return payload.bytes();
     }
 
+    /** 文件名可以随便改，真正的图片格式和尺寸要从内容里读。 */
     private static ImageFiles.Inspection inspectUploadImage(byte[] bytes) {
         ImageFiles.Inspection inspection = ImageFiles.inspect(bytes);
         Checks.isTrue(inspection.valid(), "不支持或损坏的背景图片：" + inspection.reason());
@@ -116,6 +118,7 @@ class AppearanceBackgroundStorage {
         return inspection;
     }
 
+    /** 先写临时文件，全部写完再替换背景图，中途失败也要清理临时文件。 */
     private void writeAtomically(String fileName, byte[] bytes) {
         Path tempFile = appearanceDirectory.resolve(fileName + ".tmp");
         Path targetFile = appearanceDirectory.resolve(fileName);
@@ -130,6 +133,7 @@ class AppearanceBackgroundStorage {
         }
     }
 
+    /** 优先一次替换旧图片，文件系统不支持时再用普通的覆盖移动。 */
     private static void moveReplacing(Path source, Path target) throws IOException {
         try {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -138,6 +142,7 @@ class AppearanceBackgroundStorage {
         }
     }
 
+    /** 只清理由背景上传生成的旧文件，保留当前正在用的那一张。 */
     private void deleteOtherBackgroundFiles(String keepFileName) {
         if (!Files.isDirectory(appearanceDirectory)) {
             return;
@@ -145,6 +150,7 @@ class AppearanceBackgroundStorage {
         try (Stream<Path> entries = Files.list(appearanceDirectory)) {
             entries.filter(Files::isRegularFile).forEach(entry -> {
                 String name = entry.getFileName().toString();
+                // 外观目录可能还放了别的资源，不能直接清空目录。
                 if (name.startsWith("background-") && !name.equals(keepFileName)) {
                     deleteFileQuietly(entry);
                 }
@@ -154,6 +160,7 @@ class AppearanceBackgroundStorage {
         }
     }
 
+    /** 上传文件名可能带完整路径，只留下最后一段用于显示。 */
     private static String sanitizeDisplayName(String rawName, String extension) {
         if (rawName == null || rawName.isBlank()) {
             return "background." + extension;

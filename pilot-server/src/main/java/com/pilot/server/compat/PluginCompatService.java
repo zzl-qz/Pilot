@@ -100,6 +100,7 @@ public class PluginCompatService {
         return new Report(Instant.now(), workspace.toString(), counts(items), List.copyOf(items), markdown(items));
     }
 
+    /** 只对照当前工作区的信任记录，不为检查兼容性临时启动服务。 */
     private List<Item> mcpItems(Path workspace) {
         McpManager manager = mcpManager == null ? null : mcpManager.getIfAvailable();
         if (manager == null || manager.trustStore() == null) {
@@ -114,6 +115,7 @@ public class PluginCompatService {
         return items;
     }
 
+    /** 先比对启动命令，再看以前批准过的工具有没有变更或消失。 */
     private Item inspectMcpServer(Path workspace, McpManager manager, McpTrustStore trustStore,
         McpServerConfig config) {
         String name = config.name();
@@ -159,6 +161,7 @@ public class PluginCompatService {
         return new Item("mcp", name, "workspace", status, reason, details);
     }
 
+    /** 只检查外部技能，连加载都没通过的也给用户列出来。 */
     private List<Item> skillItems(Path workspace, Set<String> toolNames) {
         if (skills == null || !skills.enabled()) {
             return List.of();
@@ -179,6 +182,7 @@ public class PluginCompatService {
         return items;
     }
 
+    /** 区分整个技能不能用和仅有部分功能受影响这两种情况。 */
     private Item inspectSkill(SkillManifest manifest, Set<String> toolNames) {
         List<String> details = new ArrayList<>();
         boolean broken = false;
@@ -206,6 +210,7 @@ public class PluginCompatService {
             contractRefs(manifest.requires(), manifest.requiresOptional()));
     }
 
+    /** 老技能没声明依赖时，从它允许调用的工具里找可能缺的那几个。 */
     private static boolean collectMissingAllowedTools(SkillManifest manifest, Set<String> toolNames,
         List<String> details) {
         if (!manifest.requires().isEmpty() || !manifest.requiresOptional().isEmpty() || manifest.allowedTools() == null) {
@@ -226,6 +231,7 @@ public class PluginCompatService {
         return List.copyOf(all);
     }
 
+    /** 钩子配置即使能读出来，也可能已经匹配不到任何工具。 */
     private List<Item> hookItems(Path workspace, Set<String> toolNames) {
         Hooks hooks = Hooks.load(workspace);
         List<Item> items = new ArrayList<>();
@@ -261,6 +267,7 @@ public class PluginCompatService {
         return names == null || names.isEmpty() ? FALLBACK_TOOL_NAMES : names;
     }
 
+    /** 没指定工具时都能匹配，指定了就忽略大小写核对当前工具名。 */
     private static boolean matchesTool(Set<String> toolNames, String declared) {
         if (declared == null || declared.isBlank()) {
             return true;
@@ -269,6 +276,7 @@ public class PluginCompatService {
         return toolNames.stream().anyMatch(name -> name.equalsIgnoreCase(stripped));
     }
 
+    /** 优先按会话自己的工作区检查插件，找不到会话配置时使用默认目录。 */
     private Path workspaceOf(String sessionId) {
         Session session = sessionId == null ? null : sessions.find(sessionId).orElse(null);
         String configured = session == null ? null : session.workspace();
@@ -276,6 +284,7 @@ public class PluginCompatService {
         return toolFactory.resolve(target);
     }
 
+    /** 只统计认识的状态，汇总数字和明细里的四种标记对应。 */
     private static Counts counts(List<Item> items) {
         int ok = 0;
         int changed = 0;
@@ -285,6 +294,7 @@ public class PluginCompatService {
             if (item.status() == null) {
                 continue;
             }
+            // 明确标成 UNKNOWN 的才算暂时无法判断，缺少状态的直接跳过。
             switch (item.status()) {
                 case OK -> ok++;
                 case CHANGED -> changed++;
@@ -297,6 +307,7 @@ public class PluginCompatService {
         return new Counts(ok, changed, broken, unknown);
     }
 
+    /** 导出表格时转义名称和原因，免得其中的竖线把一列拆成两列。 */
     private static String markdown(List<Item> items) {
         StringBuilder out = new StringBuilder("| 类型 | 名称 | 状态 | 说明 |\n| --- | --- | --- | --- |\n");
         for (Item item : items) {

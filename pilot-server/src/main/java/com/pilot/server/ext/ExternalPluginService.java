@@ -186,6 +186,7 @@ public class ExternalPluginService implements AutoCloseable {
             if (dir == null) {
                 continue;
             }
+            // 同一目录可能有几种写法，先统一成绝对路径，别把一个插件启动两次。
             Path normalized = dir.toAbsolutePath().normalize();
             Path manifest = normalized.resolve("manifest.json");
             if (!Files.isRegularFile(manifest) || !discoveredBundleToolDirs.add(normalized)) {
@@ -226,6 +227,7 @@ public class ExternalPluginService implements AutoCloseable {
         host.close();
     }
 
+    /** 对照现在启用的插件包，把失效的工具撤下，再给这次会话列出可用工具。 */
     private void reconcileBundleTools(Path workspace, Set<String> allowed) {
         String wsKey = PluginTrustStore.workspaceKey(workspace);
         Set<String> expectedWorkspace = new LinkedHashSet<>();
@@ -250,6 +252,7 @@ public class ExternalPluginService implements AutoCloseable {
         allowed.addAll(expectedWorkspace);
     }
 
+    /** 工作区自带的工具先核对清单，用户没批准就不能启动。 */
     private void collectBundleTools(Path workspace, PluginBundle bundle, Set<String> expectedWorkspace,
         Set<String> expectedUser) {
         boolean workspaceScoped = PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope());
@@ -264,6 +267,7 @@ public class ExternalPluginService implements AutoCloseable {
         }
     }
 
+    /** 对比两次发现的插件，已移出当前工作区的还要确认其他地方没在用才能卸载。 */
     private void unloadStaleWorkspacePlugins(Set<String> previousWorkspace, Set<String> expectedWorkspace) {
         if (previousWorkspace == null) return;
         for (String stale : previousWorkspace) {
@@ -272,15 +276,18 @@ public class ExternalPluginService implements AutoCloseable {
         }
     }
 
+    /** 加载失败也记下原因，其他插件还能接着加载。 */
     private String loadManifestEntry(Path manifest, Path workdir, String label) {
         try {
             PluginHost.LoadedPlugin loaded = host.loadFromManifest(manifest, workdir);
             String pluginId = loaded.getManifest().getId();
+            // 这次加载成功了，清掉同一插件上次留下的报错。
             loadErrors.remove(pluginId);
             log.info("已加载{}{}@{}（{} 个工具）", label, pluginId, loaded.getManifest().getVersion(),
                 loaded.getTools().size());
             return pluginId;
         } catch (IOException | RuntimeException e) {
+            // 清单都没读出来时可能还不知道插件名，先用目录名记错。
             String key = workdir.getFileName().toString();
             loadErrors.put(key, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             log.warn("加载{}失败（{}）：{}", label, manifest, e.getMessage());
@@ -288,6 +295,7 @@ public class ExternalPluginService implements AutoCloseable {
         }
     }
 
+    /** 只认可当前工作区批准过的这份清单，内容变了就需要重新确认。 */
     private boolean isTrustedWorkspaceManifest(Path workspace, String bundleId, Path manifest) {
         try {
             String fingerprint = PluginTrustStore.fingerprint(manifest);
@@ -303,6 +311,7 @@ public class ExternalPluginService implements AutoCloseable {
         }
     }
 
+    /** 目录以前扫到过，里面的工具进程却可能已经退出了。 */
     private String ensureBundleToolLoaded(Path normalizedDir, Path manifest) {
         if (discoveredBundleToolDirs.add(normalizedDir)) {
             return loadManifestEntry(manifest, normalizedDir, "插件包外部工具 ");
@@ -318,6 +327,7 @@ public class ExternalPluginService implements AutoCloseable {
         }
     }
 
+    /** 其他工作区或全局配置还在用同一个插件时，保留它的进程。 */
     private void unloadIfUnused(String pluginId) {
         if (globalPluginIds.contains(pluginId) || userBundlePluginIds.contains(pluginId)) {
             return;

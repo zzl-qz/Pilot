@@ -54,6 +54,7 @@ public class JdbcSessionRepository implements SessionRepository {
             statement -> statement.setString(1, sessionId), "更新历史版本失败");
     }
 
+    /** 新会话还没产生事件，序号从零起，第一次活动时间就用创建时间。 */
     @Override
     public Session create(String sessionId, String title, String workspace, Instant createdAt, String projectId,
         boolean isBlank, String parentSessionId) {
@@ -61,6 +62,7 @@ public class JdbcSessionRepository implements SessionRepository {
             "INSERT INTO sessions (id, title, workspace, created_at, status, sequence, project_id, "
                 + "is_blank, archived, parent_session_id, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?)",
             statement -> {
+                // 两个时间字段复用相同的写法，列表按时间文本排序时才能对得上。
                 String canonical = SqliteStore.canonicalInstant(createdAt);
                 statement.setString(1, sessionId);
                 statement.setString(2, title);
@@ -105,6 +107,7 @@ public class JdbcSessionRepository implements SessionRepository {
             "读取会话列表失败");
     }
 
+    /** 项目编号为空时只查未归类会话，不能把所有项目都列出来。 */
     @Override
     public List<Session> listByProject(String projectId) {
         if (projectId == null) {
@@ -140,6 +143,7 @@ public class JdbcSessionRepository implements SessionRepository {
         }, "重命名会话失败: " + sessionId) > 0;
     }
 
+    /** 在写入时再确认用户没有手动改过标题，避免自动命名覆盖刚提交的新名字。 */
     @Override
     public boolean autoRename(String sessionId, String title) {
         return store.update("UPDATE sessions SET title = ? WHERE id = ? AND title_manual = 0", statement -> {
@@ -148,6 +152,7 @@ public class JdbcSessionRepository implements SessionRepository {
         }, "自动命名失败: " + sessionId) > 0;
     }
 
+    /** 置顶和未读可以分开改，没传的那个标记保留原值。 */
     @Override
     public boolean updatePreferences(String sessionId, Boolean pinned, Boolean unread) {
         return store.update(
@@ -159,6 +164,7 @@ public class JdbcSessionRepository implements SessionRepository {
             }, "更新会话标记失败: " + sessionId) > 0;
     }
 
+    /** 只允许把活动时间往后推，异步回来的旧事件不能让会话排到后面。 */
     @Override
     public boolean touch(String sessionId, Instant timestamp) {
         String canonical = SqliteStore.canonicalInstant(timestamp);
@@ -169,6 +175,7 @@ public class JdbcSessionRepository implements SessionRepository {
         }, "更新会话活动时间失败: " + sessionId) > 0;
     }
 
+    /** 消息块、事件和会话记录一起删，中途出错要一起退回去。 */
     @Override
     public boolean delete(String sessionId) {
         return store.inTransaction(connection -> {
@@ -232,6 +239,7 @@ public class JdbcSessionRepository implements SessionRepository {
         return eventStore.append(sessionId, runId, timestamp, event, status);
     }
 
+    /** 连分叉时的标题一起保留，原会话之后改名或删除也能看出来源。 */
     @Override
     public boolean updateForkOrigin(String sessionId, String forkedFromSessionId, long forkedAtSequence,
         String forkedFromTitle) {
@@ -253,6 +261,7 @@ public class JdbcSessionRepository implements SessionRepository {
         }, "更新随手会话标记失败: " + sessionId) > 0;
     }
 
+    /** 把数据库中的标记和时间还原为会话属性，分清侧边会话和从历史创建的分支。 */
     private static Session map(ResultSet rows) throws SQLException {
         return new Session(rows.getString("id"), rows.getString("title"), Instant.parse(rows.getString("created_at")),
             SessionStatus.valueOf(rows.getString("status")), rows.getString("workspace"), rows.getString("project_id"),

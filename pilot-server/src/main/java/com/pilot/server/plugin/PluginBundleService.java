@@ -33,6 +33,7 @@ public class PluginBundleService {
         this.agentProperties = Checks.isNotNull(agentProperties, "AgentProperties 不能为空");
     }
 
+    /** 优先用用户指定的插件目录，再看是否单独设置了数据目录，最后用用户主目录。 */
     private static Path resolveUserPluginsRoot(PilotDataDir dataDir) {
         String fromEnv = System.getenv("PILOT_PLUGINS_DIR");
         if (fromEnv != null && !fromEnv.isBlank()) {

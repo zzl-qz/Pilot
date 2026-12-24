@@ -50,6 +50,7 @@ public class VerificationPolicyService {
                 false);
         }
 
+        /** 根据项目要求重新判断能否完成，未指定匹配方式时默认要求所有检查都通过。 */
         public PolicyReport {
             requirement = "any".equals(requirement) ? "any" : "all";
             required = Copies.list(required);
@@ -142,6 +143,7 @@ public class VerificationPolicyService {
                 continue;
             }
             String command = normalizeCommand(check);
+            // 只有明确记录退出码为零才算通过，其余情况要撤掉这条命令先前的通过记录。
             if (EXIT_ZERO.matcher(check.strip()).matches()) {
                 commands.add(command);
             } else {
@@ -155,6 +157,7 @@ public class VerificationPolicyService {
         return VerificationCheck.commandKey(Texts.oneLine(value, Integer.MAX_VALUE));
     }
 
+    /** 优先读取项目根目录下的策略，找不到时才查隐藏目录。 */
     private Path policyFile(Path workspace) {
         if (workspace == null || !Files.isDirectory(workspace)) {
             return null;
@@ -167,6 +170,7 @@ public class VerificationPolicyService {
         return Files.isRegularFile(hidden) ? hidden : null;
     }
 
+    /** 读取项目里的校验要求，出错时把原因带回去，避免按未配置策略处理。 */
     private Parsed parse(Path file) {
         String text;
         try {
@@ -180,6 +184,7 @@ public class VerificationPolicyService {
 
         Object loaded;
         try {
+            // 规则来自工作区，限制别名和嵌套层数，防止很小的文件展开后占用过多内存。
             LoaderOptions options = new LoaderOptions();
             options.setAllowDuplicateKeys(false);
             options.setMaxAliasesForCollections(20);
@@ -207,6 +212,7 @@ public class VerificationPolicyService {
         return parseCompletion(root.get("completion"), rules);
     }
 
+    /** 读出完成任务需要通过几项检查，以及是否允许跳过这道检查。 */
     private Parsed parseCompletion(Object completion, List<Rule> rules) {
         if (completion == null) return new Parsed(List.copyOf(rules), "all", false, "");
         if (!(completion instanceof Map<?, ?> map)) return Parsed.error("completion 必须是字段映射");
@@ -225,9 +231,11 @@ public class VerificationPolicyService {
         return "all".equals(value) || "any".equals(value) ? value : null;
     }
 
+    /** 把不同写法的检查命令整理成路径和命令的对应关系。 */
     private String parseChecks(Object checks, List<Rule> rules) {
         if (checks == null) return "";
         if (checks instanceof Map<?, ?> map) return parseChecksMap(map, rules);
+        // 单独写一条命令或一个列表时没有指定路径，工作区里的任意改动都适用。
         if (checks instanceof List<?> list) {
             List<String> commands = commands(list);
             if (commands.isEmpty()) return "checks 列表不能为空";
@@ -241,6 +249,7 @@ public class VerificationPolicyService {
         return "checks 必须是路径到命令的映射，或命令列表";
     }
 
+    /** 逐条检查路径和命令，发现空命令时指出对应的路径，方便直接改配置。 */
     private String parseChecksMap(Map<?, ?> map, List<Rule> rules) {
         for (Map.Entry<?, ?> entry : map.entrySet()) {
             String pattern = String.valueOf(entry.getKey()).strip();
@@ -257,6 +266,7 @@ public class VerificationPolicyService {
         return "";
     }
 
+    /** 一条命令也可以单独写成字符串，统一整理成列表并去掉空项。 */
     private static List<String> commands(Object value) {
         if (value == null) return List.of();
         if (value instanceof String text) return text.isBlank() ? List.of() : List.of(text.strip());
@@ -270,6 +280,7 @@ public class VerificationPolicyService {
         return List.copyOf(result);
     }
 
+    /** 去掉开头多余的点和斜杠，让同一文件在不同系统上的写法能匹配同一条规则。 */
     private static List<String> normalizePaths(List<String> files) {
         if (files == null) {
             return List.of();
@@ -288,6 +299,7 @@ public class VerificationPolicyService {
         if (pattern == null || path == null) {
             return false;
         }
+        // 规则和文件名都换成相同的分隔符，再去掉相对路径前缀。
         String glob = pattern.replace('\\', '/').strip();
         String target = path.replace('\\', '/').strip();
         while (glob.startsWith("./")) {
@@ -302,9 +314,11 @@ public class VerificationPolicyService {
         if ("*".equals(glob) || "**".equals(glob)) {
             return true;
         }
+        // 只写目录名也能匹配下面的文件，目录名后要有斜杠，避免把 src2 算进 src。
         if (glob.indexOf('*') < 0 && glob.indexOf('?') < 0) {
             return target.equals(glob) || target.startsWith(glob.endsWith("/") ? glob : glob + "/");
         }
+        // 只把星号和问号当作通配符，文件名里的点或括号仍按原字符匹配。
         StringBuilder regex = new StringBuilder("^");
         for (int index = 0; index < glob.length(); index++) {
             char character = glob.charAt(index);
@@ -320,6 +334,7 @@ public class VerificationPolicyService {
         return target.matches(regex.toString());
     }
 
+    /** 一个星号只匹配当前这层，两个可以跨目录，后面接斜杠时也允许少这一层。 */
     private static int appendGlobStar(String glob, int index, StringBuilder regex) {
         if (index + 1 >= glob.length() || glob.charAt(index + 1) != '*') {
             regex.append("[^/]*");

@@ -71,6 +71,7 @@ public class RuntimeMirrors {
         throw new IllegalArgumentException(property + " 必须是无凭据、查询参数和片段的 HTTP(S) 地址");
     }
 
+    /** 镜像地址只能填服务入口，不接收带用户凭据、查询参数或片段的地址。 */
     private static String parseHttpEndpoint(String configured) {
         if (configured == null) return null;
         try {

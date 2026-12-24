@@ -61,6 +61,7 @@ final class McpConnectivityDiagnostics {
             systemEnv == null ? Map.of() : systemEnv);
     }
 
+    /** 连远程服务器前先查地址格式，并排除云主机内部的元数据地址。 */
     private static String preflightRemote(McpServerConfig config) {
         String urlError = McpServerConfig.validateRemoteUrl(config.url());
         if (urlError != null) return McpSecretRedactor.scrubDiagnosticText(urlError, config.url());
@@ -110,7 +111,9 @@ final class McpConnectivityDiagnostics {
         return McpSecretRedactor.scrubDiagnosticText(cleaned, rawUrl);
     }
 
+    /** 分清远端已经回了错误，还是请求在证书校验或域名解析时就失败了。 */
     private static String classifyRemoteNetworkError(Throwable cause, String combined, String lower, String rawUrl) {
+        // 有 HTTP 状态码时按服务端给出的原因提示，别笼统说网络不通。
         String httpHint = classifyRemoteHttpStatus(combined, lower.contains("oauth"));
         if (httpHint != null) return McpSecretRedactor.scrubDiagnosticText(httpHint, rawUrl);
         if (hasCause(cause, SSLException.class) || lower.contains("sslhandshake") || lower.contains("pkix path")
@@ -118,6 +121,7 @@ final class McpConnectivityDiagnostics {
             || lower.contains("handshake_failure") || lower.contains("javax.net.ssl")) {
             return "远程 MCP HTTPS 证书校验失败（TLS 握手异常）：请检查目标站点证书链、系统时间或本机代理证书配置";
         }
+        // 不同系统对同一种域名解析失败有不同的报错文字。
         if (hasCause(cause, UnknownHostException.class) || hasCause(cause, UnresolvedAddressException.class)
             || lower.contains("unknownhost") || lower.contains("unresolvedaddress")
             || lower.contains("nodename nor servname") || lower.contains("name or service not known")
@@ -127,7 +131,9 @@ final class McpConnectivityDiagnostics {
         return null;
     }
 
+    /** 本地进程没能启动时，区分缺程序、没权限和商店占位程序。 */
     private static String classifyLocalProcessError(String combined, String lower) {
+        // Windows 可能找得到命令，打开却只跳转应用商店，单独提示用户安装。
         if (lower.contains("python was not found") || lower.contains("microsoft store") || lower.contains("error=1920")
             || combined.contains("应用商店")) {
             return "无法启动 MCP 服务器：命中了 Windows 应用商店占位程序（实际运行时未安装），请在系统安装完整的对应运行时并配置到 PATH，或改用绝对路径";
@@ -151,16 +157,19 @@ final class McpConnectivityDiagnostics {
         return humanizeError(failure, null, config);
     }
 
+    /** 按将来启动子进程时用的路径检查命令，这一步不实际启动服务。 */
     private static String preflightStdio(McpServerConfig config, Path workspace, boolean windows, String bundledBinPath,
         Map<String, String> systemEnv) {
         String command = config.command() == null ? "" : config.command().strip();
         if (command.isEmpty()) {
             return "无法启动 MCP 服务器（" + config.name() + "）：缺少 command 配置";
         }
+        // 配了具体路径就只检查那个位置，不能被 PATH 里的同名程序掩盖。
         if (command.contains("/") || command.contains("\\")) {
             return preflightExplicitCommandPath(config, command, workspace, windows, systemEnv);
         }
 
+        // 只有命令名时才展开搜索目录和可能的文件后缀。
         List<Path> searchDirs = searchDirectories(bundledBinPath, config.env(), systemEnv, windows);
         String[] candidateNames = candidateNames(command, config.env(), systemEnv, windows);
         boolean found = ExecutablePath.candidates(searchDirs.stream(), candidateNames)
@@ -172,6 +181,7 @@ final class McpConnectivityDiagnostics {
             + "\"；" + missingCommandHint(command, windows));
     }
 
+    /** 区分路径写错、文件不存在、填成目录和缺执行权限。 */
     private static String preflightExplicitCommandPath(McpServerConfig config, String command, Path workspace,
         boolean windows, Map<String, String> systemEnv) {
         Path target;
@@ -180,9 +190,11 @@ final class McpConnectivityDiagnostics {
         } catch (InvalidPathException e) {
             return "无法启动 MCP 服务器（" + config.name() + "）：命令路径格式无效，请检查配置的 command";
         }
+        // 相对路径以当前工作区为准，不能从 Pilot 进程的启动目录算起。
         if (!target.isAbsolute() && workspace != null) {
             target = workspace.resolve(target).normalize();
         }
+        // Windows 下没写后缀也可能找得到，先试完允许的扩展名。
         target = resolveWindowsTargetIfMissing(target, config.env(), systemEnv, windows);
         if (!Files.exists(target)) {
             return McpSecretRedactor
@@ -205,6 +217,7 @@ final class McpConnectivityDiagnostics {
         return resolved == null ? target : resolved;
     }
 
+    /** 只在用户指定的目录里补试 Windows 可执行文件后缀。 */
     private static Path resolveWindowsPathWithPathext(Path target, Map<String, String> configEnv,
         Map<String, String> systemEnv) {
         Path parent = target.getParent();
@@ -221,6 +234,7 @@ final class McpConnectivityDiagnostics {
         return null;
     }
 
+    /** 按自带工具、服务器配置、系统环境的顺序查找，同一目录只查一次。 */
     private static List<Path> searchDirectories(String bundledBinPath, Map<String, String> configEnv,
         Map<String, String> systemEnv, boolean windows) {
         Set<Path> unique = new LinkedHashSet<>();
@@ -232,6 +246,7 @@ final class McpConnectivityDiagnostics {
         return List.copyOf(unique);
     }
 
+    /** 按目标平台拆开 PATH，忽略多余引号和无效片段。 */
     private static void addPathEntries(Set<Path> target, String pathList, boolean windows) {
         if (pathList == null || pathList.isBlank()) {
             return;
@@ -253,11 +268,13 @@ final class McpConnectivityDiagnostics {
         }
     }
 
+    /** Windows 下用户只写了命令名时，把可能实际启动的文件名列出来。 */
     private static String[] candidateNames(String command, Map<String, String> configEnv, Map<String, String> systemEnv,
         boolean windows) {
         if (!windows) {
             return new String[] {command};
         }
+        // 优先用服务器自己的 PATHEXT，没配再看系统环境。
         String pathext = lookupIgnoreCase(configEnv, "PATHEXT");
         if (pathext == null || pathext.isBlank()) {
             pathext = lookupIgnoreCase(systemEnv, "PATHEXT");
@@ -276,12 +293,14 @@ final class McpConnectivityDiagnostics {
             }
             extensions.add(ext.toLowerCase(Locale.ROOT));
         }
+        // 已有可执行后缀的命令不能再拼一遍扩展名。
         String lower = command.toLowerCase(Locale.ROOT);
         for (String ext : extensions) {
             if (lower.endsWith(ext)) {
                 return new String[] {command};
             }
         }
+        // 按扩展名的配置顺序尝试，最后保留原名。
         List<String> names = new ArrayList<>(extensions.size() + 1);
         for (String ext : extensions) {
             names.add(command + ext);
@@ -290,6 +309,7 @@ final class McpConnectivityDiagnostics {
         return names.toArray(String[]::new);
     }
 
+    /** Windows 环境变量名的大小写可能和查询时不一样。 */
     private static String lookupIgnoreCase(Map<String, String> env, String key) {
         if (env == null || env.isEmpty()) {
             return null;
@@ -302,6 +322,7 @@ final class McpConnectivityDiagnostics {
         return null;
     }
 
+    /** 这里只判断有没有可能启动，真正运行时仍可能发现是商店占位程序。 */
     private static boolean isLaunchableFile(Path candidate, boolean windows) {
         try {
             if (windows) {
@@ -321,6 +342,7 @@ final class McpConnectivityDiagnostics {
         return name.endsWith(".exe") || name.endsWith(".cmd") || name.endsWith(".bat") || name.endsWith(".com");
     }
 
+    /** 根据缺少的命令告诉用户该装哪个工具，先去掉 Windows 文件后缀再匹配。 */
     private static String missingCommandHint(String command, boolean windows) {
         String base = command.toLowerCase(Locale.ROOT);
         if (base.endsWith(".exe") || base.endsWith(".cmd") || base.endsWith(".bat")) {
@@ -336,12 +358,14 @@ final class McpConnectivityDiagnostics {
         };
     }
 
+    /** 同一个 HTTP 状态码，取令牌失败和访问工具失败需要检查的地址不同。 */
     private static String classifyRemoteHttpStatus(String text, boolean oauth) {
         Matcher matcher = HTTP_STATUS.matcher(text);
         if (!matcher.find()) {
             return null;
         }
         String code = matcher.group(1);
+        // 取令牌这一步还没访问 MCP 服务，先引导用户检查授权配置。
         if (oauth) {
             return switch (code) {
                 case "401", "403" -> "远程 MCP OAuth 认证失败（HTTP " + code + "）：请检查 oauth.clientId、clientSecret 与 scope 配置";
@@ -359,6 +383,7 @@ final class McpConnectivityDiagnostics {
         };
     }
 
+    /** 外层异常可能只写了连接失败，往内找具体原因，相同信息只显示一次。 */
     private static String collectDiagnosticText(String rawMessage, Throwable cause) {
         StringBuilder sb = new StringBuilder();
         if (rawMessage != null && !rawMessage.isBlank()) {
@@ -374,6 +399,7 @@ final class McpConnectivityDiagnostics {
         return sb.toString();
     }
 
+    /** 最多往里查十二层，避免异常互相引用时一直查下去。 */
     private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
         Throwable cursor = error;
         for (int depth = 0; cursor != null && depth < 12; depth++, cursor = cursor.getCause()) {
@@ -384,6 +410,7 @@ final class McpConnectivityDiagnostics {
         return false;
     }
 
+    /** 提示里保留具体错误，去掉堆栈行和开头的异常类名。 */
     private static String stripJavaNoise(String text) {
         if (text == null || text.isBlank()) {
             return "";

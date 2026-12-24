@@ -22,6 +22,7 @@ public class InMemorySettingsStore implements SettingsStore {
         saveAll(Map.of(key, value));
     }
 
+    /** 在副本上合并这一批设置，全部有效后再让读者看到新值。 */
     @Override
     public synchronized void saveAll(Map<String, String> updates) {
         if (updates == null || updates.isEmpty()) {

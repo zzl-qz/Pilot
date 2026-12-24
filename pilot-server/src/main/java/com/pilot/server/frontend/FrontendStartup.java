@@ -71,6 +71,7 @@ public final class FrontendStartup {
         return SourceLayout.isDevelopmentLocation(location);
     }
 
+    /** 开发机先用 PATH 里的 Node，找不到再试项目自带的版本。 */
     private static Path findNode(Path root) {
         String executable = HostOs.isWindows() ? "node.exe" : "node";
         Path bundled = SourceLayout.bundledRuntime(root).resolve("node");

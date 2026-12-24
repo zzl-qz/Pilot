@@ -63,6 +63,7 @@ public class GlobalApiExceptionHandler {
         return response(HttpStatus.PAYLOAD_TOO_LARGE, "上传内容超过大小限制");
     }
 
+    /** 区分用户请求的资源不存在和代码误取了空值，后者要留下堆栈方便排查。 */
     @ExceptionHandler(NoSuchElementException.class)
     public ResponseEntity<Map<String, Object>> missingElement(NoSuchElementException exception) {
         if ("No value present".equals(exception.getMessage())) {
@@ -72,11 +73,14 @@ public class GlobalApiExceptionHandler {
         return response(HttpStatus.NOT_FOUND, fallbackMessage(exception.getMessage(), "请求的资源不存在"));
     }
 
+    /** 同样是状态异常，数据冲突可以让用户重试，数据库出错得按服务故障处理。 */
     @ExceptionHandler({SessionService.HistoryChangedException.class, IllegalStateException.class})
     public ResponseEntity<Map<String, Object>> conflict(RuntimeException exception) {
+        // 事件流可能已经发了一半，这时插一段 JSON 会破坏客户端正在读的消息。
         if (isEventStreamOrCommitted(currentResponse())) {
             return null;
         }
+        // 保留冲突码和具体字段，页面才知道哪份数据需要刷新。
         if (exception instanceof StructuredConflict structured) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", HttpStatus.CONFLICT.value());
@@ -89,6 +93,7 @@ public class GlobalApiExceptionHandler {
             }
             return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
         }
+        // 数据库的原始报错只记在服务端，别把 SQL 细节带出去。
         if (hasCause(exception, SQLException.class)) {
             log.error("数据库操作异常", exception);
             return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
@@ -109,6 +114,7 @@ public class GlobalApiExceptionHandler {
         return response(HttpStatus.SERVICE_UNAVAILABLE, fallbackMessage(message, "存储或文件操作失败，请稍后重试"));
     }
 
+    /** 参数转换可能把原来的 HTTP 异常包在里面，先找出它指定的状态码。 */
     @ExceptionHandler({MethodArgumentTypeMismatchException.class, MissingServletRequestParameterException.class,
         HttpMessageNotReadableException.class, MethodArgumentNotValidException.class})
     public ResponseEntity<Map<String, Object>> malformedRequest(Exception exception) {
@@ -132,6 +138,7 @@ public class GlobalApiExceptionHandler {
         // SSE/长连接对端主动断开或异步超时，不向 text/event-stream 写 JSON 响应体也不刷异常堆栈
     }
 
+    /** 响应写到一半失败时，先看还能不能切回普通的 JSON 报错。 */
     @ExceptionHandler(HttpMessageNotWritableException.class)
     public ResponseEntity<Map<String, Object>> messageNotWritable(HttpMessageNotWritableException exception,
         HttpServletResponse response) {
@@ -144,6 +151,7 @@ public class GlobalApiExceptionHandler {
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
     }
 
+    /** 栈溢出后只返回简短提示，已经发出内容的连接不能再补一份错误响应。 */
     @ExceptionHandler(StackOverflowError.class)
     public ResponseEntity<Map<String, Object>> stackOverflow(StackOverflowError error) {
         if (isEventStreamOrCommitted(currentResponse())) {
@@ -154,6 +162,7 @@ public class GlobalApiExceptionHandler {
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
     }
 
+    /** 业务异常和框架异常都有自己的状态码，实在分不出来才报 500。 */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> fallback(Exception exception) {
         HttpServletResponse current = currentResponse();
@@ -178,6 +187,7 @@ public class GlobalApiExceptionHandler {
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
     }
 
+    /** 子类没单独标状态码时，沿用父类的约定。 */
     private static ApiStatus findApiStatus(Throwable exception) {
         for (Class<?> type = exception.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
             ApiStatus status = type.getAnnotation(ApiStatus.class);
@@ -194,6 +204,7 @@ public class GlobalApiExceptionHandler {
         return buildResponse(code, rawMessage, declared.fallback());
     }
 
+    /** 遇到框架不认识的状态码仍保留原数字，错误说明优先使用业务给出的原因。 */
     private static ResponseEntity<Map<String, Object>> buildResponse(HttpStatusCode code, String rawMessage,
         String customFallback) {
         HttpStatus resolved = HttpStatus.resolve(code.value());
@@ -208,6 +219,7 @@ public class GlobalApiExceptionHandler {
         return attributes instanceof ServletRequestAttributes servlet ? servlet.getResponse() : null;
     }
 
+    /** 事件流即使还没发第一条消息，也已经选好了响应格式。 */
     private static boolean isEventStreamOrCommitted(HttpServletResponse response) {
         if (response == null) {
             return false;
@@ -238,6 +250,7 @@ public class GlobalApiExceptionHandler {
         return message == null || message.isBlank() ? fallback : message;
     }
 
+    /** 普通接口可以返回统一的错误信息，事件流里再写一段 JSON 会打乱消息格式。 */
     private static ResponseEntity<Map<String, Object>> response(HttpStatus status, String message) {
         if (isEventStreamOrCommitted(currentResponse())) {
             return null;

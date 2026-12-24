@@ -21,6 +21,7 @@ public class JdbcRunRepository implements RunRepository {
         this.store = Checks.isNotNull(store, "store 不能为空");
     }
 
+    /** 运行重新进入执行状态时，清掉上次留下的结束时间。 */
     @Override
     public void started(String runId, String sessionId, Instant at) {
         store.update(
@@ -56,6 +57,7 @@ public class JdbcRunRepository implements RunRepository {
             "删除运行记录失败: " + sessionId);
     }
 
+    /** 启动恢复时把上次没有正常结束的运行标为中断，同时返回受影响的会话。 */
     @Override
     public List<InterruptedRun> markInterrupted(Instant at) {
         // 原子事务内先查后改，防止并发新启动的 RUNNING 记录被误标为 INTERRUPTED 却遗漏在返回列表中

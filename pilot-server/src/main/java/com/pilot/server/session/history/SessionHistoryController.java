@@ -165,6 +165,7 @@ public class SessionHistoryController {
         @RequestParam(name = "revision", required = false) Long expectedRevision, HttpServletRequest request,
         HttpServletResponse response) throws IOException {
         SessionLookup.require(sessions, id);
+        // 页面传了起点就从那里接着读，否则沿用浏览器断线前收到的事件号。
         long parsedLastId = parseLastEventId(lastEventId);
         long cursor = Math.max(0L, after != null ? after : parsedLastId);
         long revision = sessions.historyRevision(id);
@@ -180,11 +181,13 @@ public class SessionHistoryController {
                     current.close();
                 }
             }, () -> {
+                // 没有新消息时也要检查历史版本，用户可能在另一个页面做过回退。
                 if (sessions.historyRevision(id) != revision) {
                     finish.run();
                 }
             });
         transport.set(stream);
+        // 旧版本里的序号在新历史里可能指向别的消息，让页面先重新加载。
         if (expectedRevision != null && expectedRevision != revision) {
             sendControl(stream, "stream.reset", id, Map.of("historyRevision", revision));
             stream.finish();
@@ -202,6 +205,7 @@ public class SessionHistoryController {
                 snapshot -> Checks.isTrue(sendControl(stream, "stream.preview", id, snapshot),
                     () -> new IllegalStateException("事件流已关闭")),
                 () -> registered.thenRun(finish));
+            // 注册过程中浏览器可能已经断开，先交出订阅句柄，再检查两端是否还在。
             subscription.set(handle);
             registered.complete(null);
             if (stream.isClosed()) {
@@ -221,11 +225,14 @@ public class SessionHistoryController {
         }
     }
 
+    /** 以指定消息为中心取一页，某一侧不够就从另一侧补齐。 */
     private List<EventEnvelope> fetchAroundPage(String sessionId, long around, int capped) {
         int beforeQuota = Math.max(1, capped / 2);
         int afterQuota = Math.max(0, capped - beforeQuota);
+        // 前半页包含目标本身，后半页从它的下一条开始。
         List<EventEnvelope> head = sessions.eventsPage(sessionId, around + 1, beforeQuota);
         List<EventEnvelope> tail = afterQuota > 0 ? sessions.eventsPageAfter(sessionId, around, afterQuota) : List.of();
+        // 靠近最新消息时后面没那么多条，剩下的名额向前取。
         if (tail.size() < afterQuota && !head.isEmpty() && head.getFirst().sequence() > 1) {
             int extra = afterQuota - tail.size();
             List<EventEnvelope> moreHead = sessions.eventsPage(sessionId, head.getFirst().sequence(), extra);
@@ -235,6 +242,7 @@ public class SessionHistoryController {
             combined.addAll(tail);
             return combined;
         }
+        // 靠近会话开头时反过来向后取，避免第一页只显示半屏。
         if (head.size() < beforeQuota && !tail.isEmpty()) {
             int extra = beforeQuota - head.size();
             List<EventEnvelope> moreTail = sessions.eventsPageAfter(sessionId, tail.getLast().sequence(), extra);
@@ -250,10 +258,12 @@ public class SessionHistoryController {
         return combined;
     }
 
+    /** 一次工具调用可能产生很多事件，按事件数取一页未必能看到完整的几轮对话。 */
     private List<EventEnvelope> expandToMinTurns(String sessionId, List<EventEnvelope> initial, int targetTurns,
         int chunkLimit) {
         List<EventEnvelope> current = initial;
         int boundaries = countTurnBoundaries(current);
+        // 往前补消息也要有上限，避免为了凑够轮数把整段历史都读出来。
         int maxEvents = Math.max(current.size(), MAX_MIN_TURNS_EVENTS);
         while (boundaries < targetTurns && !current.isEmpty() && current.getFirst().sequence() > 1
             && current.size() < maxEvents) {
@@ -262,6 +272,7 @@ public class SessionHistoryController {
             if (older.isEmpty()) {
                 break;
             }
+            // 旧事件放在当前列表前面，轮数只用补算新取的这一段。
             List<EventEnvelope> merged = new ArrayList<>(older.size() + current.size());
             merged.addAll(older);
             merged.addAll(current);
@@ -271,6 +282,7 @@ public class SessionHistoryController {
         return current;
     }
 
+    /** 只数用户发言和运行开始这两类事件，中间的工具结果不算新一轮。 */
     private static int countTurnBoundaries(List<EventEnvelope> events) {
         int count = 0;
         for (EventEnvelope event : events) {
@@ -281,6 +293,7 @@ public class SessionHistoryController {
         return count;
     }
 
+    /** 页面开头落在一轮对话中间时，往前找到最近的起点一并返回。 */
     private List<EventEnvelope> alignToTurnStart(String sessionId, List<EventEnvelope> page) {
         List<EventEnvelope> lookback = sessions.eventsPage(sessionId, page.getFirst().sequence(), MAX_TURN_ALIGN_EXTRA);
         for (int i = lookback.size() - 1; i >= 0; i--) {
@@ -293,10 +306,12 @@ public class SessionHistoryController {
         return page;
     }
 
+    /** 历史页只附上部分已结束运行的文件摘要，完整差异等用户点开再看。 */
     private Map<String, ChangeService.RunChangeReport> collectRunChangeSummaries(List<EventEnvelope> page) {
         RunSnapshotService snapshots = snapshotsProvider.getIfAvailable();
         if (snapshots == null || page.isEmpty()) return Map.of();
         Set<String> runIds = new LinkedHashSet<>();
+        // 同一轮可能留了多条结束事件，只查一次快照。
         for (EventEnvelope event : page) {
             if (event.runId() == null || event.runId().isBlank() || !RUN_END_TYPES.contains(event.type())) continue;
             runIds.add(event.runId());
@@ -304,6 +319,7 @@ public class SessionHistoryController {
         }
         if (runIds.isEmpty()) return Map.of();
         Map<String, ChangeService.RunChangeReport> summaries = new LinkedHashMap<>();
+        // 单独读每轮摘要，缺了快照的那一轮可以跳过。
         for (String runId : runIds) {
             ChangeService.RunChangeReport summary = loadSummaryWithoutDiff(snapshots, runId);
             if (summary != null) summaries.put(runId, summary);
@@ -311,6 +327,7 @@ public class SessionHistoryController {
         return summaries;
     }
 
+    /** 保留文件名和增删行数，去掉可能很长的逐行差异。 */
     private ChangeService.RunChangeReport loadSummaryWithoutDiff(RunSnapshotService snapshots, String runId) {
         try {
             ChangeService.RunChangeReport report = snapshots.changes(runId);
@@ -329,11 +346,13 @@ public class SessionHistoryController {
         }
     }
 
+    /** 关闭连接前告诉页面是历史已变还是事件无法送达，避免无休止地重连。 */
     private void finishStream(AsyncEventStream stream, String id, long revision, EventSubscription subscription) {
         if (stream == null || stream.isClosed()) {
             return;
         }
         try {
+            // 先查历史版本，回退后的旧订阅即使正常结束也要让页面重新加载。
             if (sessions.find(id).isPresent() && sessions.historyRevision(id) != revision) {
                 sendControl(stream, "stream.reset", id, Map.of("historyRevision", sessions.historyRevision(id)));
             } else if (subscription != null && "event_too_large".equals(subscription.closeReason())) {
@@ -351,7 +370,9 @@ public class SessionHistoryController {
             objectMapper.writeValueAsString(Map.of("type", type, "sessionId", id, "payload", payload)));
     }
 
+    /** 历史列表只展示工具输出的简短预览，原始事件留给详情接口。 */
     private Object compactToolEvent(EventEnvelope event) {
+        // 工具结果可能单独成一条事件，也可能包在助手消息块里。
         if (event.payload() instanceof ToolCompleted completed) return compactToolCompleted(event, completed);
         if (!(event.payload() instanceof AssistantBlockEvent block) || block.kind() != AssistantBlockKind.TOOL
             || block.toolCall() == null) {
@@ -362,11 +383,13 @@ public class SessionHistoryController {
         AssistantBlockEvent compactBlock = new AssistantBlockEvent(block.blockId(), block.ordinal(), block.kind(),
             block.revision(), block.delta(), block.text(), block.toolCall().compactBody(preview), block.settled(),
             block.aborted(), block.phase());
+        // 只换掉展示的内容，序号和版本都保持原样，方便后面按原事件取详情。
         EventEnvelope compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
             event.runId(), compactBlock, event.version(), event.previewId(), event.previewOffset());
         return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
     }
 
+    /** 给工具完成事件保留耗时和调用编号，缩短结果时标明还能查看详情。 */
     private Object compactToolCompleted(EventEnvelope event, ToolCompleted completed) {
         String preview = compactPreviewLine(completed.resultSummary());
         if (preview == null) return event;
@@ -376,6 +399,7 @@ public class SessionHistoryController {
         return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
     }
 
+    /** 浏览器没带合法的事件号时从头接收，不因为请求头写错拒绝连接。 */
     private static long parseLastEventId(String raw) {
         if (raw == null || raw.isBlank()) {
             return 0L;
@@ -388,6 +412,7 @@ public class SessionHistoryController {
         }
     }
 
+    /** 按字符数截取第一行预览，避免把表情等字符切成两半。 */
     private static String compactPreviewLine(String summary) {
         if (summary == null || summary.isEmpty()) {
             return null;

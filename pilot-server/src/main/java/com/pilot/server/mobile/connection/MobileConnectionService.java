@@ -65,6 +65,7 @@ public class MobileConnectionService {
     private String connectionMode = "auto"; // 连接桥联网模式（auto / direct）
     private volatile String lastStatusDiagnostic = ""; // 上次输出的状态诊断去重键
 
+    /** 手机授权文件和其他数据共用维护锁，备份时不能各写各的。 */
     public MobileConnectionService(PilotDataDir data, SecurityProperties security, ObjectMapper mapper,
         @Value("${pilot.mobile.libraries:}") String libraries, @Value("${pilot.mobile.relay:}") String relay) {
         Checks.isNotNull(data, "data 不能为空");
@@ -149,9 +150,11 @@ public class MobileConnectionService {
         MobileBridgeLauncher.requirePlatform(os, arch);
     }
 
+    /** 向本机连接桥发管理请求，取地址和令牌时要保证它们来自同一个进程。 */
     private JsonNode invokeAdmin(String operation, String path, JsonNode body) throws Exception {
         URI targetAdmin;
         String currentToken;
+        // 在锁内确认连接桥已启动，网络等待放在锁外。
         synchronized (this) {
             ensureStarted();
             targetAdmin = this.admin;
@@ -176,17 +179,20 @@ public class MobileConnectionService {
             }
             throw new IllegalStateException(result.path("message").asText("手机连接暂不可用，请重试"));
         }
+        // 状态接口还要核对协议版本，避免把旧组件的响应当成新格式。
         Checks.isTrue(!"status".equals(operation) || result.path("version").asInt() == 2,
             () -> new IllegalStateException("手机连接组件版本不兼容，请更新完整安装包"));
         logResponse(operation, result);
         return result;
     }
 
+    /** 需要时才启动连接桥，能复用就沿用当前进程。 */
     private void ensureStarted() throws Exception {
         Checks.isTrue(!closed, () -> new IllegalStateException("Pilot 已关闭，请启动后重新连接"));
         if (process != null && process.isAlive() && admin != null) {
             return;
         }
+        // 丢掉旧进程留下的地址，等 Pilot 端口就绪后再启动。
         admin = null;
         Checks.isTrue(port != 0, () -> new IllegalStateException("Pilot 正在启动，请稍后重试"));
 
@@ -195,6 +201,7 @@ public class MobileConnectionService {
             process = launched.getProcess();
             admin = launched.getAdmin();
             token = launched.getToken();
+            // 记录已启用状态并监听进程退出，后续初始化失败也得停掉刚启动的进程。
             Files.writeString(data.resolve("enabled"), "true");
             watch();
         } catch (Exception e) {
@@ -204,6 +211,7 @@ public class MobileConnectionService {
         }
     }
 
+    /** 每个服务只安排一次定时检查，数据维护期间先不尝试恢复连接。 */
     private void watch() {
         if (watching || closed) {
             return;
@@ -236,6 +244,7 @@ public class MobileConnectionService {
         return environmentStatus();
     }
 
+    /** 环境还没就绪时仍让页面查看进度，实际配对操作则给出失败原因。 */
     private JsonNode unavailableEnvironment(String operation) {
         if (environment == null) {
             return null;
@@ -245,6 +254,7 @@ public class MobileConnectionService {
         if (state.ready()) {
             return null;
         }
+        // 查询状态不能反过来触发配对，也不需要连接桥已经启动。
         if ("status".equals(operation)) {
             logStatusDiagnostic("environment=" + state.state(), "手机连接诊断：环境状态={}，二维码尚未生成", state.state());
             return environmentStatus();
@@ -258,6 +268,7 @@ public class MobileConnectionService {
             JsonNodeFactory.instance.objectNode().put("state", state.state()).put("message", state.message()));
     }
 
+    /** 只记录有没有生成配对码和设备数量，不把配对码本身写进日志。 */
     private void logResponse(String operation, JsonNode result) {
         if ("status".equals(operation)) {
             boolean invite = !result.path("invite").isMissingNode() && !result.path("invite").isNull();
@@ -273,6 +284,7 @@ public class MobileConnectionService {
         }
     }
 
+    /** 轮询会反复遇到同一状态，只有诊断结果发生变化时才再记一条日志。 */
     private void logStatusDiagnostic(String key, String message, Object... arguments) {
         if (!key.equals(lastStatusDiagnostic)) {
             lastStatusDiagnostic = key;
@@ -280,6 +292,7 @@ public class MobileConnectionService {
         }
     }
 
+    /** 只转发约定好的设备操作，不能让调用方任意指定管理地址。 */
     private static String operationPath(String operation) {
         return switch (operation) {
             case "status" -> "/api/status";

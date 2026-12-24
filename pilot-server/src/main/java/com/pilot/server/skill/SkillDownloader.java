@@ -55,6 +55,7 @@ class SkillDownloader implements SkillInstallService.Cloner {
         clone(url, target, null, "");
     }
 
+    /** GitHub 优先取指定版本的压缩包，其他来源直接交给 Git。 */
     @Override
     public void clone(String url, Path target, String ref, String path) throws Exception {
         URI source = URI.create(url);
@@ -63,12 +64,14 @@ class SkillDownloader implements SkillInstallService.Cloner {
             return;
         }
         String repo = stripGitSuffix(source.getPath());
+        // 分支名可能带斜杠或空格，作为版本号放进下载地址前先编码。
         String version = URLEncoder.encode(ref == null ? "HEAD" : ref, StandardCharsets.UTF_8).replace("+", "%20");
         Path archive = target.getParent().resolve("download.zip");
         try {
             try {
                 download.fetch(URI.create("https://codeload.github.com" + repo + "/zip/" + version), archive);
             } catch (BoundedHttp.ResponseLimitException failure) {
+                // 下载超限要直接告知用户，不能换成 Git 再把同一份大仓库拉下来。
                 throw new SkillInstallService.InstallException("技能归档下载超过 64MB 上限，请使用更小的来源");
             } catch (IOException failure) {
                 Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new InterruptedException("技能下载已取消"));
@@ -92,6 +95,7 @@ class SkillDownloader implements SkillInstallService.Cloner {
         Checks.isTrue(files > 0, () -> new IOException("归档里没有找到指定技能目录"));
     }
 
+    /** 去掉归档外层的仓库目录，只展开用户选中的技能路径。 */
     private static int extractZipEntries(ZipFile zip, Path target, String selectedPath) throws IOException {
         long bytes = 0;
         int entries = 0;
@@ -102,11 +106,13 @@ class SkillDownloader implements SkillInstallService.Cloner {
         while (iterator.hasMoreElements()) {
             Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new IOException("技能解包已取消"));
             ZipEntry item = iterator.nextElement();
+            // 目录项总数也要限制，不能只数最后实际写到磁盘的文件。
             Checks.isTrue(++entries <= MAX_ZIP_ENTRIES, () -> new IOException("归档目录项过多"));
             String name = item.getName();
             Checks.isTrue(!(name.contains("\\") || name.startsWith("/") || name.contains(":")
                 || Arrays.asList(name.split("/")).contains("..")), () -> new IOException("归档包含非法路径"));
 
+            // 归档只允许一个仓库根目录，否则去掉顶层后可能混入另一份文件。
             int slash = name.indexOf('/');
             Checks.isTrue(slash >= 1, () -> new IOException("归档缺少仓库根目录"));
             String root = name.substring(0, slash);
@@ -117,6 +123,7 @@ class SkillDownloader implements SkillInstallService.Cloner {
             if (relative.isEmpty() || item.isDirectory()) continue;
             if (!selectedPath.isEmpty() && !relative.startsWith(selectedPath + "/")) continue;
 
+            // 按实际落盘的路径去重，不能让后面的同名文件覆盖前面那份。
             Path file = target.resolve(relative).normalize();
             Checks.isTrue(file.startsWith(target) && written.add(file), () -> new IOException("归档包含越界或重复路径"));
             Checks.isTrue(++files <= MAX_EXTRACTED_FILES, () -> new IOException("技能文件数超过 2000 上限"));
@@ -126,6 +133,7 @@ class SkillDownloader implements SkillInstallService.Cloner {
         return files;
     }
 
+    /** 按解压后实际读到的字节累计整包大小，不能只看压缩文件大小。 */
     private static long copyZipEntry(ZipFile zip, ZipEntry item, Path file, long currentBytes) throws IOException {
         long total = currentBytes;
         try (var input = zip.getInputStream(item); var output = Files.newOutputStream(file)) {
@@ -141,6 +149,7 @@ class SkillDownloader implements SkillInstallService.Cloner {
         return total;
     }
 
+    /** 每次跳转都要检查目标地址，所以不能让客户端自动跟随跳转。 */
     private static void fetch(URI url, Path target) throws Exception {
         try (var http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(CONNECT_TIMEOUT).build()) {
@@ -148,6 +157,7 @@ class SkillDownloader implements SkillInstallService.Cloner {
         }
     }
 
+    /** 下载跳转次数有限，每次都把新地址交回同一套检查。 */
     private static void followRedirects(HttpClient http, URI url, Path target) throws Exception {
         URI current = url;
         for (int hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
@@ -157,7 +167,9 @@ class SkillDownloader implements SkillInstallService.Cloner {
         throw new IOException("技能归档重定向次数过多");
     }
 
+    /** 一次只处理一个地址，收到跳转就返回下一站，拿到正常响应才保存文件。 */
     private static URI fetchHop(HttpClient http, URI current, Path target) throws Exception {
+        // 起始链接合法，也要确认跳转后仍然指向允许下载的地址。
         PublicHttpUrls.validate(current);
         var request = HttpRequest.newBuilder(current).timeout(DOWNLOAD_TIMEOUT)
             .header("User-Agent", "Pilot-Skill-Installer").GET().build();
@@ -166,6 +178,7 @@ class SkillDownloader implements SkillInstallService.Cloner {
             if (isRedirect(status)) {
                 String location = response.headers().firstValue("Location").orElse("");
                 Checks.isTrue(!location.isBlank(), () -> new IOException("技能归档重定向缺少 Location"));
+                // Location 可以是相对路径，要基于刚访问的地址补全。
                 return current.resolve(location);
             }
             Checks.isTrue(status == 200, () -> new IOException("技能归档 HTTP " + status));

@@ -47,6 +47,7 @@ public class QueuedMessageRepository {
             .orElse(false);
     }
 
+    /** 暂停的是这个会话的整个队列，和队列里还有没有消息分开记。 */
     public void setHeld(String sessionId, boolean value) {
         if (store == null) {
             if (value) {
@@ -56,6 +57,7 @@ public class QueuedMessageRepository {
             }
             return;
         }
+        // 数据库只保存暂停中的会话，恢复发送就删除对应标记。
         if (value) {
             store.update(
                 "INSERT INTO queue_holds(session_id, held) VALUES (?, 1) ON CONFLICT(session_id) DO UPDATE SET held = 1",
@@ -78,6 +80,7 @@ public class QueuedMessageRepository {
             queues.forEach((id, values) -> memory.put(id, List.copyOf(values)));
             return;
         }
+        // 可能同时挪动多个会话的消息，必须一起写完，避免中途失败后两边各留一份。
         store.inTransaction(connection -> {
             for (Map.Entry<String, List<String>> entry : queues.entrySet()) {
                 String sessionId = entry.getKey();
@@ -92,6 +95,7 @@ public class QueuedMessageRepository {
                         statement.setString(3, content);
                     });
                 }
+                // 按这次给出的顺序重建整个队列，传空列表也能清掉旧消息。
                 store.exec(connection, "DELETE FROM queued_messages WHERE session_id = ?",
                     statement -> statement.setString(1, sessionId));
                 store.batch(connection, "INSERT INTO queued_messages(session_id, position, content) VALUES (?, ?, ?)",

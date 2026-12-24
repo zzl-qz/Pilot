@@ -62,6 +62,7 @@ public class MobileConnectionController {
         return call(request, "revoke", body);
     }
 
+    /** 本机管理接口可能返回配对信息，成功或失败都不让浏览器缓存。 */
     private ResponseEntity<JsonNode> call(HttpServletRequest request, String operation, JsonNode body) {
         verifyLocalOrigin(request);
         try {
@@ -75,9 +76,11 @@ public class MobileConnectionController {
         }
     }
 
+    /** 只允许从运行 Pilot 的电脑管理手机配对，还要排除其他网站代发的请求。 */
     private static void verifyLocalOrigin(HttpServletRequest request) {
         Checks.isTrue(AccessControl.isLoopback(request.getRemoteAddr()),
             () -> new ResponseStatusException(HttpStatus.FORBIDDEN, "请在运行 Pilot 的电脑上管理配对设备"));
+        // 访问本机端口的也可能是外部网页，再核对浏览器实际访问的地址和来源。
         String origin = request.getHeader("Origin");
         try {
             URI host = URI.create(request.getRequestURL().toString());

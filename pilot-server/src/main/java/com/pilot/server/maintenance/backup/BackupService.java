@@ -106,6 +106,7 @@ public class BackupService {
         return backup(List.of());
     }
 
+    /** 先在临时目录凑齐数据和清单，完整检查一遍再让用户看到这份备份。 */
     BackupReport backup(List<Path> workspaceSelection) {
         String id = BACKUP_ID_FORMAT.format(Instant.now()) + "-" + UUID.randomUUID();
         Path backups = dataDir.file("backups");
@@ -150,6 +151,7 @@ public class BackupService {
         }
     }
 
+    /** 只把已完成的备份算进去，工作区信息取最近的一份。 */
     public Status status() {
         SqliteStore sqlite = store.getIfAvailable();
         long databaseBytes = databaseBytes(sqlite);
@@ -170,6 +172,7 @@ public class BackupService {
         List<String> failures;
         int checked = 0;
         try {
+            // 先按清单核对文件，文件齐了再查数据库内部和附件引用。
             JsonNode manifest = BackupManifest.readPublished(latest, mapper);
             BackupManifest.Check check = BackupManifest.verify(latest, manifest);
             failures = check.getFailures();
@@ -182,6 +185,7 @@ public class BackupService {
         } catch (IOException | RuntimeException e) {
             failures = List.of("读取备份清单失败: " + e.getMessage());
         }
+        // 校验结果也要反映到存储状态页，修复后的告警才能消掉。
         boolean valid = failures.isEmpty();
         if (valid) {
             storageHealth.recovered("backup");
@@ -200,6 +204,7 @@ public class BackupService {
         return removed;
     }
 
+    /** 等后台命令停下后一起复制数据库、附件和工作区，尽量让它们对应同一时刻。 */
     private List<WorkspaceArchive.Workspace> captureInMaintenanceWindow(Path staging,
         List<Map<String, Object>> manifest, SqliteStore sqlite, Path attachmentRoot, String attachmentEntry,
         List<Path> workspaceSelection) throws IOException, SQLException {
@@ -221,6 +226,7 @@ public class BackupService {
         }
     }
 
+    /** 统计大小失败时先按零展示，同时报告数据库状态异常，方便区分空库和读不到。 */
     private long databaseBytes(SqliteStore sqlite) {
         if (sqlite == null) return 0;
         try {
@@ -231,6 +237,7 @@ public class BackupService {
         }
     }
 
+    /** 过期备份整份删除，单个目录删不动不影响后面的清理。 */
     private boolean purgeDirectoryIfExpired(Path directory, Instant cutoff) {
         try {
             if (!Files.getLastModifiedTime(directory).toInstant().isBefore(cutoff)) return false;
@@ -242,6 +249,7 @@ public class BackupService {
         }
     }
 
+    /** 即使文件系统不支持原子移动，也要等移动结束才写完成标记。 */
     private void publish(Path staging, Path target) throws IOException {
         try {
             Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
@@ -251,6 +259,7 @@ public class BackupService {
         Files.writeString(target.resolve(BackupManifest.COMPLETE), Instant.now().toString(), StandardCharsets.UTF_8);
     }
 
+    /** 失败时清理两个可能的位置，已经成功发布的那份不能删。 */
     private void cleanupIncomplete(Path staging, Path target, Exception failure) {
         try {
             if (Files.exists(staging)) {
@@ -264,6 +273,7 @@ public class BackupService {
         }
     }
 
+    /** 告诉用户哪些工作区还得自己备份，避免把仅记录路径误当成已经复制。 */
     private static String buildCompletionMessage(List<WorkspaceArchive.Workspace> workspaces, String attachmentEntry,
         Path attachmentRoot) {
         String message = "备份完成。Pilot 受管数据已核验";
@@ -276,6 +286,7 @@ public class BackupService {
         return message;
     }
 
+    /** 按备份清单展示当时收录的工作区，清单读不了时不猜测哪些目录已备份。 */
     private List<WorkspaceStatus> workspaceStatus(Path directory) {
         try {
             List<WorkspaceStatus> result = new ArrayList<>();
@@ -294,6 +305,7 @@ public class BackupService {
         return directories.isEmpty() ? null : directories.getLast();
     }
 
+    /** 备份名开头是时间，按名字排好后最后一项就是最近的完整备份。 */
     private List<Path> listCompleteBackups() {
         Path backups = dataDir.file("backups");
         if (!Files.isDirectory(backups)) {

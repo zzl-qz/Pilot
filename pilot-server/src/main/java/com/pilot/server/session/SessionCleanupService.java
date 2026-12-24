@@ -82,6 +82,7 @@ public class SessionCleanupService {
     private RunSnapshotService snapshots; // 可选运行代码快照服务
     private ServiceHarness serviceHarness; // 可选本地服务守护管理器
 
+    /** 删除一个会话还涉及后台任务、产物和本地文件，这里集中拿到它们各自的清理入口。 */
     public SessionCleanupService(SessionService sessions, ConversationRepository conversations, PlanRepository plans,
         RunRepository runs, RunStarter runStarter, TaskControlService taskControls, CommandTaskManager commandTasks,
         ObjectProvider<BrowserBackend> browser, ValidationLedger validations, ToolCallJournalFactory journals,
@@ -104,6 +105,7 @@ public class SessionCleanupService {
         this.fileWorkbench = Checks.isNotNull(fileWorkbench, "fileWorkbench 不能为空");
         this.documents = Checks.isNotNull(documents, "documents 不能为空");
         this.attachments = Checks.isNotNull(attachments, "attachments 不能为空");
+        // 清理时要和数据维护、附件引用检查配合，失败原因还要留给存储状态页。
         Checks.isNotNull(dataDir, "dataDir 不能为空");
         this.maintenance = Checks.isNotNull(dataDir.maintenance(), "maintenance 不能为空");
         this.attachmentReferences = Checks.isNotNull(attachmentReferences, "attachmentReferences 不能为空");
@@ -162,6 +164,7 @@ public class SessionCleanupService {
     public boolean delete(String sessionId) {
         String area = "session-cleanup:" + sessionId;
         try (var activity = maintenance.activity()) {
+            // 查附件是否还有人引用和实际删除要连在一起做，不能中途插进一次引用更新。
             synchronized (attachmentReferences) {
                 boolean removed = deleteSession(sessionId);
                 storageHealth.recovered(area);
@@ -170,11 +173,13 @@ public class SessionCleanupService {
         } catch (CleanupException e) {
             throw e;
         } catch (RuntimeException e) {
+            // 按会话记下清理失败，重试成功时只清掉这条告警。
             storageHealth.markDegraded(area, "会话 " + sessionId + " 清理未完成，可重试：" + e.getMessage());
             throw new CleanupException(sessionId, "会话清理未完成，可重试：" + e.getMessage(), e);
         }
     }
 
+    /** 先让子会话和后台活动停下来，关联记录清理完成后再删主会话。 */
     private boolean deleteSession(String sessionId) {
         String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
 
@@ -251,6 +256,7 @@ public class SessionCleanupService {
         return removed;
     }
 
+    /** 其他会话可能还引用这里的附件，确认没人用才删，查不清就先保留。 */
     private void purgeUnreferencedAttachments(String sessionId) {
         try {
             if (!attachmentReferences.retainedOwners().contains(AttachmentService.storageDirectory(sessionId))) {
@@ -267,9 +273,11 @@ public class SessionCleanupService {
             return;
         }
         Path target = Path.of(workspace);
+        // 只回收登记过的工作树，普通用户目录不能跟着会话一起删。
         if (worktrees.findByPath(target).isEmpty()) {
             return;
         }
+        // 同一路径可能有多种写法，统一后再判断有没有别的会话在用。
         Path normalized = target.toAbsolutePath().normalize();
         boolean sharedByAnother =
             sessions.list().stream().filter(other -> other.workspace() != null && !other.workspace().isBlank())

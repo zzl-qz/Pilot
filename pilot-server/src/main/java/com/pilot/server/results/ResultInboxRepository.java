@@ -88,8 +88,10 @@ public class ResultInboxRepository {
         return endings(limit, Instant.EPOCH);
     }
 
+    /** 每次运行只在收件箱里出现一次，已取消、等待中和已暂停的先不展示。 */
     public List<EventEnvelope> endings(int limit, Instant since) {
         if (store == null) return memoryEndings(limit, since);
+        // 同一运行可能被复制到其他会话，优先看最早会话里的最后一条结束事件。
         return store.query("""
             WITH candidates AS (
                 SELECT e.*, ROW_NUMBER() OVER (PARTITION BY e.run_id
@@ -104,6 +106,7 @@ public class ResultInboxRepository {
             AND created_at >= ?
             ORDER BY created_at DESC, session_id, sequence DESC LIMIT ?
             """, q -> {
+            // 排好每次运行的先后再按时间截取，不能先截断原始事件。
             q.setString(1, SqliteStore.canonicalInstant(since));
             q.setInt(2, limit);
         }, this::mapEvent, "读取任务结果失败");
@@ -119,6 +122,7 @@ public class ResultInboxRepository {
         if (ids.isEmpty()) return List.of();
         if (store == null) return memoryEndingsForRuns(ids);
         List<EventEnvelope> result = new ArrayList<>();
+        // 计划任务多时分批传运行编号，避免一条 SQL 的参数过多。
         for (int from = 0; from < ids.size(); from += SQL_IN_CHUNK_SIZE) {
             List<String> chunk = ids.subList(from, Math.min(ids.size(), from + SQL_IN_CHUNK_SIZE));
             result.addAll(store.query(
@@ -141,6 +145,7 @@ public class ResultInboxRepository {
         List<String> ids = requested.stream().filter(Objects::nonNull).distinct().toList();
         if (store == null) return memoryReceipts(ids);
         Map<String, Receipt> result = new HashMap<>();
+        // 分批找回已读和已处理标记，没存过回执的条目留给调用方按默认值显示。
         for (int from = 0; from < ids.size(); from += SQL_IN_CHUNK_SIZE) {
             List<String> chunk = ids.subList(from, Math.min(ids.size(), from + SQL_IN_CHUNK_SIZE));
             List<Map.Entry<String, Receipt>> rows = store.query(
@@ -154,6 +159,7 @@ public class ResultInboxRepository {
         return result;
     }
 
+    /** 结果更新后旧的已读和已处理标记都要失效，新结果需重新查看。 */
     public synchronized Receipt receipt(String id, String revision) {
         Receipt saved = store == null ? memory.get(id)
             : store.queryOne("SELECT * FROM result_receipts WHERE id = ?", q -> q.setString(1, id), this::mapReceipt,
@@ -162,6 +168,7 @@ public class ResultInboxRepository {
             : new Receipt(revision, false, false);
     }
 
+    /** 已读和处理完是两个标记，改成未读时仍保留原来的处理状态。 */
     public synchronized Receipt mark(String id, String revision, String action) {
         Receipt current = receipt(id, revision);
         Receipt next = switch (action) {
@@ -171,6 +178,7 @@ public class ResultInboxRepository {
             case "reopen" -> new Receipt(revision, true, false);
             default -> throw new IllegalArgumentException("不支持的收件操作");
         };
+        // 只记当前版本，下一版结果到达时不能继续沿用旧版的已读标记。
         if (store == null) {
             memory.put(id, next);
         } else {
@@ -186,6 +194,7 @@ public class ResultInboxRepository {
         return next;
     }
 
+    /** 没有数据库时也按会话先后归并，同一次运行只用最早会话里的最后一个结果。 */
     private List<EventEnvelope> memoryEndings(int limit, Instant since) {
         Map<String, EventEnvelope> latest = new HashMap<>();
         sessions.list().stream().filter(s -> !s.isSide())
@@ -200,6 +209,7 @@ public class ResultInboxRepository {
             .sorted(Comparator.comparing(EventEnvelope::timestamp).reversed()).limit(limit).toList();
     }
 
+    /** 计划任务从主会话找结束事件，跳过旁支会话里的副本。 */
     private List<EventEnvelope> memoryEndingsForRuns(List<String> ids) {
         Map<String, EventEnvelope> latest = new LinkedHashMap<>();
         for (Session session : sessions.list()) {
@@ -209,6 +219,7 @@ public class ResultInboxRepository {
         return List.copyOf(latest.values());
     }
 
+    /** 同一轮可能留下多个结束事件，按会话中的顺序读取并保留最后一个。 */
     private void collectRunEndings(String sessionId, List<String> ids, Map<String, EventEnvelope> latest) {
         for (EventEnvelope event : sessions.events(sessionId)) {
             if (!ids.contains(event.runId()) || !RUN_END_TYPES.contains(event.type())) continue;

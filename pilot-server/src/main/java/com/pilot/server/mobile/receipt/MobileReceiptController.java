@@ -52,6 +52,7 @@ public class MobileReceiptController {
         return receipts.cleanup();
     }
 
+    /** 把结果是否仍待确认一起交给手机，避免客户端把失败一律当成可以重试。 */
     @ExceptionHandler(MobileReceiptStore.Rejected.class)
     public ResponseEntity<?> rejected(MobileReceiptStore.Rejected failure) {
         return ResponseEntity.status(failure.status())

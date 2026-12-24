@@ -80,6 +80,7 @@ public class MessageLibrary {
         this.searchEngine = new MessageLibrarySearch(store, this.sessions);
     }
 
+    /** 按消息顺序列出仍然有效的书签，被回退掉的消息不再显示。 */
     public synchronized List<Bookmark> bookmarks(String session) {
         require(session);
         if (store == null) {
@@ -87,6 +88,7 @@ public class MessageLibrary {
                 .filter(bookmark -> event(session, bookmark.sequence()) != null)
                 .sorted(Comparator.comparingLong(Bookmark::sequence)).toList();
         }
+        // 旧书签可能没存消息块编号，查得到对应块就把编号补上。
         return store.query(
             "SELECT b.sequence,b.title,b.preview,COALESCE(b.block_id,ab.block_id) AS block_id "
                 + "FROM message_bookmarks b JOIN events e ON e.session_id=b.session_id AND e.sequence=b.sequence "
@@ -98,16 +100,19 @@ public class MessageLibrary {
             "读取书签失败");
     }
 
+    /** 收藏时从原消息取标题和预览，不能让页面随意指定另一段内容。 */
     public synchronized Bookmark save(String session, long sequence) {
         require(session);
         Checks.isTrue(sequence >= 1, "消息序号无效");
         EventEnvelope event = event(session, sequence);
         Checks.isTrue(isBookmarkable(event), "消息不存在或不能收藏");
+        // 达到上限后仍可以再次收藏同一条消息，它不会多占一个位置。
         List<Bookmark> existing = bookmarks(session);
         Checks.isTrue(
             existing.size() < MAX_BOOKMARKS_PER_SESSION
                 || existing.stream().anyMatch(bookmark -> bookmark.sequence() == sequence),
             "每个对话最多 500 个书签");
+        // 第一行非空文字用作标题，只有附件时也给出可读的名字。
         String text = MessageLibrarySearch.eventText(event);
         String title = text.lines().filter(line -> !line.isBlank()).findFirst().orElse("附件消息");
         String blockId = event.payload() instanceof AssistantBlockEvent block ? block.blockId() : null;
@@ -116,6 +121,7 @@ public class MessageLibrary {
         if (store == null) {
             memory.computeIfAbsent(session, key -> new LinkedHashMap<>()).put(sequence, bookmark);
         } else {
+            // 已收藏的消息只补块编号，保留原来的收藏时间。
             store.update("INSERT INTO message_bookmarks(session_id,sequence,title,preview,created_at,block_id) "
                 + "VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,sequence) DO UPDATE "
                 + "SET block_id=COALESCE(excluded.block_id,message_bookmarks.block_id)", statement -> {
@@ -148,6 +154,7 @@ public class MessageLibrary {
         }, "删除书签失败");
     }
 
+    /** 取消收藏时兼容只存序号的旧书签和已经存了块编号的新书签。 */
     public synchronized void deleteByBlockId(String session, String blockId) {
         require(session);
         if (blockId == null || blockId.isBlank()) {
@@ -158,6 +165,7 @@ public class MessageLibrary {
                 .removeIf(bookmark -> blockId.equals(bookmark.blockId()));
             return;
         }
+        // 优先用消息序号删除，原消息找不到了再直接按块编号清理。
         Long sequence = sequenceForBlockId(session, blockId);
         if (sequence != null) {
             delete(session, sequence);
@@ -173,6 +181,7 @@ public class MessageLibrary {
         return search(query, session, saved, offset, null, null);
     }
 
+    /** 支持按会话、项目、角色和收藏状态找消息，一页多查一条判断是否还有下一页。 */
     public Page search(String query, String session, boolean saved, int offset, String role, String projectId) {
         String term = query == null ? "" : query.strip();
         String roleFilter = role == null ? "" : role.strip().toLowerCase(Locale.ROOT);
@@ -180,6 +189,7 @@ public class MessageLibrary {
             () -> new IllegalArgumentException("无效的角色筛选：" + role));
         String projectFilter = projectId == null ? "" : projectId.strip();
         Checks.isTrue(term.length() <= MAX_QUERY_CHARS && offset >= 0 && offset <= MAX_OFFSET, "搜索条件过长或页码无效");
+        // 浏览收藏时可以不填关键词，普通空搜索不展开全部聊天记录。
         if (term.isEmpty() && !saved) {
             return new Page(List.of(), false, 0);
         }
@@ -190,6 +200,7 @@ public class MessageLibrary {
             ? searchEngine.searchMemory(term, session, saved, offset, roleFilter, projectFilter,
                 this::bookmarkedSequences)
             : searchEngine.searchSqlite(term, session, saved, offset, roleFilter, projectFilter);
+        // 只在普通跨会话搜索的第一页补标题命中，不能混入指定角色或收藏列表。
         if (!saved && (session == null || session.isBlank()) && roleFilter.isEmpty() && offset == 0
             && !term.isEmpty()) {
             rows = searchEngine.appendTitleMatches(rows, term, projectFilter);
@@ -204,11 +215,13 @@ public class MessageLibrary {
         String lowerTerm = term.toLowerCase(Locale.ROOT);
         String projectFilter = projectId == null ? "" : projectId.strip();
         int max = limit <= 0 ? DEFAULT_SESSION_LIMIT : Math.min(limit, MAX_SESSION_LIMIT);
+        // 先找正文命中的会话，再按原会话列表的次序和标题命中合并。
         Set<String> matchedByBody = collectBodyMatchedSessions(term, projectFilter);
         List<Session> source = projectFilter.isEmpty() ? sessions.list()
             : ("none".equals(projectFilter) ? sessions.listByProject(null) : sessions.listByProject(projectFilter));
         List<Session> result = new ArrayList<>();
         for (Session item : source) {
+            // 侧边对话不单独出现在主会话列表里。
             if (item.isSide()) continue;
             boolean matched = lowerTerm.isEmpty() || MessageLibrarySearch.matchesSessionMeta(item, lowerTerm)
                 || matchedByBody.contains(item.id());
@@ -219,6 +232,7 @@ public class MessageLibrary {
         return List.copyOf(result);
     }
 
+    /** 只收集搜索首页命中的会话编号，一条会话多次命中也只记一次。 */
     private Set<String> collectBodyMatchedSessions(String term, String projectFilter) {
         if (term.isEmpty()) return Set.of();
         Set<String> matched = new HashSet<>();
@@ -233,6 +247,7 @@ public class MessageLibrary {
         return bookmarks(sessionId).stream().map(Bookmark::sequence).collect(Collectors.toSet());
     }
 
+    /** 书签按事件序号保存，页面传来消息块编号时需要先找到对应的事件。 */
     private Long sequenceForBlockId(String session, String blockId) {
         if (blockId == null || blockId.isBlank()) {
             return null;
@@ -244,6 +259,7 @@ public class MessageLibrary {
                     statement.setString(2, blockId);
                 }, rows -> rows.getLong(1), "按块 ID 定位消息失败").orElse(null);
         }
+        // 没有数据库索引时从事件中找，跳过仍在生成或已经撤回的块。
         return sessions.events(session).stream().filter(event -> event.payload() instanceof AssistantBlockEvent block
             && blockId.equals(block.blockId()) && block.settled() && !block.isAborted()).map(EventEnvelope::sequence)
             .findFirst().orElse(null);
@@ -258,6 +274,7 @@ public class MessageLibrary {
             .findFirst().orElse(null);
     }
 
+    /** 助手消息要等写完才能收藏，撤回内容和工具块不算正文。 */
     private static boolean isBookmarkable(EventEnvelope event) {
         if (event == null || !BOOKMARKABLE_TYPES.contains(event.type())) {
             return false;

@@ -89,6 +89,7 @@ public class DesktopWindowLauncher {
         this(environment, browserHome, null);
     }
 
+    /** 是否随服务一起打开桌面窗口，由启动配置决定。 */
     @EventListener(ApplicationReadyEvent.class)
     public void open() {
         if (!environment.getProperty("pilot.desktop.launch", Boolean.class, true)) {
@@ -110,6 +111,7 @@ public class DesktopWindowLauncher {
         return launch(desktopAvailable, repositoryRoot(), ProcessBuilder::start);
     }
 
+    /** 能复用已有窗口就不再开一个，启动不了时把可直接访问的网页地址给用户。 */
     LaunchResult launch(BooleanSupplier desktopAvailable, Path root, ProcessStarter starter) {
         Path logFile = browserHome.directory().resolve("desktop-launch.log");
         try {
@@ -143,6 +145,7 @@ public class DesktopWindowLauncher {
         }
     }
 
+    /** 服务关闭时只结束本次启动并且还没退出的桌面进程。 */
     @PreDestroy
     public void destroy() {
         for (Process process : launchedProcesses) {
@@ -156,6 +159,7 @@ public class DesktopWindowLauncher {
         return DesktopEndpointClient.syncRunningWindow(endpointFile, webUrl(), localControlGuard) == SyncOutcome.SYNCED;
     }
 
+    /** 另一个端口可能属于另一套服务，不能把当前令牌写进它的窗口。 */
     LaunchResult alreadyOpenResult(Path endpointFile) {
         SyncOutcome outcome = DesktopEndpointClient.syncRunningWindow(endpointFile, webUrl(), localControlGuard);
         if (outcome == SyncOutcome.SYNCED) {
@@ -167,6 +171,7 @@ public class DesktopWindowLauncher {
         return LaunchResult.already("桌面窗口已在运行，但未能自动同步最新工作台令牌；若写操作提示 403，请重启桌面窗口或直接访问 " + webUrl() + "。");
     }
 
+    /** 源码启动从工作目录找桌面程序，安装包启动从服务所在位置找。 */
     static Path repositoryRoot() {
         Path source = SourceLayout.desktopRoot(SourceLayout.workingDirectory());
         if (source != null) {
@@ -177,6 +182,7 @@ public class DesktopWindowLauncher {
             if (codeSource == null || codeSource.getLocation() == null) {
                 return null;
             }
+            // 打包后类可能在嵌套的 jar 里，先尝试找出磁盘上的外层文件。
             Path byUrl = bundledRootFromUrl(codeSource.getLocation().toString());
             if (byUrl != null) {
                 return byUrl;
@@ -192,6 +198,7 @@ public class DesktopWindowLauncher {
         if (location == null) {
             return null;
         }
+        // 只保留外层 jar 的路径，后面的包内目录在磁盘上找不到。
         int jarEnd = location.indexOf(".jar");
         if (jarEnd < 0) {
             return null;
@@ -204,6 +211,7 @@ public class DesktopWindowLauncher {
                 break;
             }
         }
+        // Windows 盘符前的斜杠属于 URL 写法，交给 Path 前要去掉。
         if (WINDOWS_DRIVE_PREFIX.matcher(filePart).matches()) {
             filePart = filePart.substring(1);
         }
@@ -231,12 +239,14 @@ public class DesktopWindowLauncher {
         return findTauriBinary(root, HostOs.name());
     }
 
+    /** 同时支持安装包里的桌面程序和从源码编出来的版本。 */
     static Optional<Path> findTauriBinary(Path root, String osName) {
         if (root == null) {
             return Optional.empty();
         }
         Path base = root.resolve("pilot-desktop-tauri");
         List<String> relPaths;
+        // Windows 要找 exe，macOS 还要进应用包里找真正的启动文件。
         if (HostOs.isWindows(osName)) {
             relPaths = List.of("pilot-desktop-tauri.exe", "bin/pilot-desktop-tauri.exe",
                 "src-tauri/target/release/pilot-desktop-tauri.exe");
@@ -249,6 +259,7 @@ public class DesktopWindowLauncher {
             relPaths = List.of("pilot-desktop-tauri", "bin/pilot-desktop-tauri",
                 "src-tauri/target/release/pilot-desktop-tauri");
         }
+        // 按优先级取第一个能执行的文件，只有同名目录不算。
         return relPaths.stream().map(base::resolve).filter(p -> Files.isRegularFile(p) && Files.isExecutable(p))
             .findFirst();
     }
@@ -273,6 +284,7 @@ public class DesktopWindowLauncher {
         }
     }
 
+    /** 启动成功只表示进程已经创建，窗口是否真的打开要继续观察。 */
     private LaunchResult startProcess(ProcessBuilder builder, ProcessStarter starter, Path logFile, String url)
         throws IOException {
         Process process = starter.start(builder);
@@ -282,6 +294,7 @@ public class DesktopWindowLauncher {
         return LaunchResult.started("正在打开桌面窗口（Tauri）；Web 工作台同样可用：" + url + "。");
     }
 
+    /** 启动参数逐个传给进程，工作台令牌单独放到子进程环境里。 */
     private ProcessBuilder buildDesktopProcess(List<String> command, Path workDir, String url, Path logFile) {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(workDir.toFile());
@@ -312,6 +325,7 @@ public class DesktopWindowLauncher {
         }
     }
 
+    /** 进程启动不代表窗口已就绪，要等它写出可用的控制地址。 */
     private void awaitWindowReady(Process process, Path logFile, String url) throws InterruptedException {
         long deadline = System.nanoTime() + WINDOW_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {

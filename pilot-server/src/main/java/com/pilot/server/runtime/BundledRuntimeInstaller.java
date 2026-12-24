@@ -75,9 +75,11 @@ class BundledRuntimeInstaller {
             Path cache = SourceEnvironment.cache(root);
             RuntimeAssets assets = new RuntimeAssets(cache, RuntimeAssets.manifest(root), !RuntimeEnvironment.offline(),
                 message -> log.info("{}", message));
+            // 按当前系统和架构选择安装包，不能混用另一台机器留下的运行环境。
             BootstrapPlatform platform = BootstrapPlatform.current();
             var asset = assets.asset("node." + platform.key());
             Path installed = cache.resolve(asset.home());
+            // 仅检查本机时也要求缓存通过校验，目录存在不代表安装完成。
             if (allowDownload && provision) {
                 installed = assets.install(asset);
             } else if (!RuntimeAssets.verified(installed, asset)) {
@@ -105,6 +107,7 @@ class BundledRuntimeInstaller {
         if (root == null || Files.notExists(root)) {
             return null;
         }
+        // 有的压缩包把程序放在 bin 里，有的直接放在顶层，两种布局都找。
         for (String name : List.of(unixName, windowsName)) {
             Path nested = root.resolve("bin").resolve(name);
             if (Files.isRegularFile(nested)) {
@@ -126,6 +129,7 @@ class BundledRuntimeInstaller {
         return List.of("tar", "-xf", archiveArg, "-C", unpackArg);
     }
 
+    /** 本地已有程序就直接用，缺少时先在临时目录确认能解出要找的程序。 */
     private void ensureArchive(Path dest, Archive archive, String unixName, String windowsName) {
         if (findBin(dest, unixName, windowsName) != null) {
             return;
@@ -183,6 +187,7 @@ class BundledRuntimeInstaller {
         linkPython(dest);
     }
 
+    /** 当前地址下载失败后还可以试下一个，命令成功也得有文件留下来。 */
     private boolean downloadArchive(Path parent, Path tar, Archive archive) {
         for (String url : archive.getUrls()) {
             if (runCommand(parent, DOWNLOAD_TIMEOUT, "curl", "-fL", "--retry", "2", "--max-time", "180", "-o",
@@ -194,6 +199,7 @@ class BundledRuntimeInstaller {
         return false;
     }
 
+    /** 启动脚本可能已经选好 Node，目录或失效路径不能当成程序。 */
     private static Path bootstrapNode() {
         String value = System.getenv(RuntimeEnvironment.BOOTSTRAP_NODE);
         if (value == null || value.isBlank()) {
@@ -203,6 +209,7 @@ class BundledRuntimeInstaller {
         return Files.isRegularFile(candidate) ? candidate : null;
     }
 
+    /** Windows 和其他系统的安装目录结构不同，校验后还得找到入口文件。 */
     private static Path nodeExecutable(Path installed, BootstrapPlatform platform) {
         Path node = platform.windows() ? installed.resolve("node.exe") : installed.resolve("bin/node");
         if (Files.isRegularFile(node)) {
@@ -218,6 +225,7 @@ class BundledRuntimeInstaller {
         }
     }
 
+    /** 有的归档解压后多包了一层版本目录，没在顶层找到时再往下看一层。 */
     private static Path findTree(Path unpack, String unixName, String windowsName) {
         if (findBin(unpack, unixName, windowsName) != null) return unpack;
         List<Path> entries;
@@ -232,6 +240,7 @@ class BundledRuntimeInstaller {
         return null;
     }
 
+    /** 兼容仍在调用 python 的脚本，已有同名程序就不覆盖。 */
     private static void linkPython(Path dest) {
         if (HostOs.isWindows()) return;
         Path python3 = dest.resolve("bin").resolve("python3");
@@ -244,6 +253,7 @@ class BundledRuntimeInstaller {
         }
     }
 
+    /** 镜像地址把版本号里的加号编码，保留原始发布地址供下载失败时重试。 */
     private static Archive pythonArchive() {
         String triple = pythonTriple();
         String file = "cpython-" + PYTHON_VERSION + "+" + PYTHON_RELEASE + "-" + triple + "-install_only.tar.gz";
@@ -254,6 +264,7 @@ class BundledRuntimeInstaller {
         return new Archive("Python " + PYTHON_VERSION, List.of(mirror, origin));
     }
 
+    /** 同一系统会提供不同处理器的包，按操作系统和处理器一起选。 */
     private static String pythonTriple() {
         String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
         boolean arm = arch.contains("aarch64") || arch.contains("arm64");
@@ -266,6 +277,7 @@ class BundledRuntimeInstaller {
         return arm ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
     }
 
+    /** 下载或解压超时按失败交给上层处理，中断信号还要传回调用方。 */
     private static int runCommand(Path directory, Duration timeout, String... command) {
         try {
             return ProcessSupport.runDiscarded(new ProcessBuilder(command).directory(directory.toFile()), timeout);

@@ -20,6 +20,7 @@ public final class EndpointSecurity {
         if (host == null || host.isBlank()) {
             return false;
         }
+        // 同一个地址可能带方括号，域名末尾也能带点，先统一写法再比对。
         String normalized = host.strip().toLowerCase(Locale.ROOT);
         if (normalized.startsWith("[") && normalized.endsWith("]")) {
             normalized = normalized.substring(1, normalized.length() - 1);
@@ -72,6 +73,7 @@ public final class EndpointSecurity {
         return !leftBlank && !rightBlank && sameOrigin(left, right);
     }
 
+    /** 地址没写端口时按协议补齐，这样省略默认端口也能比到一起。 */
     private static int port(URI uri) {
         if (uri.getPort() >= 0) {
             return uri.getPort();

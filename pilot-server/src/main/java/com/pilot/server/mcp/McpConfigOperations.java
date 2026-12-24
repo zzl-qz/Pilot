@@ -70,6 +70,7 @@ class McpConfigOperations {
         }
         List<ServerPayload> result = new ArrayList<>();
         for (McpServerConfig config : manager.servers(workspace).values()) {
+            // 用已知工具和当前运行状态组装列表，不为了打开设置页逐个连接服务器。
             List<McpToolInfo> known = manager.knownTools(workspace, config.name());
             String source = manager.definedInWorkspaceConfig(workspace, config.name()) ? "workspace" : "user";
             result.add(toPayload(config, source, manager.running(workspace, config.name()),
@@ -94,7 +95,9 @@ class McpConfigOperations {
 
         String url = Copies.trimmed(request.url());
         String command = Copies.trimmed(request.command());
+        // 兼容只填了 URL、没选连接方式的表单。
         boolean remote = McpConfigValidator.isRemoteType(rawTransport) || (!url.isEmpty() && command.isEmpty());
+        // 工作区配置优先，碰到重名时直接写用户配置会让人误以为保存没生效。
         Checks.isTrue(!manager.definedInWorkspaceConfig(workspace, name),
             () -> new ResponseStatusException(HttpStatus.CONFLICT,
                 "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除"));
@@ -107,6 +110,7 @@ class McpConfigOperations {
             saveStdioServer(manager, name, command, request, preserve);
         }
 
+        // 写完再读一次，页面展示实际生效的配置。
         McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(name),
             () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "写入后读取不到配置，请检查数据目录"));
         log.debug("已写入用户级 MCP 服务器配置：name={}, transport={}", name, config.transport());
@@ -119,6 +123,7 @@ class McpConfigOperations {
         McpManager manager = requiredManager();
         Checks.isTrue(!manager.definedInWorkspaceConfig(workspace, name),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "服务器 " + name + " 定义在工作区 .mcp.json 里，请直接编辑该文件"));
+        // 配置读坏了不能当空文件处理，否则删一个服务器就可能丢掉全部配置。
         Checks.isTrue(manager.userConfigReadable(),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "用户级 MCP 配置无法解析，请先修复或备份后重试；本次未删除"));
 
@@ -128,6 +133,7 @@ class McpConfigOperations {
                 () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + name + " 的 MCP 服务器"));
             ((ObjectNode)servers).remove(name);
         });
+        // 确认删掉后再撤销信任，下次加回同名服务器需要重新批准。
         if (manager.trustStore() != null) {
             manager.trustStore().revoke(workspace, name);
         }
@@ -146,6 +152,7 @@ class McpConfigOperations {
                 McpSecretRedactor.scrubDiagnosticText(e.getMessage()));
         }
 
+        // 先检查整批数据，避免导进一半才发现某个名称不合法。
         Map<String, ObjectNode> sanitized = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> item : entries.entrySet()) {
             String name = item.getKey();
@@ -159,6 +166,7 @@ class McpConfigOperations {
         }
 
         List<String> overwritten = new ArrayList<>();
+        // 在真正写入时再查一次重名，按这次会被覆盖的列表要求用户确认。
         updateConfig(manager, root -> {
             ObjectNode servers = serversNode(root);
             overwritten.clear();
@@ -181,11 +189,13 @@ class McpConfigOperations {
         McpManager manager = requiredManager();
         McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(name),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + name + " 的 MCP 服务器"));
+        // 先排除本地就能看出的配置问题，免得白等一次连接超时。
         String preflightError = McpConnectivityDiagnostics.preflight(config, workspace);
         if (preflightError != null) {
             return new ProbeResponse(false, preflightError, false, List.of());
         }
         try {
+            // 实际请求一次工具列表，页面只展示其中一部分。
             List<McpToolInfo> tools = manager.tools(workspace, name);
             return new ProbeResponse(true, "", manager.running(workspace, name),
                 tools.stream().limit(MAX_LISTED_TOOLS).map(ProbeTool::of).toList());
@@ -197,6 +207,7 @@ class McpConfigOperations {
         }
     }
 
+    /** 更新远程连接时，别把原服务器用的凭据带到另一个地址。 */
     private void saveRemoteServer(McpManager manager, String name, String url, AddRequest request,
         OAuthPayload validOAuth, boolean preserve) {
         McpConfigValidator.validateRemoteUrl(url, "");
@@ -206,12 +217,14 @@ class McpConfigOperations {
             JsonNode existing = servers.path(name);
             ObjectNode entry = existing.isObject() ? ((ObjectNode)existing).deepCopy() : mapper.createObjectNode();
             String existingUrl = existing.path("url").asString("");
+            // 即便表单要求保留密码，也要确认旧配置是同一来源的远程连接。
             boolean mayPreserve = preserve && McpConfigValidator.isExistingRemote(existing)
                 && McpSecretRestorer.sameRemoteOrigin(existingUrl, url);
             String effectiveUrl = McpSecretRestorer.restoreUrlSecrets(url, existingUrl, mayPreserve);
             Map<String, String> mergedHeaders = McpSecretRestorer.mergeSecrets(headers,
                 mayPreserve ? existing.path("headers") : mapper.nullNode(), mayPreserve);
 
+            // 从本地启动改成远程访问后，删掉原来传给子进程的参数。
             entry.remove("command");
             entry.remove("args");
             entry.remove("env");
@@ -227,11 +240,13 @@ class McpConfigOperations {
         });
     }
 
+    /** 改本地启动配置时，命令和参数都没变才能沿用原来的环境变量密钥。 */
     private void saveStdioServer(McpManager manager, String name, String command, AddRequest request,
         boolean preserve) {
         Checks.isTrue(!command.isEmpty(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "command 不能为空，例如 npx / node / uvx"));
         Map<String, String> env = McpConfigValidator.sanitizeStringMap(request.env(), "env");
+        // 参数没解析成功就不要改配置，返回错误前还要遮住可能夹在参数里的密钥。
         List<String> args;
         try {
             args = McpArgsParser.parse(request.args());
@@ -247,13 +262,16 @@ class McpConfigOperations {
             ObjectNode entry = existing.isObject() ? ((ObjectNode)existing).deepCopy() : mapper.createObjectNode();
             boolean sameCommand = existing.isObject() && !McpConfigValidator.isExistingRemote(existing)
                 && existing.path("command").asString("").equals(command);
+            // 启动命令没换时才还原被遮住的参数，免得把旧密钥交给另一个程序。
             List<String> effectiveArgs =
                 McpSecretRestorer.restoreArgsSecrets(args, existing.path("args"), preserve && sameCommand);
+            // 同一个启动程序可以靠参数指定不同服务，参数也一致时才能继续用旧环境变量。
             boolean mayPreserveEnv =
                 preserve && sameCommand && McpConfigValidator.sameStringList(existing.path("args"), effectiveArgs);
             Map<String, String> mergedEnv = McpSecretRestorer.mergeSecrets(env,
                 mayPreserveEnv ? existing.path("env") : mapper.nullNode(), mayPreserveEnv);
 
+            // 从远程服务切到本地启动时，原来的地址、请求头和授权信息都要删掉。
             entry.remove("url");
             entry.remove("headers");
             entry.remove("oauth");
@@ -275,6 +293,7 @@ class McpConfigOperations {
         });
     }
 
+    /** 配置不合法和写入失败要分开提示，错误内容都先去掉敏感信息。 */
     private void updateConfig(McpManager manager, Consumer<ObjectNode> mutation) {
         try {
             manager.updateUserConfig(root -> {
@@ -305,18 +324,21 @@ class McpConfigOperations {
             () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MCP 未启用"));
     }
 
+    /** 页面需要显示连接方式和信任状态，但不能拿到真实密钥。 */
     private static ServerPayload toPayload(McpServerConfig config, String source, boolean running, String failure,
         List<McpToolInfo> known, String trustState, String trustNote) {
         String safeCommandOnly = McpSecretRedactor.scrubCommand(config.command());
         List<String> safeArgs = McpSecretRedactor.scrubArgs(config.args());
         String safeUrl = McpSecretRedactor.scrubUrl(Copies.text(config.url()));
         String safeDisplay = McpSecretRedactor.displayCommand(config, safeCommandOnly, safeArgs, safeUrl);
+        // 连接错误里也可能原样带回地址和请求参数，不能只遮表单字段。
         String safeFailure = McpConnectivityDiagnostics.humanizeOptionalFailure(failure, config);
         String safeUnsupported =
             config.unsupported() == null ? null : McpSecretRedactor.scrubDiagnosticText(config.unsupported(), config);
         String safeTrustNote = trustNote == null ? null : McpSecretRedactor.scrubDiagnosticText(trustNote);
         OAuthPayload safeOAuth = redactOAuth(config.oauth());
 
+        // 工具名只显示一部分，工具总数仍按完整列表计算。
         return new ServerPayload(config.name(), source, safeDisplay, safeCommandOnly, config.usable(), running,
             safeFailure, safeUnsupported, known.size(),
             known.stream().map(McpToolInfo::name).limit(MAX_LISTED_TOOLS).toList(), trustState, safeTrustNote,
@@ -324,6 +346,7 @@ class McpConfigOperations {
             List.copyOf(config.headers().keySet()), safeOAuth);
     }
 
+    /** 让表单知道已经填过密钥，编辑其他字段时不用再次输入。 */
     private static OAuthPayload redactOAuth(McpServerConfig.OAuthConfig oauth) {
         if (oauth == null) {
             return null;

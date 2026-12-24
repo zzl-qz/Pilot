@@ -108,6 +108,7 @@ public class SkillInstallService {
         sweep();
         SkillInstallSource src = SkillInstallSource.parse(source, ref, path);
         String token = newToken();
+        // 每次预览使用独立的临时目录，选好候选后再按编号取回这一份。
         Path stageRoot = dataDir.file("tmp", "skill-install", token);
         try {
             Files.createDirectories(stageRoot);
@@ -119,6 +120,7 @@ public class SkillInstallService {
                 SkillInstallStaging.copyTree(Path.of(src.getValue()), repo, "来源", stageMaxFiles, stageMaxBytes);
             }
 
+            // 用户可以只选仓库里的某个子目录，先确认它还在仓库里面。
             Path selected = src.getPath().isEmpty() ? repo : repo.resolve(src.getPath()).normalize();
             Checks.isTrue(selected.startsWith(repo) && Files.isDirectory(selected, LinkOption.NOFOLLOW_LINKS),
                 () -> new InstallException("来源中没有找到技能目录：" + src.getPath()));
@@ -129,6 +131,7 @@ public class SkillInstallService {
             for (SkillManifest manifest : catalog.list()) {
                 candidates.add(new Candidate(manifest.name(), manifest.description(), manifest.command(), true, null));
             }
+            // 校验失败的技能也列出来，用户才能知道是链接不对还是技能文件有问题。
             for (SkillProblem problem : catalog.invalid()) {
                 candidates.add(new Candidate(problem.name(), null, null, false, problem.reason()));
             }
@@ -136,6 +139,7 @@ public class SkillInstallService {
             staged.put(token, new Staged(stageRoot, scanRoot, System.currentTimeMillis()));
             return new Preview(token, src.isGit() ? "git" : "local", List.copyOf(candidates), message);
         } catch (InstallException e) {
+            // 只有生成预览后才需要保留临时目录，出错或取消时都要清理。
             SkillInstallStaging.deleteTreeQuietly(stageRoot);
             throw e;
         } catch (InterruptedException e) {
@@ -218,6 +222,7 @@ public class SkillInstallService {
         Checks.isTrue(skills.enabled(), () -> new InstallException("技能功能已关闭（pilot.skills.enabled=false）"));
     }
 
+    /** 预览编号同时用作临时目录名，每次生成一份新的随机值。 */
     private static String newToken() {
         byte[] bytes = new byte[16];
         RANDOM.nextBytes(bytes);

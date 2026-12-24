@@ -37,6 +37,7 @@ final class ScheduleLimits {
     private ScheduleLimits() {
     }
 
+    /** 没选预设就跟随当前模型，填了编号则先排除过长或带控制字符的值。 */
     static String normalizeModelProfileId(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -48,6 +49,7 @@ final class ScheduleLimits {
         return normalized;
     }
 
+    /** 推理强度留空表示不单独指定，提供了值就按支持的档位核对。 */
     static String normalizeReasoningEffort(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -67,6 +69,7 @@ final class ScheduleLimits {
         return null;
     }
 
+    /** 新一轮沿用约束和验收要求，不能把上一次已验收的勾选也带过来。 */
     static TaskControlService.Requirements buildRequirements(ScheduleService.Create request, String occurrenceId) {
         var req = request.requirements() == null ? new TaskControlService.Requirements(List.of(), List.of())
             : request.requirements();

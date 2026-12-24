@@ -134,12 +134,14 @@ public class CheckpointController {
         }
     }
 
+    /** 锁住工作区再准备回退清单，准备阶段还不写文件。 */
     private CodeRestorePlan prepareCodeRestore(CheckpointSupport.Selection selection, String slot, boolean force) {
         String workspace = support.workspace(selection.getSession());
         support.requireIdleWorkspace(selection.getSession(), slot);
         Checks.isTrue(runs.lockWorkspace(slot, Path.of(workspace)),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试"));
         RunSnapshotService.RestorePreview preview = support.codePreview(selection);
+        // 用户选了强制回退也只能处理允许覆盖的冲突，缺失快照仍要停下。
         if (!preview.ready() && !(force && preview.canForce())) {
             RestoreResponse conflict = new RestoreResponse(false, selection.getInput(),
                 new RunSnapshotService.RollbackReport(selection.getEvent().runId(), workspace, List.of(), List.of(),
@@ -147,6 +149,7 @@ public class CheckpointController {
                 null);
             return CodeRestorePlan.blocked(conflict);
         }
+        // 预览允许执行后，分别列出要写回和要删除的文件。
         List<HistoryFileChange> codeChanges = snapshots.historyChanges(selection.getRunIds(), force);
         RunSnapshotService.RollbackReport report = new RunSnapshotService.RollbackReport(selection.getEvent().runId(),
             workspace, CheckpointSupport.relativePaths(codeChanges, true),
@@ -154,6 +157,7 @@ public class CheckpointController {
         return CodeRestorePlan.ready(codeChanges, report);
     }
 
+    /** 回退没成功时撤掉为这次操作准备的撤销点，免得用户撤销一件没发生的事。 */
     private void executeRestoreTransaction(String id, long sequence, long historyRevision, String operationId,
         String operationKey, List<HistoryFileChange> changes, RestoreResponse result, boolean withConversation,
         RunSnapshotService.ConversationCheckpoint checkpoint, String undoToken) {
@@ -166,6 +170,7 @@ public class CheckpointController {
         }
     }
 
+    /** 只回退代码时保留对话，连对话一起回退才需要还原消息和计划。 */
     private void commitRestore(String id, long sequence, long historyRevision, boolean withConversation,
         RunSnapshotService.ConversationCheckpoint checkpoint, Runnable mark) {
         if (!withConversation) {
@@ -186,6 +191,7 @@ public class CheckpointController {
         String slot = support.claim(id);
         try {
             Session session = support.requireSession(id);
+            // 撤销也会改磁盘上的文件，同样要等工作区空闲并锁住目录。
             support.requireIdleWorkspace(session, slot);
             Checks.isTrue(runs.lockWorkspace(slot, Path.of(support.workspace(session))),
                 () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试"));
@@ -193,6 +199,7 @@ public class CheckpointController {
             boolean force = request != null && Boolean.TRUE.equals(request.force());
             String operationId = HistoryEditCoordinator.operationId(request == null ? null : request.operationId());
             String operationKey = id + ":undo:" + (token == null ? "latest" : token) + ":" + force;
+            // 请求可能只是上次没收到响应，已完成的撤销直接返回上次结果。
             Optional<UndoRestoreResponse> completed = historyEdits.completed(operationId, operationKey,
                 UndoRestoreResponse.class);
             if (completed.isPresent()) {
@@ -210,6 +217,7 @@ public class CheckpointController {
             String message = "已撤销上次代码回退（恢复 " + restored.size() + " 个文件"
                 + (deleted.isEmpty() ? "" : "，移除 " + deleted.size() + " 个文件") + "）";
             UndoRestoreResponse result = new UndoRestoreResponse(true, restored, deleted, message);
+            // 等文件和执行结果都保存好才清掉撤销点。
             historyEdits.execute(operationId, operationKey, changes, result, historyEdits::commitCodeOnly);
             snapshots.clearUndoPoint(id);
             return result;
@@ -241,6 +249,7 @@ public class CheckpointController {
         Session session = support.requireSession(id);
         Checks.isTrue(runs.activeRun(id).isEmpty(),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍在运行，请等任务结束或停止后再操作"));
+        // 页面选中的是事件序号，要先确认版本，再换算成模型记忆里的消息位置。
         CheckpointSupport.Selection selection = support.select(id, request.sequence());
         support.checkRevision(selection, request.revision());
         List<Message> history = conversations.load(id);
@@ -248,6 +257,7 @@ public class CheckpointController {
         Checks.isTrue(fromIndex >= 0 && fromIndex < history.size(),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "所选节点之后没有可摘要的对话内容"));
         try {
+            // 压缩会改变历史，把最新版本号带回去供下次操作使用。
             RunStarter.CompactionResult result = runs.summarizeFrom(session.id(), fromIndex, request.focus());
             return new SummarizeResponse(result.compacted(), result.coveredMessages(), result.tokensBefore(),
                 result.tokensAfter(), result.message(), sessions.historyRevision(id));

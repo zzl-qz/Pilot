@@ -61,6 +61,7 @@ class MessageLibrarySearch {
         this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
     }
 
+    /** 长关键词走全文检索，短词直接查子串，顺便带回命中消息所属的那轮输入。 */
     List<MessageLibrary.Hit> searchSqlite(String term, String session, boolean saved, int offset, String roleFilter,
         String projectFilter) {
         // MATCH 仅处理转义后的字面短语，避免用户的引号、星号或布尔词变成查询语法
@@ -97,6 +98,7 @@ class MessageLibrarySearch {
             rows.getObject("saved") != null, blankToNull(rows.getString("block_id"))), "搜索消息失败");
     }
 
+    /** 没开数据库时从会话事件还原搜索结果，先筛选会话再读取消息。 */
     List<MessageLibrary.Hit> searchMemory(String term, String session, boolean saved, int offset, String roleFilter,
         String projectFilter, Function<String, Set<Long>> bookmarkedSequences) {
         List<MessageLibrary.Hit> all = new ArrayList<>();
@@ -110,15 +112,18 @@ class MessageLibrarySearch {
             }
             Set<Long> bookmarks = bookmarkedSequences.apply(item.id());
             List<EventEnvelope> events = sessions.events(item.id());
+            // 同一个回复可能修改或撤回过，先挑出最终还能展示的版本。
             Set<Long> winningBlockSequences = indexWinningBlockSequences(events);
             collectSessionHits(item, events, bookmarks, winningBlockSequences, query, all);
         }
+        // 合并所有会话的命中后再分页，避免每个会话都跳过一遍前几条。
         return all.stream()
             .sorted(Comparator.comparing(MessageLibrary.Hit::sessionId)
                 .thenComparing(Comparator.comparingLong(MessageLibrary.Hit::sequence).reversed()))
             .skip(offset).limit(FETCH_LIMIT).toList();
     }
 
+    /** 补上只在标题等会话信息中命中的结果，正文里已出现的会话不重复列。 */
     List<MessageLibrary.Hit> appendTitleMatches(List<MessageLibrary.Hit> bodyHits, String term, String projectFilter) {
         String lower = term.toLowerCase(Locale.ROOT);
         Set<String> seenSessions = bodyHits.stream().map(MessageLibrary.Hit::sessionId).collect(Collectors.toSet());
@@ -131,6 +136,7 @@ class MessageLibrarySearch {
                 continue;
             }
             if (matchesSessionMeta(item, lower)) {
+                // 序号零表示命中的是会话本身，没有具体消息可跳转。
                 merged.add(new MessageLibrary.Hit(item.id(), item.title(), 0L, 0L, "session", "标题匹配：" + item.title(),
                     false, null));
             }
@@ -144,6 +150,7 @@ class MessageLibrarySearch {
         return title.contains(lowerTerm) || workspace.contains(lowerTerm);
     }
 
+    /** 一个消息块只让最终生效的文本参与搜索，不能搜出旧草稿。 */
     private static Set<Long> indexWinningBlockSequences(List<EventEnvelope> events) {
         Map<String, EventEnvelope> latestByBlock = new LinkedHashMap<>();
         Set<String> aborted = new HashSet<>();
@@ -151,6 +158,7 @@ class MessageLibrarySearch {
             if (!(event.payload() instanceof AssistantBlockEvent block)) {
                 continue;
             }
+            // 撤回后既要移除已收集的内容，也不能再让后到的消息把它补回来。
             if (block.isAborted()) {
                 aborted.add(block.blockId());
                 latestByBlock.remove(block.blockId());
@@ -159,6 +167,7 @@ class MessageLibrarySearch {
             if (!block.settled() || aborted.contains(block.blockId()) || block.kind() != AssistantBlockKind.TEXT) {
                 continue;
             }
+            // 同一块有多个完成版本时按修订号挑最新的。
             EventEnvelope previous = latestByBlock.get(block.blockId());
             if (previous == null || ((AssistantBlockEvent)previous.payload()).revision() < block.revision()) {
                 latestByBlock.put(block.blockId(), event);
@@ -171,10 +180,12 @@ class MessageLibrarySearch {
         return winningSequences;
     }
 
+    /** 保留命中消息和这一轮用户输入的两个位置，方便跳转后一起阅读上下文。 */
     private static void collectSessionHits(Session session, List<EventEnvelope> events, Set<Long> bookmarks,
         Set<Long> winningBlockSequences, MemoryQuery query, List<MessageLibrary.Hit> out) {
         long anchor = 0;
         for (EventEnvelope event : events) {
+            // 即便当前只搜助手的回复，也得先记下前面的用户输入。
             if (RUN_START_TYPES.contains(event.type())) {
                 anchor = event.sequence();
             }
@@ -185,6 +196,7 @@ class MessageLibrarySearch {
             if (!query.getRoleFilter().isEmpty() && !query.getRoleFilter().equals(hitRole)) {
                 continue;
             }
+            // 角色匹配后再查正文和收藏状态，最后只截取需要展示的片段。
             String content = eventText(event);
             boolean marked = bookmarks.contains(event.sequence());
             if ((query.isSaved() && !marked) || !content.toLowerCase(Locale.ROOT).contains(query.getLowerTerm())) {
@@ -196,6 +208,7 @@ class MessageLibrarySearch {
         }
     }
 
+    /** 用户输入按轮次起点查，助手消息只查最后保留下来的版本，免得搜出已撤回的内容。 */
     private static boolean isSearchableEvent(EventEnvelope event, Set<Long> winningBlockSequences) {
         if (RUN_START_TYPES.contains(event.type())) {
             return true;
@@ -207,6 +220,7 @@ class MessageLibrarySearch {
         return EventType.ASSISTANT_BLOCK.wireName().equals(type);
     }
 
+    /** 用户中途追加的指令也参与搜索，助手一侧取已经写入的文本。 */
     static String eventText(EventEnvelope event) {
         if (event.payload() instanceof RunStarted started) {
             return Copies.text(started.input());
@@ -228,6 +242,7 @@ class MessageLibrarySearch {
         return value.substring(0, Math.min(value.length(), limit));
     }
 
+    /** 从第一个命中位置稍前面开始摘取原文，保留一点上下文帮助辨认消息。 */
     private static String snippet(String value, String term) {
         int at = value.toLowerCase(Locale.ROOT).indexOf(term.toLowerCase(Locale.ROOT));
         int start = Math.max(0, at - SNIPPET_BEFORE_CHARS);

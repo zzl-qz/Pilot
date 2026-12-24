@@ -53,6 +53,7 @@ public class MobileWorkbenchController {
         this.limits = Checks.isNotNull(limits, "limits 不能为空");
     }
 
+    /** 手机轮询时带回上次的版本号，内容没变就不用重发整个首页。 */
     @GetMapping
     public Map<String, Object> snapshot(@RequestParam(required = false) String revision) {
         // 1. 组装首屏所需的结果摘要、会话、项目、待审批项与移动端能力声明
@@ -77,6 +78,7 @@ public class MobileWorkbenchController {
         return snapshot;
     }
 
+    /** 把手机端实际可用的能力和上传限额告诉客户端，方便选附件时提前检查。 */
     private Map<String, Object> buildCapabilities() {
         AttachmentLimits mobile = limits.mobile();
         return Map.of("applicationScope", true, "idempotency", true, "attachmentsMaxBytes",
@@ -89,6 +91,7 @@ public class MobileWorkbenchController {
         return Sha256.hex(mapper.writeValueAsString(snapshot));
     }
 
+    /** 手机摘要按字符截断，不要在一个表情的两个编码单元之间切开。 */
     private static String abbreviate(String text) {
         if (text == null) {
             return "";
@@ -97,6 +100,7 @@ public class MobileWorkbenchController {
             : text.substring(0, text.offsetByCodePoints(0, SUMMARY_MAX_CODE_POINTS)) + "…";
     }
 
+    /** 审批旁边带上会话标题，手机上不用逐条打开才能知道是哪个任务。 */
     private List<MobileApproval> pending() {
         List<PendingApproval> pending = approvals.pending();
         if (pending.isEmpty()) {

@@ -50,6 +50,7 @@ public class BundledRuntime implements SmartLifecycle {
         return lazy;
     }
 
+    /** 服务启动时先用手边已有的工具，缺的按配置决定现在准备还是用时再装。 */
     @Override
     public void start() {
         // 启动阶段绝不阻塞主线程联网：只先发布本机已有缓存，缺失运行时按 lazy 策略决定是否异步预热
@@ -72,6 +73,7 @@ public class BundledRuntime implements SmartLifecycle {
         if (!provision) {
             return null;
         }
+        // 等待下载锁期间另一个任务可能已经装完，拿到锁再查一次。
         synchronized (nodeLock) {
             Path rechecked = installer.localNodeExecutable(runtimeRoot);
             if (rechecked != null) {
@@ -95,16 +97,19 @@ public class BundledRuntime implements SmartLifecycle {
         if (!provision) {
             return false;
         }
+        // 已经有后台准备任务时等它完成，不要再启动第二份下载。
         Thread active = provisionThread.get();
         if (active == null) {
             running = true;
             launchProvisionInBackground();
             active = provisionThread.get();
         }
+        // 后台任务结束不代表准备成功，最后还要确认磁盘上确实有 Python。
         if (active != null && active != Thread.currentThread() && !awaitThread(active)) return false;
         return BundledRuntimeInstaller.findBin(runtimeRoot.resolve("python"), "python3", "python.exe") != null;
     }
 
+    /** 中断时保留中断标志，让调用方知道这次没有等到准备结束。 */
     private static boolean awaitThread(Thread thread) {
         try {
             thread.join();
@@ -156,6 +161,7 @@ public class BundledRuntime implements SmartLifecycle {
         return BundledRuntimeInstaller.tarExtractCommand(parent, tar, unpack);
     }
 
+    /** 只让一个后台线程准备运行环境，应用退出时不用等待下载完成。 */
     private void launchProvisionInBackground() {
         Thread worker = new Thread(this::provisionInBackground, "pilot-bundled-runtime");
         worker.setDaemon(true);
@@ -164,6 +170,7 @@ public class BundledRuntime implements SmartLifecycle {
         }
     }
 
+    /** 准备 Node 和 Python 之间再看一次服务是否关闭，退出时不继续下载。 */
     private void provisionInBackground() {
         try {
             if (!running) return;
@@ -178,6 +185,7 @@ public class BundledRuntime implements SmartLifecycle {
         }
     }
 
+    /** 等待锁时别的请求可能已经装好了 Node，拿到锁以后再确认一次。 */
     private void provisionNodeIfNeeded() {
         if (hasLocalNode()) return;
         synchronized (nodeLock) {
@@ -189,6 +197,7 @@ public class BundledRuntime implements SmartLifecycle {
         return installer.localNodeExecutable(runtimeRoot) != null;
     }
 
+    /** 只把实际找到的工具目录提供给后续启动的技能脚本。 */
     private void publish(Path root) {
         List<String> bins = installer.collectBundledBins(root);
         if (bins.isEmpty()) {

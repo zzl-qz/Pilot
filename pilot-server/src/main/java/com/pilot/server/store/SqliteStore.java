@@ -73,6 +73,7 @@ public class SqliteStore implements AutoCloseable {
         this(path, initialize, false);
     }
 
+    /** 普通访问可以复用连接，离线维护和已有库检查还可以单独关闭初始化或连接池。 */
     private SqliteStore(Path path, boolean initialize, boolean pooled) {
         this.path = Checks.isNotNull(path, "数据库路径不能为空").toAbsolutePath().normalize();
         this.url = jdbcUrl(this.path);
@@ -102,11 +103,13 @@ public class SqliteStore implements AutoCloseable {
         return openOrRecover(path, storageHealth, false);
     }
 
+    /** 确认是数据库损坏才把原件另存并重建，其他错误照常交给调用方。 */
     private static SqliteStore openOrRecover(Path path, StorageHealthService storageHealth, boolean pooled) {
         Path normalized = Checks.isNotNull(path, "数据库路径不能为空").toAbsolutePath().normalize();
         try {
             return new SqliteStore(normalized, true, pooled);
         } catch (RuntimeException failure) {
+            // 文件被占用等临时问题也会导致打开失败，不能据此重建空库。
             if (!isRecoverableCorruption(normalized, failure)) {
                 throw failure;
             }
@@ -114,10 +117,12 @@ public class SqliteStore implements AutoCloseable {
             Path backup = SqliteRecoveryHelper.quarantineCorruptDatabase(normalized, failure);
             log.warn("已将损坏的 SQLite 数据库隔离备份至 {}，准备重建空库（原因：{}）", backup, detail);
 
+            // 原库已经移到备份位置，新库也得通过完整性检查才能交给服务使用。
             SqliteStore recovered = new SqliteStore(normalized, true, pooled);
             Checks.isTrue(recovered.quickCheck(),
                 () -> new IllegalStateException("重建后的 SQLite 数据库未通过完整性校验: " + normalized));
             log.error("检测到 SQLite 数据库损坏，已将原文件隔离备份至 {} 并重建空库（原因：{}）", backup, detail, failure);
+            // 新库能打开不代表旧数据找回来了，要把备份位置留在存储告警里。
             if (storageHealth != null) {
                 storageHealth.markDegraded("database",
                     "检测到 SQLite 数据库损坏，已隔离备份至 " + backup + " 并重建空库（原因：" + detail + "）");
@@ -344,6 +349,7 @@ public class SqliteStore implements AutoCloseable {
         return SqliteConnectionPool.openConfiguredConnection(url);
     }
 
+    /** 事务里的单条语句不自行重试，遇到占用由外层决定是否从头再做整个事务。 */
     private <T> T executeWithBusyRetry(SqlAction<T> action, String failure) {
         int maxAttempts = transactions.isActive() ? 1 : SqliteTransactionManager.WRITE_RETRY_ATTEMPTS;
         SQLException last = null;
@@ -364,6 +370,7 @@ public class SqliteStore implements AutoCloseable {
         }
     }
 
+    /** 在查询连接还开着时把结果逐行读完，不能把游标带出这个范围。 */
     private <T> List<T> queryOnce(String sql, Binder binder, RowMapper<T> mapper) throws SQLException {
         try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
             binder.bind(statement);
@@ -381,6 +388,7 @@ public class SqliteStore implements AutoCloseable {
         return List.copyOf(result);
     }
 
+    /** 打开前检查已有文件和目录，建表迁移结束后再限制数据库文件的权限。 */
     private void initialize() {
         try {
             SqliteRecoveryHelper.prepareDirectoryAndVerifyFiles(path);
@@ -395,6 +403,7 @@ public class SqliteStore implements AutoCloseable {
         }
     }
 
+    /** 已经存有数据的库先检查完整性，确认可用再修改日志模式和表结构。 */
     private void bootstrapDatabase(boolean existing) throws SQLException {
         try (Connection connection = open(); Statement statement = connection.createStatement()) {
             if (existing) SqliteRecoveryHelper.verifyQuickCheck(statement);

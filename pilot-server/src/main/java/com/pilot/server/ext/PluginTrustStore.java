@@ -66,6 +66,7 @@ public class PluginTrustStore {
         return "sha256:" + Sha256.hex(canonical + "\0" + contentHex);
     }
 
+    /** 授权同时认工作区和插件内容，换个项目或换份清单都不能直接沿用。 */
     public boolean isTrusted(Path workspace, String fingerprint) {
         if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
             return false;
@@ -74,6 +75,7 @@ public class PluginTrustStore {
         return hashes != null && hashes.contains(fingerprint);
     }
 
+    /** 同一份清单放在另一个工作区，需要单独批准。 */
     public synchronized void trust(Path workspace, String fingerprint) {
         if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
             return;
@@ -83,6 +85,7 @@ public class PluginTrustStore {
         save();
     }
 
+    /** 只撤销指定版本的信任，其余已经批准过的清单继续有效。 */
     public synchronized void revoke(Path workspace, String fingerprint) {
         if (workspace == null || fingerprint == null || fingerprint.isBlank()) return;
         String key = workspaceKey(workspace);
@@ -101,6 +104,7 @@ public class PluginTrustStore {
         }
     }
 
+    /** 启动时按工作区读回批准过的清单，文件读坏了也不能默认放行。 */
     private void load() {
         if (file == null || !Files.isRegularFile(file)) {
             return;
@@ -115,6 +119,7 @@ public class PluginTrustStore {
         }
     }
 
+    /** 丢掉空记录，重复出现的指纹只保留一份。 */
     private void registerLoadedWorkspace(String ws, List<String> entries) {
         if (ws == null || ws.isBlank() || entries == null) return;
         Set<String> set = ConcurrentHashMap.newKeySet();
@@ -125,10 +130,12 @@ public class PluginTrustStore {
         if (!set.isEmpty()) trustedByWorkspace.put(ws, set);
     }
 
+    /** 收集各工作区仍有效的信任记录，写完再替换原文件。 */
     private void save() {
         if (file == null) {
             return;
         }
+        // 不写空工作区，指纹排好序后再存，方便看出哪条记录变了。
         Map<String, List<String>> snapshot = new LinkedHashMap<>();
         trustedByWorkspace.forEach((ws, hashes) -> {
             if (!hashes.isEmpty()) {
@@ -136,6 +143,7 @@ public class PluginTrustStore {
             }
         });
         try {
+            // 替换后文件可能是新建的，重新限制读写权限。
             FileTrees.writeAtomic(file, MAPPER.writeValueAsString(new TrustDocument(1, snapshot)));
             applyOwnerOnlyPermissions(file);
         } catch (IOException e) {
@@ -143,6 +151,7 @@ public class PluginTrustStore {
         }
     }
 
+    /** 支持文件权限的系统只让文件所有者读写授权记录，其他系统按原有权限保存。 */
     private static void applyOwnerOnlyPermissions(Path target) {
         try {
             Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("rw-------"));
@@ -156,6 +165,7 @@ public class PluginTrustStore {
         return HostOs.isWindows() ? key.toLowerCase(Locale.ROOT) : key;
     }
 
+    /** 能找到真实目录时，让软链接和原路径共用同一份信任记录。 */
     private static Path canonicalPath(Path path) {
         Path normalized = path.toAbsolutePath().normalize();
         try {

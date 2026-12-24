@@ -36,9 +36,11 @@ public class SearchMemoryTool extends BoundTool.ParallelReadOnly<SearchMemoryToo
         return "搜索当前工作区的持久记忆库（历史踩坑、关键决策、仓库发现与已保存记忆主题），执行新任务前先检索背景，避免从零摸索或重踩旧坑。";
     }
 
+    /** 只在当前工作区查记忆，结果附上类型，方便分辨历史决定和踩坑记录。 */
     @Override
     public String execute(Args args) {
         String query = args == null || args.query() == null ? "" : args.query().strip();
+        // 请求没写数量时用默认值，写得再大也不能让一次查询占满上下文。
         int limit = args == null || args.limit() == null || args.limit() <= 0
             ? DEFAULT_LIMIT : Math.min(args.limit(), MAX_LIMIT);
         List<MemoryIndexStore.MemoryHit> hits = memories.search(workspace.toString(), query, limit);

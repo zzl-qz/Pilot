@@ -44,6 +44,7 @@ class LocalWhisperRunner {
         String safePrompt = sanitizeCliPrompt(contextPrompt);
         List<String> argv = new ArrayList<>();
         if (engine.getKind() == LocalWhisperTranscriber.EngineKind.WHISPER_CPP) {
+            // whisper.cpp 接收的是输出文件前缀，它会自行加上文本扩展名。
             argv.addAll(List.of(engine.getBinary().toString(), "-m", engine.getModel(), "-f", audioFile.toString(),
                 "-nt", "-otxt", "-of", outputPrefix.toString(), "-l", language));
             if (!safePrompt.isEmpty()) {
@@ -52,6 +53,7 @@ class LocalWhisperRunner {
         } else {
             argv.addAll(List.of(engine.getBinary().toString(), audioFile.toString(), "--model", engine.getModel(),
                 "--output_format", "txt", "--output_dir", workDir.toString(), "--fp16", "False"));
+            // 让 OpenAI Whisper 自行识别语言时要省略语言参数。
             if (!"auto".equalsIgnoreCase(language)) {
                 argv.addAll(List.of("--language", language));
             }
@@ -74,6 +76,7 @@ class LocalWhisperRunner {
             log.debug("关闭本地 Whisper 子进程标准输入失败（已忽略）: {}", e.getMessage());
         }
 
+        // 标准输出和报错要同时读走，任何一边写满都可能卡住转写进程。
         AtomicReference<BoundedBytes> stdoutRef = new AtomicReference<>(new BoundedBytes(new byte[0], false));
         AtomicReference<BoundedBytes> stderrRef = new AtomicReference<>(new BoundedBytes(new byte[0], false));
         Thread outThread =
@@ -89,12 +92,14 @@ class LocalWhisperRunner {
             Thread.currentThread().interrupt();
             throw new VoiceService.VoiceException("本地语音转写已取消");
         }
+        // 超时后先停掉整组进程，再让读输出的线程收尾。
         if (!finished) {
             terminateProcessTree(process);
             joinQuietly(outThread);
             joinQuietly(errThread);
             return new ExecutionOutput(-1, true, stdoutRef.get(), stderrRef.get());
         }
+        // 进程退出时最后一段文字可能还在管道里，给两个读取线程留一点时间。
         joinQuietly(outThread);
         joinQuietly(errThread);
         return new ExecutionOutput(process.exitValue(), false, stdoutRef.get(), stderrRef.get());
@@ -109,6 +114,7 @@ class LocalWhisperRunner {
         return new String(exec.getStdout().getBytes(), StandardCharsets.UTF_8).strip();
     }
 
+    /** 先查结果文件的大小，太长时直接提示缩短录音，避免整份读进内存。 */
     private static String readOutputFile(Path expectedTxt) throws IOException {
         if (!Files.isRegularFile(expectedTxt)) return "";
         long size = Files.size(expectedTxt);
@@ -145,6 +151,7 @@ class LocalWhisperRunner {
         return safe.startsWith("-") ? "Context: " + safe : safe;
     }
 
+    /** 只把一小段单行报错带回界面，避免整篇运行日志挤占提示框。 */
     static String sanitizeErrorDetail(BoundedBytes stderr) {
         String raw = new String(stderr.getBytes(), StandardCharsets.UTF_8).strip();
         String text = MULTI_SPACE.matcher(raw).replaceAll(" ");
@@ -166,6 +173,7 @@ class LocalWhisperRunner {
         }
     }
 
+    /** 输出管道中途关闭时仍保留已读到的部分，方便定位转写失败的原因。 */
     private static BoundedBytes readBounded(InputStream in, int maxBytes) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 4096));
         boolean truncated = false;
@@ -177,16 +185,19 @@ class LocalWhisperRunner {
         return new BoundedBytes(out.toByteArray(), truncated);
     }
 
+    /** 限制在内存里保留的输出量，调用方还要知道结果是否完整。 */
     private static boolean copyBounded(InputStream stream, ByteArrayOutputStream out, int maxBytes) throws IOException {
         byte[] buf = new byte[4096];
         boolean truncated = false;
         int read;
         while ((read = stream.read(buf)) != -1) {
             int remaining = maxBytes - out.size();
+            // 已存够的部分不再追加，但要继续读到结尾，否则子进程可能一直等管道腾出空间。
             if (remaining <= 0) {
                 truncated = true;
                 continue;
             }
+            // 最后一批字节也可能只放得下一部分。
             int take = Math.min(read, remaining);
             out.write(buf, 0, take);
             if (take < read) truncated = true;

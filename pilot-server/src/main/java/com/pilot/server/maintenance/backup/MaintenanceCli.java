@@ -38,6 +38,7 @@ public final class MaintenanceCli {
     private MaintenanceCli() {
     }
 
+    /** 维护命令独立运行，操作失败时把原因写到标准错误并返回非零退出码。 */
     public static int run(String[] args, PrintStream out, PrintStream err) {
         try {
             if (args.length == 0 || List.of("help", "--help").contains(args[0])) {
@@ -46,6 +47,7 @@ public final class MaintenanceCli {
                 out.println("备份可重复指定 --workspace=目录，恢复时使用 --workspace-map=JSON文件。");
                 return 0;
             }
+            // 只有备份时能重复选工作区，恢复时要明确旧目录和新目录的对应关系。
             List<Path> workspaces = new ArrayList<>();
             Map<String, String> flags = parse(Arrays.copyOfRange(args, 1, args.length), workspaces);
             Checks.isTrue(workspaces.isEmpty() || "backup".equals(args[0]),
@@ -54,6 +56,7 @@ public final class MaintenanceCli {
             Path database = path(flags.get("database"));
             Path attachments = path(flags.getOrDefault("attachments", System.getenv("PILOT_ATTACHMENTS_DIR")));
             ObjectMapper mapper = JsonMapper.builder().build();
+            // 校验和恢复共用一套预检，避免两边对同一份备份给出不同结论。
             switch (args[0]) {
                 case "backup" -> backup(data, database, attachments, workspaces, mapper, out);
                 case "verify", "restore" -> verifyOrRestore(args[0], data, database, attachments, flags, mapper, out);
@@ -75,6 +78,7 @@ public final class MaintenanceCli {
         Path database = path(environment.getProperty("pilot.store.path"));
         Path attachments = path(environment.getProperty("pilot.attachments.dir"));
         try {
+            // 拿到锁再查上一次恢复有没有中断，免得读到只换了一半的数据。
             DataDirectoryLock lock = DataDirectoryLock.acquire(root, database, attachments);
             try {
                 new RestoreSwap(root, JsonMapper.builder().build()).requireReady();
@@ -82,6 +86,7 @@ public final class MaintenanceCli {
                 lock.close();
                 throw e;
             }
+            // 服务启动成功后不能马上放锁，要一直持有到容器关闭。
             DefaultListableBeanFactory factory = (DefaultListableBeanFactory)context.getBeanFactory();
             factory.registerSingleton("pilotDataDirectoryLock", lock);
             factory.registerDisposableBean("pilotDataDirectoryLock", lock::close);
@@ -90,11 +95,13 @@ public final class MaintenanceCli {
         }
     }
 
+    /** 离线备份直接打开现有数据库，复用服务里的备份逻辑。 */
     private static void backup(Path data, Path database, Path attachments, List<Path> workspaces, ObjectMapper mapper,
         PrintStream out) throws IOException {
         Path db = database == null ? data.resolve(BackupManifest.DATABASE) : database;
         Path input = attachments == null ? data.resolve("attachments") : attachments;
         try (var lock = DataDirectoryLock.acquire(data, db, input)) {
+            // 上次还没恢复完就不能把这批数据再当成正常备份。
             new RestoreSwap(data, mapper).requireReady();
             PilotDataDir directory = new PilotDataDir(data.toString());
             var beans = new DefaultListableBeanFactory();
@@ -111,11 +118,13 @@ public final class MaintenanceCli {
             Checks.isTrue(result.ok(), () -> new IOException(result.message()));
             out.println(result.message());
             out.println(result.directory());
+            // 区分打包了内容的工作区和只记了位置的外部目录。
             result.workspaces()
                 .forEach(workspace -> out.println((workspace.included() ? "已打包 " : "外部依赖 ") + workspace.path()));
         }
     }
 
+    /** verify 和没带 --apply 的 restore 都只做预检。 */
     private static void verifyOrRestore(String command, Path data, Path database, Path attachments,
         Map<String, String> flags, ObjectMapper mapper, PrintStream out) throws IOException {
         Path source = backupPath(data, flags.get("backup"));
@@ -132,6 +141,7 @@ public final class MaintenanceCli {
         out.println("恢复完成。原数据保存在 " + result.getPrevious());
     }
 
+    /** 回滚会移动数据库和附件，和正常恢复一样要先锁住相关目录。 */
     private static void rollback(Path data, Path database, Path attachments, ObjectMapper mapper, PrintStream out)
         throws IOException {
         try (var lock = DataDirectoryLock.acquire(data, database, attachments)) {
@@ -153,6 +163,7 @@ public final class MaintenanceCli {
         return BACKUP_ID_PATTERN.matcher(value).matches() ? data.resolve("backups").resolve(path) : path;
     }
 
+    /** 映射表的键沿用备份里的原路径，值指向这台机器上要恢复到的目录。 */
     private static Map<String, Path> workspaceMap(String file, ObjectMapper mapper) throws IOException {
         if (file == null) {
             return Map.of();
@@ -162,6 +173,7 @@ public final class MaintenanceCli {
         Map<String, Path> result = new LinkedHashMap<>();
         for (String key : json.propertyNames()) {
             String target = json.get(key).asText("");
+            // 新目录必须写绝对路径，避免换个启动位置就恢复到别处。
             Checks.isTrue(!key.isBlank() && !target.isBlank() && Path.of(target).isAbsolute(),
                 () -> new IOException("工作区映射需要原路径和绝对目标路径"));
             result.put(key, Path.of(target));
@@ -173,6 +185,7 @@ public final class MaintenanceCli {
         return value == null || value.isBlank() ? null : Path.of(value).toAbsolutePath().normalize();
     }
 
+    /** 多个工作区全部保留，其余带值的选项只允许写一次。 */
     private static Map<String, String> parse(String[] args, List<Path> workspaces) {
         Map<String, String> values = new LinkedHashMap<>();
         for (String argument : args) {
@@ -181,10 +194,12 @@ public final class MaintenanceCli {
                     () -> new IllegalArgumentException("--workspace 需要一个目录")));
                 continue;
             }
+            // --apply 只看有没有单独传入，不接受容易误解的 --apply=false。
             if ("--apply".equals(argument)) {
                 values.put("apply", "true");
                 continue;
             }
+            // 只按第一个等号拆，后面的等号可能就是路径的一部分。
             int equals = argument.indexOf('=');
             Checks.isTrue(argument.startsWith("--") && equals > 2 && OPTIONS.contains(argument.substring(2, equals)),
                 () -> new IllegalArgumentException("无效维护选项：" + argument));

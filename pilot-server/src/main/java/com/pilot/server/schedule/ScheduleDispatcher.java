@@ -63,6 +63,7 @@ class ScheduleDispatcher {
         var state = parseReschedulable(job);
         Checks.isTrue(state.isPresent(), () -> new IllegalStateException("当前状态不支持立即运行"));
 
+        // 提前执行也要检查目录和会话，不能抢占正在跑的步骤。
         Instant now = clock.instant();
         String envError = checkRunnableEnvironment(job, now);
         Checks.isTrue(envError == null, () -> new IllegalStateException(envError));
@@ -76,6 +77,7 @@ class ScheduleDispatcher {
         String dispatchError = checkDispatchable(job, task, isOwnedTask(job, task));
         Checks.isTrue(dispatchError == null, () -> new IllegalStateException(dispatchError));
 
+        // 未来的任务提前到现在，已到期的仍记原来的时间。
         Instant effectiveRunAt = job.runAt().isAfter(now) ? now : job.runAt();
         boolean dispatched = dispatchTask(job, now, effectiveRunAt);
         var latest = getRequired(job.id());
@@ -85,6 +87,7 @@ class ScheduleDispatcher {
         return latest;
     }
 
+    /** 每次轮询都先看执行环境，已派发的任务要检查上次执行到了哪。 */
     void advance(ScheduledTask job) {
         if (ScheduleState.terminal(job.state()) || ScheduleState.PAUSED.is(job.state())) {
             return;
@@ -95,6 +98,7 @@ class ScheduleDispatcher {
         }
         var task = tasks.load(job.sessionId());
         boolean owned = isOwnedTask(job, task);
+        // 已派发却找不到活跃运行，可能是服务重启了，先恢复再考虑新一轮。
         if (ScheduleState.dispatched(job.state())) {
             recoverDispatchedTask(job, task, owned, now);
             return;
@@ -102,6 +106,7 @@ class ScheduleDispatcher {
         advanceDueTask(job, task, owned, now);
     }
 
+    /** 只解除这份计划留下的暂停状态，不能碰同一会话后来接手的新任务。 */
     void clearPausedContract(ScheduledTask job) {
         var task = tasks.load(job.sessionId());
         if (task != null && Objects.equals(task.taskId(), job.taskId()) && TaskControlStatus.PAUSED.is(task.status())) {
@@ -115,6 +120,7 @@ class ScheduleDispatcher {
             ? runs.activeRun(job.sessionId()) : Optional.empty();
     }
 
+    /** 分开记这次唤醒何时结束和整条计划何时结束。 */
     void transition(ScheduledTask job, ScheduleState state, String message, Instant at) {
         var history = ENDS_INVOCATION.contains(state) ? finishHistory(job, state) : job.history();
         var next = job.change(state, job.taskId(), job.runId(), at, job.deadline(), job.attempts(), job.recoveries(),
@@ -125,10 +131,12 @@ class ScheduleDispatcher {
         Checks.isTrue(repository.replace(job, next), () -> new IllegalStateException("任务状态已变化，请刷新后重试"));
     }
 
+    /** 让正在执行的任务先停下，把下一次唤醒时间交给调度器。 */
     String waitUntil(String sessionId, Instant at, String reason) {
         var task = tasks.load(sessionId);
         Checks.isTrue(task != null && task.automation() != null && reason != null && !reason.isBlank(), "缺少任务或等待原因");
         var job = getRequired(task.automation().scheduleId());
+        // 同一会话可能已经换过目标，不能让旧任务替新任务安排等待。
         Checks.isTrue(job.sessionId().equals(sessionId) && (job.taskId() == null || job.taskId().equals(task.taskId())),
             () -> new IllegalStateException("计划与当前任务不匹配"));
         Checks.isTrue(ScheduleState.dispatched(job.state()), () -> new IllegalStateException("计划已暂停或结束"));
@@ -136,6 +144,7 @@ class ScheduleDispatcher {
             !at.isBefore(clock.instant().plusSeconds(ScheduleLimits.MIN_WAIT_SECONDS))
                 && (job.deadline() == null || at.isBefore(job.deadline())),
             "唤醒时间须在 " + ScheduleLimits.MIN_WAIT_SECONDS + " 秒以后且不超过总执行期限");
+        // 先把唤醒时间和等待原因存好，确认计划没变才让当前任务进入等待。
         var next = job.change(ScheduleState.WAITING, task.taskId(), job.runId(), at, job.deadline(), job.attempts(),
             job.recoveries(), reason, finishHistory(job, ScheduleState.WAITING));
         Checks.isTrue(repository.replace(job, next), () -> new IllegalStateException("计划已变化"));
@@ -143,21 +152,25 @@ class ScheduleDispatcher {
         return "已保存，将在 " + at + " 唤醒。停止本轮执行。";
     }
 
+    /** 检查还有没有可以安全继续的会话和目录，条件变了就给计划留下具体原因。 */
     private String checkRunnableEnvironment(ScheduledTask job, Instant now) {
         if (sessions.find(job.sessionId()).isEmpty()) {
             transition(job, ScheduleState.CANCELLED, "目标对话已删除", job.runAt());
             return "目标对话已删除";
         }
+        // 隔离目录失效时不能悄悄回到原目录继续改文件。
         if (workspaces.isBroken(job)) {
             transition(job, ScheduleState.NEEDS_ATTENTION, "独立工作区已移动或缺失，未切回原目录执行", job.runAt());
             return "独立工作区已移动或缺失，未切回原目录执行";
         }
+        // 总时限跨多次唤醒计算，到点只暂停属于这条计划的运行。
         if (job.deadline() != null && !now.isBefore(job.deadline())) {
             String message = "已达 " + ScheduleLimits.TOTAL_EXECUTION_LIMIT.toHours() + " 小时总执行时限，进度已保存";
             transition(job, ScheduleState.NEEDS_ATTENTION, message, job.runAt());
             ownedActive(job).ifPresent(runs::pause);
             return message;
         }
+        // 区分旧任务被替换和计划还没开始就有人占用了会话。
         var task = tasks.load(job.sessionId());
         boolean owned = isOwnedTask(job, task);
         if (job.taskId() != null && (!owned || !job.taskId().equals(task.taskId()))) {
@@ -171,6 +184,7 @@ class ScheduleDispatcher {
         return null;
     }
 
+    /** 任务本身已经停下或无法续跑时，更新计划状态，别再发起下一次唤醒。 */
     private String checkDispatchable(ScheduledTask job, TaskControlService.TaskContract task, boolean owned) {
         if (owned && isStoppedTaskStatus(task.status())) {
             String message = "任务状态：" + task.status();
@@ -179,10 +193,12 @@ class ScheduleDispatcher {
                 message, job.runAt());
             return message;
         }
+        // 第一次执行还没有历史，只有续跑才要求保留对话记忆。
         if (job.taskId() != null && !runs.resumable(job.sessionId())) {
             transition(job, ScheduleState.NEEDS_ATTENTION, "没有可续跑的对话记忆", job.runAt());
             return "没有可续跑的对话记忆";
         }
+        // 达到次数上限后等用户处理，避免下一次轮询又唤醒同一任务。
         if (job.attempts() >= ScheduleLimits.MAX_WAKE_ATTEMPTS) {
             String message = "已达到 " + ScheduleLimits.MAX_WAKE_ATTEMPTS + " 次唤醒上限";
             transition(job, ScheduleState.NEEDS_ATTENTION, message, job.runAt());
@@ -232,6 +248,7 @@ class ScheduleDispatcher {
         transition(job, ScheduleState.NEEDS_ATTENTION, "任务停止：" + status + "，请打开执行记录查看原因", job.runAt());
     }
 
+    /** 首次绑定执行任务时核对计划版本，期间有人改过计划就不能继续用旧值。 */
     private ScheduledTask ensureTaskIdBound(ScheduledTask job, String taskId) {
         if (job.taskId() != null) return job;
         var bound = job.change(job.state(), taskId, job.runId(), job.runAt(), job.deadline(), job.attempts(),
@@ -239,6 +256,7 @@ class ScheduleDispatcher {
         return repository.replace(job, bound) ? bound : null;
     }
 
+    /** 到了计划时间也要尊重执行对话里单独做过的暂停操作。 */
     private void advanceDueTask(ScheduledTask job, TaskControlService.TaskContract task, boolean owned, Instant now) {
         if (job.runAt().isAfter(now)) {
             return;

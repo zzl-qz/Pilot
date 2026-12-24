@@ -36,6 +36,7 @@ public class VoiceLimits {
         this.budget = new Budget((int)maxBytes, maxSeconds);
     }
 
+    /** 录音既要放得进单个文件的限额，也要给整个上传请求留出表单头等开销。 */
     private static long resolveMaxBytes(MultipartConfigElement multipart) {
         if (multipart == null) return DEFAULT_MAX_BYTES;
         long file = multipart.getMaxFileSize();

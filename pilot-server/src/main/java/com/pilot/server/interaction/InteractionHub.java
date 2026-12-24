@@ -52,6 +52,7 @@ public class InteractionHub {
             DEFAULT_REPLAY_CAPACITY);
     }
 
+    /** 两种待办共用一条通知通道，任意一边变化都要刷新列表。 */
     InteractionHub(ApprovalBroker approvals, QuestionBroker questions, SessionService sessions,
         ObjectMapper objectMapper, int maxSubscribers, int queueCapacity, int replayCapacity) {
         this.approvals = Checks.isNotNull(approvals, "ApprovalBroker 不能为空");
@@ -72,15 +73,18 @@ public class InteractionHub {
         notifier.setDeliveryService(deliveryService);
     }
 
+    /** 把等审批和等回答的事项放在一起，页面可以一次显示所有待办。 */
     public PendingSnapshot snapshot() {
         List<PendingApproval> rawApprovals = approvals.pending();
         List<PendingQuestion> rawQuestions = questions.pending();
+        // 同一会话里可能有多个待办，这次刷新只查一遍标题。
         Map<String, String> titles = new HashMap<>();
         List<PendingApprovalView> approvalViews = rawApprovals.stream().map(item -> {
             String sid = clean(item.sessionId());
             return new PendingApprovalView(item.callId(), sid, sessionTitle(sid, titles), item.toolName(),
                 item.argsSummary(), item.args(), item.requestedAt(), item.expiresAt());
         }).toList();
+        // 提问还要带上选项和推荐理由，让用户不用先打开会话。
         List<PendingQuestionView> questionViews = rawQuestions.stream().map(item -> {
             String sid = clean(item.sessionId());
             return new PendingQuestionView(item.callId(), sid, sessionTitle(sid, titles), item.question(),
@@ -106,10 +110,12 @@ public class InteractionHub {
         return streamBroker.subscriberCount();
     }
 
+    /** 页面订阅和外发通知共用这次查到的待办，没开页面也能收到提醒。 */
     public void broadcastSnapshot() {
         if (streamBroker.isClosed()) {
             return;
         }
+        // 两边都没人接收时，省掉查待办和会话标题的工作。
         boolean hasSubscribers = streamBroker.hasSubscribers();
         boolean hasNotifier = notifier.isConfigured();
         if (!hasSubscribers && !hasNotifier) {
@@ -119,12 +125,14 @@ public class InteractionHub {
         if (hasNotifier) {
             notifier.notifyPending(current);
         }
+        // 等待办查完，原来打开的页面可能已经关了。
         if (!streamBroker.hasSubscribers()) {
             return;
         }
         streamBroker.broadcastSnapshot(toJson(current));
     }
 
+    /** 给页面和外发通知填同一个会话标题，调用方没传时再去查。 */
     public void publishRunAttention(String sessionId, String runId, String kind, String outcome, String title,
         String summary) {
         if (streamBroker.isClosed()) {
@@ -150,6 +158,7 @@ public class InteractionHub {
         return sessionTitle(clean(sessionId), new HashMap<>());
     }
 
+    /** 只在第一次关闭时移除监听，避免后续待办继续触发广播。 */
     @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdown() {

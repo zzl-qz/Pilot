@@ -55,6 +55,7 @@ public class MobileEnvironment {
                     .prepareMobile(configured.isBlank() ? null : Path.of(configured)));
     }
 
+    /** 先定好组件缓存位置，真正打开手机连接时再检查环境。 */
     MobileEnvironment(PilotDataDir data, boolean enabled, String libraries, Preparation preparation) {
         Checks.isNotNull(data, "data 不能为空");
         Checks.isNotNull(preparation, "preparation 不能为空");
@@ -121,6 +122,7 @@ public class MobileEnvironment {
         return base.resolve("bootstrap");
     }
 
+    /** Windows x64 准备好 Java 后先让后续进程能找到它，再发布就绪状态。 */
     private synchronized void complete(SourceEnvironment.Mobile result) {
         prepared = result;
         if (result.ready() && result.javaHome() != null && BootstrapPlatform.current().windows()

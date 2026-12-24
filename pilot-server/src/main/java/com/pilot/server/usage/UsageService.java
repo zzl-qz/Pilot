@@ -101,6 +101,7 @@ public class UsageService {
             all.details(), byModel);
     }
 
+    /** 按服务商和模型统计实际请求，先列出输入输出总量最大的模型。 */
     private List<ModelTotal> aggregateByModel(Instant since) {
         List<EventEnvelope> events = repository.eventsOfType(EventType.MODEL_REQUEST_COMPLETED.wireName(), since);
         if (events == null || events.isEmpty()) {
@@ -112,12 +113,14 @@ public class UsageService {
                 continue;
             }
             RequestReport report = completed.report();
+            // 不同服务商可能使用相同的模型名，分组时要把两者一起算上。
             String model = report.model() == null || report.model().isBlank() ? "unknown" : report.model().strip();
             String provider =
                 report.provider() == null || report.provider().isBlank() ? "unknown" : report.provider().strip();
             String key = provider + "\0" + model;
             acc.computeIfAbsent(key, ignored -> new ModelTotals(model, provider)).add(report);
         }
+        // 用量相同时按请求次数、模型名排序，方便在列表里逐行对照。
         return acc.values().stream().sorted(Comparator.comparingLong((ModelTotals t) -> t.input + t.output).reversed()
             .thenComparingInt(t -> -t.requests).thenComparing(t -> t.model)).map(ModelTotals::toRecord).toList();
     }
@@ -132,6 +135,7 @@ public class UsageService {
         return today.costs.getOrDefault("USD", BigDecimal.ZERO).doubleValue();
     }
 
+    /** 一次运行会反复上报累计用量，只能取最后一次，全部相加会重复计费。 */
     private Collection<EventEnvelope> lastSnapshots(Instant since) {
         List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), since);
         if (events == null || events.isEmpty()) {
@@ -162,12 +166,15 @@ public class UsageService {
         boolean exact = true; // 全部快照是否均为精确计量
         final Map<String, BigDecimal> costs = new LinkedHashMap<>(); // 分币种累计费用
 
+        /** 把一次运行的用量和费用并入总计，保留各币种的金额。 */
         void add(RunUsageUpdated usage) {
             requests += usage.modelRequests();
             input += usage.inputTokens();
             output += usage.outputTokens();
             cached += usage.cachedInputTokens();
+            // 有一次用量是估算的，汇总值也只能标为估算。
             exact &= usage.exact();
+            // 旧记录可能只有用量总数，缺少明细时也要把总数算进去。
             Summary detail = usage.details();
             if (detail == null) {
                 return;
@@ -207,6 +214,7 @@ public class UsageService {
             this.provider = provider;
         }
 
+        /** 缺少用量或报价的请求也算调用一次，能取得的数字分别累加。 */
         void add(RequestReport report) {
             requests++;
             ModelUsage usage = report.usage();

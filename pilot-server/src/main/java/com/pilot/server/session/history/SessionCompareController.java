@@ -74,6 +74,7 @@ public class SessionCompareController {
         Path rightDir = resolveWorkspace(right);
         SessionSummary leftView = summarize(left, leftDir);
         SessionSummary rightView = summarize(right, rightDir);
+        // 分支对话可能仍然共用同一个目录，不能把分叉关系当成两份独立代码。
         boolean sameWorkspace = left.id().equals(right.id()) || Objects.equals(leftDir, rightDir);
         boolean sharedForkOrigin = hasSharedForkOrigin(left, right);
         if (sameWorkspace) {
@@ -84,6 +85,7 @@ public class SessionCompareController {
             return new CompareResponse(leftView, rightView, false, sharedForkOrigin, false,
                 "其中一个会话的工作区目录不存在或已清理，无法计算代码差异。", List.of());
         }
+        // 只有两个目录都还在时才比较文件，否则不能把空结果解释成内容相同。
         List<FileDiff> files = new ArrayList<>();
         boolean truncated = WorkspaceDirectoryDiff.compute(leftDir, rightDir, files);
         String note = files.isEmpty() ? "两个工作区文件内容完全一致，暂无差异。"
@@ -97,6 +99,7 @@ public class SessionCompareController {
             session.forkedFromTitle(), session.status(), session.updatedAt());
     }
 
+    /** 只认直接的父子分支或来自同一会话的两个分支，工作区相同不足以说明有共同历史。 */
     private static boolean hasSharedForkOrigin(Session left, Session right) {
         if (left.id().equals(right.id())) {
             return false;
@@ -105,6 +108,7 @@ public class SessionCompareController {
             || (left.forkedFromSessionId() != null && left.forkedFromSessionId().equals(right.forkedFromSessionId()));
     }
 
+    /** 按真实路径判断两个会话是否指向同一目录，目录已清理时保留原地址。 */
     private Path resolveWorkspace(Session session) {
         String raw =
             session.workspace() == null || session.workspace().isBlank() ? properties.workspace() : session.workspace();
@@ -120,6 +124,7 @@ public class SessionCompareController {
         }
     }
 
+    /** 优先显示创建工作树时登记的分支，查不到也不能影响会话比较。 */
     private String resolveBranch(Path dir, boolean fallbackCurrent) {
         if (worktrees == null || dir == null) {
             return "";
@@ -129,6 +134,7 @@ public class SessionCompareController {
             if (meta.isPresent() && meta.get().worktreeBranch() != null && !meta.get().worktreeBranch().isBlank()) {
                 return meta.get().worktreeBranch();
             }
+            // 只有调用方允许时才读当前分支，历史记录不能随意套用现在的分支名。
             return fallbackCurrent && Files.isDirectory(dir) ? worktrees.currentBranch(dir) : "";
         } catch (RuntimeException e) {
             log.debug("读取目录 {} 的 worktree 分支失败: {}", dir, e.getMessage());

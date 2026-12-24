@@ -93,6 +93,7 @@ final class MemorySearchRanker {
         if (updatedAt == null || now == null) {
             return 0;
         }
+        // 时钟有偏差时把未来时间当今天，避免算出负的天数。
         long ageDays = Math.max(0L, Duration.between(updatedAt, now).toDays());
         if (ageDays <= 7L) {
             return 3;
@@ -122,6 +123,7 @@ final class MemorySearchRanker {
         return List.copyOf(tokens);
     }
 
+    /** 中文通常不靠空格分词，短词整体保留，长句再按相邻两个字找匹配。 */
     private static void appendCjkTokens(String part, LinkedHashSet<String> tokens) {
         if (part.length() <= 4 && !isStopTerm(part)) tokens.add(part);
         if (part.length() < 3) return;
@@ -140,6 +142,7 @@ final class MemorySearchRanker {
         return clean.length() <= max ? clean : clean.substring(0, max) + "…";
     }
 
+    /** 有查询词时先看内容是否相关，再按时间、踩坑经历和出现次数调分。 */
     private static void appendEpisodicHits(List<EpisodicMemory> memories, List<String> terms, boolean hasQuery,
         int minLexical, Instant clock, List<MemoryHit> hits) {
         for (EpisodicMemory mem : memories) {
@@ -159,6 +162,7 @@ final class MemorySearchRanker {
         }
     }
 
+    /** Markdown 记忆用全文参与匹配，展示时才截短正文。 */
     private static void appendMarkdownHits(List<MemoryStore.Entry> entries, List<String> terms, boolean hasQuery,
         int minLexical, Instant clock, List<MemoryHit> hits) {
         for (MemoryStore.Entry entry : entries) {
@@ -173,6 +177,7 @@ final class MemorySearchRanker {
         }
     }
 
+    /** 同时认完整时间和只写了年月日的旧记录。 */
     private static Instant parseUpdatedTimestamp(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -181,6 +186,7 @@ final class MemorySearchRanker {
         try {
             return Instant.parse(text);
         } catch (DateTimeParseException ignored) {
+            // 只有日期时统一按 UTC 零点算，换台机器不会因为时区改变排序。
             try {
                 return LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant();
             } catch (DateTimeParseException ignoredDate) {
@@ -189,6 +195,7 @@ final class MemorySearchRanker {
         }
     }
 
+    /** 去掉太短的词和常见语气词，免得几乎每条记忆都能匹配。 */
     private static boolean isStopTerm(String term) {
         if (term == null || term.length() < 2 || STOP_WORDS.contains(term)) return true;
         if (!containsCjk(term)) return false;
@@ -198,6 +205,7 @@ final class MemorySearchRanker {
         return false;
     }
 
+    /** 同一个词出现很多次也只记一次，较长的词命中时多加一点分。 */
     private static int score(String haystack, List<String> terms) {
         if (terms.isEmpty()) {
             return 1;

@@ -44,6 +44,7 @@ final class McpSecretRestorer {
         if (!mayPreserve || incomingUrl == null || existingUrl == null || existingUrl.isBlank()) {
             return incomingUrl;
         }
+        // 用户连遮盖后的地址都没改，直接用原值，避免拆开再拼丢掉信息。
         if (incomingUrl.equals(McpSecretRedactor.scrubUrl(existingUrl))) {
             return existingUrl;
         }
@@ -53,6 +54,7 @@ final class McpSecretRestorer {
             return incomingUrl;
         }
 
+        // 用户改了部分参数，保留这次提交的路径和片段，只尝试补回查询串里的密钥。
         int incomingHashIndex = incomingUrl.indexOf('#', incomingQueryIndex);
         String incomingBase = incomingUrl.substring(0, incomingQueryIndex);
         String incomingQuery = incomingHashIndex >= 0 ? incomingUrl.substring(incomingQueryIndex + 1, incomingHashIndex)
@@ -67,6 +69,7 @@ final class McpSecretRestorer {
             return incomingUrl;
         }
 
+        // 按新地址里的顺序逐项找原值，不能把用户已经删掉的参数补回来。
         String[] parts = incomingQuery.split("&", -1);
         StringBuilder restored = new StringBuilder();
         for (int i = 0; i < parts.length; i++) {
@@ -76,6 +79,7 @@ final class McpSecretRestorer {
         return incomingBase + "?" + restored + incomingFragment;
     }
 
+    /** 同名参数按出现次序一一对应，只有仍是占位符的敏感值才能换回原值。 */
     private static String restoreQueryPart(String part, Map<String, Deque<String>> existingParams) {
         int eq = part.indexOf('=');
         if (eq <= 0) return part;
@@ -154,6 +158,7 @@ final class McpSecretRestorer {
         return merged;
     }
 
+    /** 比较来源时取到主机和端口为止，后面的路径和查询参数不参与。 */
     private static String extractOriginPrefix(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             return null;
@@ -165,6 +170,7 @@ final class McpSecretRestorer {
         }
         int authorityStart = schemeEnd + 3;
         int end = trimmed.length();
+        // 没写路径的地址也可能直接接问号或井号。
         for (int i = authorityStart; i < trimmed.length(); i++) {
             char ch = trimmed.charAt(i);
             if (ch == '/' || ch == '?' || ch == '#') {
@@ -179,6 +185,7 @@ final class McpSecretRestorer {
         return McpSecretRedactor.isSensitiveQueryParam(key, existingValue) || ENV_VAR_REF.matcher(existingValue).find();
     }
 
+    /** 同一个参数名可以出现多次，用队列保留每次出现的值。 */
     private static Map<String, Deque<String>> parseQueryParams(String query) {
         Map<String, Deque<String>> params = new LinkedHashMap<>();
         if (query == null || query.isEmpty()) {

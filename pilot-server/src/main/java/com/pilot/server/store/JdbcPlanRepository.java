@@ -30,12 +30,14 @@ public class JdbcPlanRepository implements PlanRepository {
             "读取计划失败: " + sessionId);
     }
 
+    /** 一次保存整份计划，传空列表就清掉这个会话的旧步骤。 */
     @Override
     public void save(String sessionId, List<PlanItem> items) {
         List<PlanItem> safeItems = items == null ? List.of() : items;
         List<SqliteStore.Binder> rows = new ArrayList<>(safeItems.size());
         for (int ord = 0; ord < safeItems.size(); ord++) {
             PlanItem item = safeItems.get(ord);
+            // 先记住当前下标，等批量写入时每个步骤才能拿到自己的顺序。
             int position = ord;
             rows.add(statement -> {
                 statement.setString(1, sessionId);
@@ -46,6 +48,7 @@ public class JdbcPlanRepository implements PlanRepository {
                 statement.setString(6, item.verification());
             });
         }
+        // 删除旧计划和写入新步骤放在一起，不能让人看到只更新了一半的计划。
         store.inTransaction(connection -> {
             store.exec(connection, DELETE, statement -> statement.setString(1, sessionId));
             store.batch(connection, INSERT, rows);

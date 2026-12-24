@@ -54,6 +54,7 @@ class SkillInstallSource {
         return parseHttpSource(text, ref, requestedPath, path);
     }
 
+    /** 本机来源直接读指定目录，不根据服务启动位置猜相对路径。 */
     private static SkillInstallSource parseLocalSource(String text, String ref, String path) {
         Path local;
         try {
@@ -64,12 +65,14 @@ class SkillInstallSource {
         if (!local.isAbsolute()) {
             throw failure("本机目录要用绝对路径；git 地址必须以 http:// 或 https:// 开头");
         }
+        // ref 描述远程仓库的版本，对磁盘上已经存在的文件没有意义。
         if (ref != null) {
             throw failure("本机目录不使用 ref");
         }
         return new SkillInstallSource(false, local.toString(), null, safePath(path));
     }
 
+    /** 先检查链接本身，再按托管站点的地址格式识别仓库和子目录。 */
     private static SkillInstallSource parseHttpSource(String text, String ref, String requestedPath, String path) {
         URI uri;
         try {
@@ -86,6 +89,7 @@ class SkillInstallSource {
             throw failure("技能链接地址被安全策略拒绝：" + e.getMessage());
         }
 
+        // 只对认识的站点拆网页链接，其他站点要用明确的仓库地址。
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         String rawPath = uri.getPath() == null ? "" : uri.getPath();
         List<String> parts = Arrays.stream(rawPath.split("/")).filter(s -> !s.isEmpty()).toList();
@@ -98,6 +102,7 @@ class SkillInstallSource {
         return finishGitSource(text, ref, path);
     }
 
+    /** 从仓库页面、目录链接或原始文件链接中分出仓库、版本和技能位置。 */
     private static SkillInstallSource parseKnownWebHost(URI uri, String host, List<String> parts, String ref,
         String requestedPath, String path) {
         if (parts.size() < 2) throw failure("技能链接缺少仓库所有者或仓库名");
@@ -106,12 +111,14 @@ class SkillInstallSource {
         if (!REPO_SEGMENT.matcher(owner).matches() || !REPO_SEGMENT.matcher(repo).matches()) {
             throw failure("仓库名称不合法");
         }
+        // 原始文件的域名不能直接用来克隆，先换回对应的仓库地址。
         String remoteHost = "raw.githubusercontent.com".equals(host) ? "github.com" : host;
         String normalizedUrl = uri.getScheme() + "://" + remoteHost + "/" + owner + "/" + repo;
         int start = resolveWebRefIndex(host, parts);
         if (start < 0) return finishGitSource(normalizedUrl, ref, normalizeSkillFilePath(path));
 
         if (parts.size() <= start) throw failure("链接缺少分支或提交版本");
+        // 分支名里也能带斜杠，用户明确给出完整版本时按它的长度切分。
         String tail = String.join("/", parts.subList(start, parts.size()));
         String urlRef = ref == null ? parts.get(start) : ref;
         if (!tail.equals(urlRef) && !tail.startsWith(urlRef + "/")) {
@@ -129,6 +136,7 @@ class SkillInstallSource {
         return new SkillInstallSource(true, url, ref, safePath(path));
     }
 
+    /** 原始文件链接和网页链接里的版本位置不同，只有仓库地址时没有这一段。 */
     private static int resolveWebRefIndex(String host, List<String> parts) {
         if ("raw.githubusercontent.com".equals(host)) {
             return 2;
@@ -142,6 +150,7 @@ class SkillInstallSource {
         return -1;
     }
 
+    /** 用户即使选了 SKILL.md 也要安装整个目录，旁边还可能有脚本和资源。 */
     private static String normalizeSkillFilePath(String path) {
         if (path.endsWith("/SKILL.md")) {
             return path.substring(0, path.length() - 9);
@@ -160,6 +169,7 @@ class SkillInstallSource {
             || rawPath.endsWith(".md") || rawPath.endsWith(".md/");
     }
 
+    /** 技能路径只能指定仓库里的相对目录，按不同系统的路径写法一起检查。 */
     private static String safePath(String path) {
         if (path.isEmpty()) {
             return "";

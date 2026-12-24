@@ -65,6 +65,7 @@ class DeliveryOutboxStore {
             .orElseThrow(() -> new IllegalArgumentException("投递记录不存在"));
     }
 
+    /** 同一条结果的同一个版本，每个通知渠道只排一次队。 */
     boolean enqueue(String resultId, String revision, DeliveryChannel channel, String target, String title,
         String summary, String outcome, Instant now) {
         String key = UUID
@@ -77,6 +78,7 @@ class DeliveryOutboxStore {
         return store.put(DELIVERY_KIND, key, 0, mapper.writeValueAsString(row));
     }
 
+    /** 用读取时的版本更新投递状态，返回空值表示这条记录已被改动。 */
     DeliveryService.Delivery saveTransition(DeliveryService.Delivery current, DeliveryState state, int attempts,
         Instant nextAt, String lease, String error) {
         DeliveryService.Delivery next = new DeliveryService.Delivery(current.id(), current.version() + 1,
@@ -85,6 +87,7 @@ class DeliveryOutboxStore {
         return store.put(DELIVERY_KIND, current.id(), current.version(), mapper.writeValueAsString(next)) ? next : null;
     }
 
+    /** 重新检查这条通知还能不能发，Webhook 地址改过就不能继续投到旧地址。 */
     static boolean isChannelEnabled(DeliveryService.Delivery delivery, DeliveryService.Settings config) {
         if (DeliveryChannel.DESKTOP.is(delivery.channel())) {
             return config.desktop();
@@ -95,6 +98,7 @@ class DeliveryOutboxStore {
         return !config.webhookUrl().isBlank() && config.webhookUrl().equals(delivery.target());
     }
 
+    /** 刚启用的渠道从现在开始接收通知，已有渠道改其他设置时可以沿用原来的起点。 */
     static Instant resolveSince(boolean enabled, boolean keepPrevious, Instant previous, Instant now) {
         if (!enabled) {
             return null;
@@ -102,6 +106,7 @@ class DeliveryOutboxStore {
         return keepPrevious && previous != null ? previous : now;
     }
 
+    /** 各渠道可能在不同时间开启，从最早开启的那个时间开始找结果。 */
     static Instant earliestSince(Instant... candidates) {
         Instant earliest = null;
         for (Instant item : candidates) {

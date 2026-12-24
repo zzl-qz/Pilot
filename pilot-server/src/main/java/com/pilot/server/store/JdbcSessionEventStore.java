@@ -94,6 +94,7 @@ class JdbcSessionEventStore {
 
     /** 在条数与字节预算内读取事件回放页，发现超限毒丸事件立即拒绝 */
     List<EventEnvelope> replayPage(String sessionId, long after, long through, int limit) {
+        // 从上次收到的事件之后开始，最多重放到订阅时记下的最后一个序号。
         String sql = "SELECT sequence, run_id, type, payload, created_at, length(CAST(payload AS BLOB)) AS bytes "
             + "FROM events WHERE session_id = ? AND sequence > ? AND sequence <= ? ORDER BY sequence LIMIT ?";
         try (Connection connection = store.open(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -101,6 +102,7 @@ class JdbcSessionEventStore {
             statement.setLong(2, after);
             statement.setLong(3, through);
             statement.setInt(4, Math.clamp(limit, 1, REPLAY_MAX_LIMIT));
+            // 条数合适也可能有很大的输出，取回每条的字节数后再限制整页大小。
             try (ResultSet rows = statement.executeQuery()) {
                 return collectReplayPage(rows, sessionId);
             }
@@ -109,6 +111,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 首条只要没超过单条上限就让它通过，否则翻页可能永远卡在同一条。 */
     private List<EventEnvelope> collectReplayPage(ResultSet rows, String sessionId) throws SQLException {
         List<EventEnvelope> page = new ArrayList<>();
         long bytes = 0;
@@ -164,6 +167,7 @@ class JdbcSessionEventStore {
         }, "写入事件失败: " + sessionId);
     }
 
+    /** 递增并取回这条事件的序号，迟到的事件不能把会话活跃时间改早。 */
     private long advanceSequence(Connection connection, String sessionId, SessionStatus status, String canonicalTime)
         throws SQLException {
         String sql = "UPDATE sessions SET sequence = sequence + 1, status = ?, updated_at = "
@@ -180,6 +184,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 事件沿用这次分配的会话序号和时间，供后续按原顺序回放。 */
     private void insertEventRow(Connection connection, String sessionId, long sequence, String runId, String type,
         String encoded, String canonicalTime) throws SQLException {
         String sql = "INSERT INTO events (session_id, sequence, run_id, type, payload, created_at) "
@@ -195,6 +200,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 事件都要保留，供直接查询的消息块则只记完整内容，撤回的及时删除。 */
     private void syncMaterializedBlock(Connection connection, String sessionId, String runId, long sequence,
         String canonicalTime, SessionEvent event) throws SQLException {
         if (!(event instanceof AssistantBlockEvent block)) {
@@ -216,6 +222,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 已经显示过的消息块只接受更新的修订，旧版本晚到也不能覆盖它。 */
     private void upsertMaterializedBlock(Connection connection, String sessionId, String runId, long sequence,
         String canonicalTime, AssistantBlockEvent block) throws SQLException {
         // 若该 blockId 已在事件日志中标记作废，禁止更高 revision 重新写入物化表
@@ -244,6 +251,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 撤回后消息块表里已经没有这条记录，需要回到原事件中确认。 */
     private boolean isBlockAborted(Connection connection, String sessionId, String blockId) throws SQLException {
         try (PreparedStatement checkAborted = connection.prepareStatement(
             "SELECT 1 FROM events WHERE session_id = ? AND type = 'assistant.block' AND json_valid(payload) = 1 "
@@ -257,6 +265,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 读不到事件可能是会话为空，也可能是会话已删除，先区分这两种情况。 */
     private void requireSessionExists(Connection connection, String sessionId) throws SQLException {
         if (sessionId == null) {
             throw new NoSuchSessionException(null);
@@ -278,6 +287,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 从后往前查最近一页时，返回前还原成页面需要的先后顺序。 */
     private List<EventEnvelope> queryEvents(Connection connection, String sql, SqliteStore.Binder binder,
         String sessionId, boolean reverse) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -291,6 +301,7 @@ class JdbcSessionEventStore {
         }
     }
 
+    /** 跨会话查询时从每行取所属会话，无法还原的事件单独跳过。 */
     private List<EventEnvelope> collectEvents(ResultSet rows, String sessionId) throws SQLException {
         List<EventEnvelope> result = new ArrayList<>();
         while (rows.next()) {
@@ -300,6 +311,7 @@ class JdbcSessionEventStore {
         return result;
     }
 
+    /** 按事件类型读出具体内容，读不出时不创建只有编号的空事件。 */
     private EventEnvelope mapEvent(ResultSet rows, String sessionId) throws SQLException {
         long sequence = rows.getLong("sequence");
         String runId = rows.getString("run_id");

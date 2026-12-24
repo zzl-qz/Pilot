@@ -26,6 +26,7 @@ public final class NpmInstall {
         return command(npm, flags, HostOs.isWindows());
     }
 
+    /** 组装 npm 安装命令，优先用同一套 Node 和 npm，缺少文件时再用系统入口。 */
     static List<String> command(Path npm, List<String> flags, boolean windows) {
         Checks.isNotNull(npm, "npm 路径不能为空");
         List<String> arguments = new ArrayList<>(BASE_INSTALL_ARGS);
@@ -45,6 +46,7 @@ public final class NpmInstall {
         return arguments;
     }
 
+    /** 兼容 npm 脚本放在不同子目录的安装布局，找到后逐个传入参数。 */
     private static List<String> directNodeCommand(Path npm, List<String> arguments, boolean windows) {
         Path directory = npm.toAbsolutePath().getParent();
         if (directory == null) return null;

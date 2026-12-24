@@ -43,6 +43,7 @@ public class MemoryService {
         this.indexStore = indexStore;
     }
 
+    /** 把待确认的草稿、项目记忆和跨项目的用户记忆分开给页面。 */
     public Overview overview(String rawWorkspace) {
         Path workspace = resolveWorkspace(rawWorkspace);
         Path projectRoot = MemoryStore.resolveProjectRoot(workspace);
@@ -105,6 +106,7 @@ public class MemoryService {
         if (hits.isEmpty()) {
             return "";
         }
+        // 按相关性整条加入提示，空间不够时停下，别把最后一条建议截在半句。
         StringBuilder out = new StringBuilder("## 任务前持久记忆召回（历史发现 / 决策 / 踩坑）\n");
         for (MemoryIndexStore.MemoryHit hit : hits) {
             String line = "- [" + hit.kind() + "] **" + hit.title() + "**：" + hit.content();

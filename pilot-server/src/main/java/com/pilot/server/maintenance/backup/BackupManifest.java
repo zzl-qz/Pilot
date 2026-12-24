@@ -58,6 +58,7 @@ final class BackupManifest {
     private BackupManifest() {
     }
 
+    /** 备份列表里跳过没写完或清单已损坏的目录。 */
     static boolean published(Path directory, ObjectMapper mapper) {
         try {
             readPublished(directory, mapper);
@@ -67,12 +68,14 @@ final class BackupManifest {
         }
     }
 
+    /** 清单和目录名要对得上，还得有最后写入的完成标记。 */
     static JsonNode readPublished(Path directory, ObjectMapper mapper) throws IOException {
         Checks.isTrue(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
             && !directory.getFileName().toString().startsWith("."), () -> new IOException("备份目录尚未发布"));
         JsonNode manifest = read(directory, mapper);
         Checks.isTrue(directory.getFileName().toString().equals(manifest.path("id").asText()),
             () -> new IOException("备份目录与清单标识不匹配"));
+        // 中断时可能留了个空文件，只有能读出时间才算写完。
         Path marker = directory.resolve(COMPLETE);
         Checks.isTrue(Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS), () -> new IOException("备份缺少完成标记"));
         try {
@@ -83,6 +86,7 @@ final class BackupManifest {
         return manifest;
     }
 
+    /** 确认清单版本和文件列表可用，具体文件留到校验时逐项查。 */
     static JsonNode read(Path directory, ObjectMapper mapper) throws IOException {
         Path file = directory.resolve(FILE);
         Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), () -> new IOException("缺少备份清单"));
@@ -96,6 +100,7 @@ final class BackupManifest {
         return manifest.path("schemaVersion").asText("");
     }
 
+    /** 不光检查清单里有没有缺文件，也要反过来查目录里有没有多出文件。 */
     static Check verify(Path directory, JsonNode manifest) throws IOException {
         Set<Path> listed = new HashSet<>();
         List<String> failures = new ArrayList<>();
@@ -142,6 +147,7 @@ final class BackupManifest {
         return new Check(listed.size(), failures);
     }
 
+    /** 备份可能拿到另一台机器上恢复，路径里不能混入设备名、空段或结尾的点。 */
     static Path relative(String name) throws IOException {
         List<String> parts = List.of(name.split("/", -1));
         Checks.isTrue(
@@ -154,6 +160,7 @@ final class BackupManifest {
         return path;
     }
 
+    /** 支持 POSIX 权限时，建目录的同时就把访问限制给当前用户。 */
     static Path privateDirectories(Path directory) throws IOException {
         try {
             return Files.createDirectories(directory,
@@ -163,6 +170,7 @@ final class BackupManifest {
         }
     }
 
+    /** 文件本身没问题也可能通过上级目录跳到别处，所以每一层都要检查。 */
     static boolean regularFile(Path root, Path relative) {
         Path current = root;
         for (Path part : relative) {

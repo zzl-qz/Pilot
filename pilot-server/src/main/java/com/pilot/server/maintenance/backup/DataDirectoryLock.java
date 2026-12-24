@@ -24,6 +24,7 @@ public class DataDirectoryLock implements AutoCloseable {
     private DataDirectoryLock() {
     }
 
+    /** 数据目录之外的数据库和附件也要各自上锁，免得两套服务同时改同一处数据。 */
     public static DataDirectoryLock acquire(Path data, Path database, Path attachments) throws IOException {
         Checks.isNotNull(data, "data 不能为空");
         Path root = canonical(data);
@@ -58,6 +59,7 @@ public class DataDirectoryLock implements AutoCloseable {
         }
     }
 
+    /** 目标还没创建时先找出父目录的真实路径，再逐层拼回缺的部分。 */
     static Path canonical(Path path) throws IOException {
         Path absolute = path.toAbsolutePath().normalize();
         if (Files.exists(absolute)) {
@@ -67,6 +69,7 @@ public class DataDirectoryLock implements AutoCloseable {
         return parent == null ? absolute : canonical(parent).resolve(absolute.getFileName());
     }
 
+    /** 锁放在目标旁边，恢复时即使把整个目录换掉，锁也还在原处。 */
     static Path control(Path target) throws IOException {
         Path canonical = canonical(target);
         Checks.isNotNull(canonical.getParent(), () -> new IOException("文件系统根目录不能用作维护目标"));
@@ -77,6 +80,7 @@ public class DataDirectoryLock implements AutoCloseable {
         return canonical.getParent().resolve(".pilot-maintenance").resolve(Sha256.hex(identity));
     }
 
+    /** 按相反顺序释放锁，一处关闭失败也得继续释放剩余的锁。 */
     @Override
     public void close() throws IOException {
         IOException failure = null;

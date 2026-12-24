@@ -37,6 +37,7 @@ class InteractionHubNotifier {
         return deliveryService != null;
     }
 
+    /** 一条待办没处理完时只提醒一次，等它从列表消失再清掉记录。 */
     synchronized void notifyPending(InteractionHub.PendingSnapshot current) {
         DeliveryService notifier = this.deliveryService;
         if (notifier == null || current == null) {
@@ -48,6 +49,7 @@ class InteractionHubNotifier {
         notifiedKeys.retainAll(activeKeys);
     }
 
+    /** 只有需要用户介入的运行才发提醒，同一次运行按事件类型区分。 */
     void notifyRunAttention(String runId, String kind, String outcome, String title, String summary) {
         DeliveryService notifier = this.deliveryService;
         if (notifier == null || !requiresInputAttention(kind, outcome) || runId.isEmpty()) {
@@ -66,6 +68,7 @@ class InteractionHubNotifier {
             || OUTCOME_NEED_INPUT.equalsIgnoreCase(outcome) || OUTCOME_HANDOFF.equalsIgnoreCase(outcome);
     }
 
+    /** 按工具调用编号认出同一条审批，工具名相同也可能是两次不同请求。 */
     private void notifyApprovals(DeliveryService notifier, List<InteractionHub.PendingApprovalView> approvals,
         Set<String> activeKeys) {
         if (approvals == null) {
@@ -77,10 +80,12 @@ class InteractionHubNotifier {
                 continue;
             }
             String key = APPROVAL_KEY_PREFIX + callId;
+            // 先记下审批还在等，再判断是否通知过，否则下一轮又会重复提醒。
             activeKeys.add(key);
             if (!notifiedKeys.add(key)) {
                 continue;
             }
+            // 有参数摘要时一起发，用户才能看出这次准备做什么。
             String scope = resolveScope(item.sessionTitle());
             String toolName = InteractionHub.clean(item.toolName());
             String argsSummary = InteractionHub.clean(item.argsSummary());
@@ -89,6 +94,7 @@ class InteractionHubNotifier {
         }
     }
 
+    /** 问题和审批分开记，即便调用编号相同也不会漏掉其中一条。 */
     private void notifyQuestions(DeliveryService notifier, List<InteractionHub.PendingQuestionView> questions,
         Set<String> activeKeys) {
         if (questions == null) {
@@ -100,11 +106,13 @@ class InteractionHubNotifier {
                 continue;
             }
             String key = QUESTION_KEY_PREFIX + callId;
+            // 已经提醒过的问题仍算待办，要保留它的去重记录。
             activeKeys.add(key);
             if (!notifiedKeys.add(key)) {
                 continue;
             }
             String scope = resolveScope(item.sessionTitle());
+            // 有选项就附在题目后面，开放式问题只发题目。
             List<String> options = item.options();
             String opts = options == null || options.isEmpty() ? "" : "（可选：" + String.join(" / ", options) + "）";
             dispatchPending(notifier, key, "需要输入 · " + scope, InteractionHub.clean(item.question()) + opts,
@@ -112,6 +120,7 @@ class InteractionHubNotifier {
         }
     }
 
+    /** 发不出去时让这条待办下次还能再试。 */
     private void dispatchPending(DeliveryService notifier, String key, String title, String detail, String outcome) {
         try {
             notifier.notifyAttention(key, title, detail, outcome);

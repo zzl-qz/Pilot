@@ -61,6 +61,7 @@ public class ExternalMcpDiscoveryController {
         return buildResponse(SessionLookup.workspace(sessions, agentProperties, id));
     }
 
+    /** 把发现的服务和工作区现有配置按名称对照，方便用户识别哪些已经配过。 */
     private DiscoveryResponse buildResponse(Path workspace) {
         Set<String> configuredNames = resolveConfiguredNames(workspace);
         DiscoveryReport report = discovery.discover();

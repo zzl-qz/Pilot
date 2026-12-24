@@ -67,6 +67,7 @@ public class RetentionService {
     private final AttachmentReferences attachmentReferences; // 附件引用扫描器
     private final StorageHealthService storageHealth; // 存储健康状态汇报服务
 
+    /** 各类数据的保留天数分开设置，清理时还得查哪些会话和附件正在用。 */
     public RetentionService(@Value("${pilot.retention.days:0}") int retentionDays,
         @Value("${pilot.retention.backups-days:0}") int backupDays,
         @Value("${pilot.retention.validation-days:0}") int validationDays,
@@ -74,6 +75,7 @@ public class RetentionService {
         RunSnapshotService snapshots, BackupService backups, PilotDataDir dataDir, SessionService sessions,
         AttachmentService attachments, ValidationLedger validations, RunRegistry registry,
         AttachmentReferences attachmentReferences, StorageHealthService storageHealth) {
+        // 事件、备份、校验记录和附件各算各的过期时间。
         this.retentionDays = retentionDays;
         this.backupDays = backupDays;
         this.validationDays = validationDays;
@@ -95,6 +97,7 @@ public class RetentionService {
         this.snapshotsMaxMb = Math.max(0L, snapshotsMaxMb);
     }
 
+    /** 有请求正在用数据时只等一小会儿，等不到就留给下一轮清理。 */
     @Scheduled(cron = "${pilot.retention.cron:0 30 3 * * *}")
     public void scheduledPurge() {
         if (!enabled()) {
@@ -113,6 +116,7 @@ public class RetentionService {
     @Scheduled(initialDelayString = "${pilot.retention.startup-delay-ms:30000}",
         fixedDelayString = "${pilot.retention.quota-interval-ms:3600000}")
     public void scheduledSnapshotQuotaCheck() {
+        // 配额为零表示没设上限，不能按零字节把快照全删了。
         if (snapshotsMaxMb <= 0) {
             return;
         }
@@ -173,6 +177,7 @@ public class RetentionService {
         return attachmentsDays;
     }
 
+    /** 清理期间还可能有新任务启动，删之前再看一次正在运行的列表。 */
     private RunSnapshotService.QuotaPurgeResult purgeSnapshotsToQuotaNonBlocking(SqliteStore sqlite,
         Map<String, String> running) {
         if (snapshotsMaxMb <= 0) {
@@ -192,6 +197,7 @@ public class RetentionService {
         return snapshots.purgeToMaxBytes(snapshotMaxBytes(), protectedQuotaRuns(sqlite, running));
     }
 
+    /** 清理快照要避开正在运行的任务，也要给刚中断的任务留出恢复时间。 */
     private Set<String> protectedQuotaRuns(SqliteStore sqlite, Map<String, String> running) {
         Set<String> activeRuns = new HashSet<>(running.keySet());
         if (sqlite != null) {
@@ -205,6 +211,7 @@ public class RetentionService {
             : snapshotsMaxMb * BYTES_PER_MEGABYTE;
     }
 
+    /** 一次清理共用同一个截止时间，先把仍在运行或还能继续的会话保护起来。 */
     private PurgeReport purge() {
         Instant now = Instant.now();
         SqliteStore sqlite = store.getIfAvailable();
@@ -234,6 +241,7 @@ public class RetentionService {
             backupCount, validationFiles, backupDays, validationDays, attachmentFiles, attachmentDirs);
     }
 
+    /** 先查清哪些历史记录还要保留，再决定对应快照和日志能不能删。 */
     private RetentionCounts purgeRetentionWindow(Instant now, SqliteStore sqlite, Map<String, String> running,
         Set<String> activeSessions) {
         if (retentionDays <= 0) return new RetentionCounts(0, 0, 0);
@@ -248,6 +256,7 @@ public class RetentionService {
         return new RetentionCounts(events, snapshotRuns, traces);
     }
 
+    /** 清完旧事件还要反查剩余事件，避免点开历史时找不到它引用的文件。 */
     private int purgeSqliteEvents(SqliteStore sqlite, Instant cutoff, Map<String, String> running,
         Set<String> protectedRuns, Set<String> protectedTraces) {
         protectedRuns.addAll(sqlite.activeRunIds(cutoff));
@@ -259,6 +268,7 @@ public class RetentionService {
         return events;
     }
 
+    /** 用文件存储时保留会话历史引用的快照，事件删除数记为零。 */
     private int collectFileSessionProtections(Set<String> protectedRuns, Set<String> protectedTraces) {
         for (Session session : sessions.list()) {
             var history = sessions.events(session.id());
@@ -268,6 +278,7 @@ public class RetentionService {
         return 0;
     }
 
+    /** 附件可能被其他会话引用，清理时也要保留这些附件原来所属的目录。 */
     private AttachmentService.PurgeStats purgeAttachments(Instant now) {
         if (attachmentsDays <= 0) return null;
         Set<String> retained = new HashSet<>(sessions.list().stream().map(Session::id).toList());
@@ -275,9 +286,11 @@ public class RetentionService {
         return attachments.purge(now.minus(attachmentsDays, ChronoUnit.DAYS), retained);
     }
 
+    /** 只数真正删掉的日志，读目录失败时把问题记到存储状态里。 */
     private int deleteTracesBefore(Path directory, Instant cutoff, Set<String> protectedSessions) {
         if (!Files.isDirectory(directory)) return 0;
         List<Path> files;
+        // 先收集这一层的普通文件，不跟着链接清理到别的目录。
         try (Stream<Path> entries = Files.list(directory)) {
             files = entries.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList();
         } catch (IOException e) {
@@ -286,12 +299,14 @@ public class RetentionService {
             return 0;
         }
         int removed = 0;
+        // 是否过期还得逐个看，有些老会话仍在使用。
         for (Path file : files) {
             if (deleteTraceIfExpired(file, cutoff, protectedSessions)) removed++;
         }
         return removed;
     }
 
+    /** 一个会话可能有多份日志，原文件和带后缀的分片都要保留。 */
     private boolean deleteTraceIfExpired(Path file, Instant cutoff, Set<String> protectedSessions) {
         try {
             String name = file.getFileName().toString();

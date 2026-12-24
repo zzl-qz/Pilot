@@ -62,6 +62,7 @@ public class CompletionGateSettings {
         });
     }
 
+    /** 库里只认明确的 true 和 false，写坏的值不能把开关悄悄关掉。 */
     private static boolean parse(String saved, boolean fallback) {
         String normalized = saved == null ? "" : saved.strip();
         if ("true".equalsIgnoreCase(normalized)) {

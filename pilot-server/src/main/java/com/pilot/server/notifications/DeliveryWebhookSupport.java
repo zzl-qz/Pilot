@@ -45,6 +45,7 @@ final class DeliveryWebhookSupport {
     private DeliveryWebhookSupport() {
     }
 
+    /** 只投递到确认过的地址，不跟随跳转把通知带到其他站点。 */
     static DeliveryService.Sender httpSender(DeliveryService.HostResolver resolver) {
         HttpClient client =
             HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
@@ -56,6 +57,7 @@ final class DeliveryWebhookSupport {
 
             @Override
             public DeliveryService.SendResult sendDetailed(String target, String id, String body) throws Exception {
+                // 配置保存后域名的解析结果还可能变化，发送前按需重新检查。
                 if (resolver != null) {
                     validateTarget(target, resolver, false);
                 }
@@ -63,6 +65,7 @@ final class DeliveryWebhookSupport {
                     .header("Content-Type", "application/json").header("Idempotency-Key", id)
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build();
                 HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                // 只读足够判断投递结果的部分，接收方回了大文件也不必全读。
                 try (InputStream in = response.body()) {
                     byte[] bytes = in == null ? new byte[0] : in.readNBytes(MAX_RESPONSE_BODY_BYTES);
                     return new DeliveryService.SendResult(response.statusCode(),
@@ -72,6 +75,7 @@ final class DeliveryWebhookSupport {
         };
     }
 
+    /** 空地址表示关闭，填了地址就得检查格式和实际指向。 */
     static void validateTarget(String url, DeliveryService.HostResolver resolver, boolean allowPrivateTargets) {
         if (url == null || url.isBlank()) {
             return;
@@ -82,6 +86,7 @@ final class DeliveryWebhookSupport {
             String host = uri.getHost();
             Checks.isTrue(host != null && uri.getUserInfo() == null && uri.getFragment() == null
                 && ALLOWED_SCHEMES.contains(uri.getScheme()), IllegalArgumentException::new);
+            // 除非明确允许内网目标，否则域名和解析出的地址都要检查。
             Checks.isTrue(
                 allowPrivateTargets
                     || (!isBlockedHostName(host) && !isPrivateLiteral(host) && isPublicHost(host, resolver)),
@@ -91,12 +96,14 @@ final class DeliveryWebhookSupport {
         }
     }
 
+    /** 设置页要让用户认得出是哪个站点，又不能显示地址中的令牌。 */
     static String scrubWebhook(String url) {
         if (url == null || url.isBlank()) {
             return "";
         }
         try {
             URI uri = URI.create(url);
+            // 有些平台把密钥放到路径里，只遮问号后面的内容还不够。
             String userInfo = maskUserInfo(uri.getRawUserInfo());
             String query = maskQuery(uri.getQuery());
             String path = maskPath(uri.getPath());
@@ -111,6 +118,7 @@ final class DeliveryWebhookSupport {
     static String webhookResponseError(ObjectMapper mapper, String target, String body) {
         URI uri = parseUri(target);
         String host = uri == null ? "" : Objects.toString(uri.getHost(), "").toLowerCase(Locale.ROOT);
+        // 只对约定了响应格式的平台解析业务状态码。
         boolean feishu = isFeishu(host);
         if (body == null || (!feishu && !isDingTalk(host))) {
             return null;
@@ -123,6 +131,7 @@ final class DeliveryWebhookSupport {
             if (json == null || !json.isObject()) {
                 return "Webhook 响应不是有效 JSON 对象";
             }
+            // 飞书和钉钉的状态字段不同，分别判断是否投递成功。
             return feishu ? checkFeishuCode(json) : checkWebhookCode("钉钉", json, "errcode", "errmsg", "msg");
         } catch (RuntimeException e) {
             log.debug("解析 Webhook 响应 JSON 失败: {}", e.getMessage());
@@ -137,6 +146,7 @@ final class DeliveryWebhookSupport {
         String path = uri == null ? "" : Objects.toString(uri.getPath(), "").toLowerCase(Locale.ROOT);
         String tail = delivery.summary() == null || delivery.summary().isBlank() ? "" : "\n" + delivery.summary();
         String text = "[Pilot] " + delivery.title() + tail;
+        // 按接收平台要求放置标题和正文，同样的文字消息字段名也不同。
         if (isFeishu(host)) {
             return mapper.writeValueAsString(Map.of("msg_type", "text", "content", Map.of("text", text)));
         }
@@ -150,11 +160,13 @@ final class DeliveryWebhookSupport {
             && path.startsWith("/api/webhooks/")) {
             return mapper.writeValueAsString(Map.of("content", "**" + delivery.title() + "**" + tail));
         }
+        // 普通 Webhook 保留结果编号和状态，便于接收方自己处理。
         return mapper.writeValueAsString(Map.of("id", delivery.id(), "resultId", delivery.resultId(), "title",
             delivery.title(), "summary", delivery.summary(), "state", delivery.outcome(), "createdAt",
             delivery.createdAt().toString()));
     }
 
+    /** 地址里有用户名和密码时只留用户名，无法分开辨认时整段隐藏。 */
     private static String maskUserInfo(String userInfo) {
         if (userInfo == null) {
             return null;
@@ -163,6 +175,7 @@ final class DeliveryWebhookSupport {
         return colon >= 0 ? userInfo.substring(0, colon) + ":***" : "***";
     }
 
+    /** 查询参数只展示名字，没写等号的整项都遮住。 */
     private static String maskQuery(String query) {
         if (query == null) {
             return null;
@@ -172,6 +185,7 @@ final class DeliveryWebhookSupport {
             .collect(Collectors.joining("&"));
     }
 
+    /** 有些 Webhook 把发送凭据放在路径里，展示地址时这些部分也要遮住。 */
     private static String maskPath(String path) {
         if (path == null) {
             return null;
@@ -180,6 +194,7 @@ final class DeliveryWebhookSupport {
         return SLACK_SERVICES_PATH_PATTERN.matcher(masked).replaceAll("/services/***");
     }
 
+    /** 域名最后可以带点，去掉后再查是不是本机或内部服务。 */
     private static boolean isBlockedHostName(String host) {
         String lower = host.strip().toLowerCase(Locale.ROOT);
         while (lower.endsWith(".")) {
@@ -189,6 +204,7 @@ final class DeliveryWebhookSupport {
             || EndpointSecurity.isCloudMetadataHost(lower);
     }
 
+    /** 直接填写 IP 时按地址本身判断，无法解析的也不放行。 */
     private static boolean isPrivateLiteral(String host) {
         try {
             String literal = stripBrackets(host);
@@ -199,6 +215,7 @@ final class DeliveryWebhookSupport {
         }
     }
 
+    /** 一个域名可能解析出多个地址，其中有一个指向内网就不通过。 */
     private static boolean isPublicHost(String host, DeliveryService.HostResolver resolver) {
         try {
             InetAddress[] addresses = resolver.resolve(stripBrackets(host));
@@ -213,6 +230,7 @@ final class DeliveryWebhookSupport {
         return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
     }
 
+    /** 除了本机、内网和组播，还要检查运营商共享地址和 IPv6 本地地址。 */
     private static boolean isPrivateAddress(InetAddress address) {
         if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
             || address.isSiteLocalAddress() || address.isMulticastAddress()) {
@@ -245,6 +263,7 @@ final class DeliveryWebhookSupport {
         return host.equals("oapi.dingtalk.com") || host.endsWith(".dingtalk.com");
     }
 
+    /** 飞书的两种状态字段可能同时出现，任何一个报错都要提示。 */
     private static String checkFeishuCode(JsonNode json) {
         boolean hasCode = json.path("code").isNumber();
         boolean hasStatus = json.path("StatusCode").isNumber();
@@ -255,6 +274,7 @@ final class DeliveryWebhookSupport {
         return err != null || !hasStatus ? err : checkWebhookCode("飞书", json, "StatusCode", "StatusMessage", "msg");
     }
 
+    /** 状态码必须明确为零才算成功，失败时找出平台给出的具体原因。 */
     private static String checkWebhookCode(String provider, JsonNode json, String codeKey, String... msgKeys) {
         JsonNode node = json.path(codeKey);
         if (!node.isNumber()) {

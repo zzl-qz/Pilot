@@ -60,6 +60,7 @@ class CheckpointSupport {
         this.attachmentReferences = Checks.isNotNull(attachmentReferences, "attachmentReferences 不能为空");
     }
 
+    /** 只有用户输入可以当检查点，代码回退范围从选中那一轮算起。 */
     Selection select(String id, long sequence) {
         Session session = requireSession(id);
         List<EventEnvelope> events = sessions.events(id);
@@ -86,6 +87,7 @@ class CheckpointSupport {
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "对话在预览后已变化，请关闭并重新选择检查点"));
     }
 
+    /** 当前会话空闲还不够，其他对话也可能在写同一个目录。 */
     void requireIdleWorkspace(Session source, String slot) {
         String sourceWorkspace = workspace(source);
         for (Session session : sessions.list()) {
@@ -96,6 +98,7 @@ class CheckpointSupport {
         }
     }
 
+    /** 逐轮确认快照还属于现在的工作区，不能把原项目的内容恢复到新目录。 */
     RunSnapshotService.RestorePreview codePreview(Selection selection) {
         RunSnapshotService.RestorePreview preview = snapshots.preview(selection.getRunIds());
         String currentWorkspace = workspace(selection.getSession());
@@ -115,6 +118,7 @@ class CheckpointSupport {
             : session.workspace();
     }
 
+    /** 从选中消息之前的状态建分支，原输入单独返回，方便用户修改后再发。 */
     CheckpointController.ForkResponse createFork(String id, CheckpointController.Request request,
         GitWorktrees worktrees) {
         Selection selection = select(id, request.sequence());
@@ -147,12 +151,14 @@ class CheckpointSupport {
             isolated == null ? "" : isolated.worktreeBranch(), source.id(), request.sequence(), source.title());
     }
 
+    /** 同一句话可能问过好几次，先用检查点找确切位置。 */
     int resolveSummarizeStartIndex(Selection selection, List<Message> history) {
         if (history == null || history.isEmpty()) return -1;
         String target = selection.getInput() == null ? "" : selection.getInput().strip();
         int fromCheckpoint =
             matchCheckpointStartIndex(snapshots.conversation(selection.getEvent().runId()), history, target);
         if (fromCheckpoint >= 0) return fromCheckpoint;
+        // 检查点对不上时从后往前找，跳过系统补进去的用户消息。
         for (int i = history.size() - 1; i >= 0; i--) {
             Message msg = history.get(i);
             if ("user".equals(msg.role()) && !Message.isInternalUserText(msg.content())
@@ -163,6 +169,7 @@ class CheckpointSupport {
         return -1;
     }
 
+    /** 在分支会话重放选中位置之前的消息，起点那条消息留给后续步骤处理。 */
     private void publishEventsBefore(String forkId, String sourceId, List<EventEnvelope> events, long sequence) {
         for (EventEnvelope event : events) {
             if (event.sequence() >= sequence) break;
@@ -170,6 +177,7 @@ class CheckpointSupport {
         }
     }
 
+    /** 检查点保存的是这一轮开始前的记忆，对得上时下一条就是摘要起点。 */
     private static int matchCheckpointStartIndex(RunSnapshotService.ConversationCheckpoint checkpoint,
         List<Message> history, String target) {
         if (checkpoint == null || checkpoint.messages() == null) return -1;
@@ -195,6 +203,7 @@ class CheckpointSupport {
         return Path.of(first).toAbsolutePath().normalize().equals(Path.of(second).toAbsolutePath().normalize());
     }
 
+    /** 分支默认尝试隔离 Git 工作区，条件不允许时仍可在原目录继续对话。 */
     private GitWorktrees.Created tryIsolateWorktree(Session source, Boolean isolateWorktree, GitWorktrees worktrees) {
         boolean shouldIsolate = !Boolean.FALSE.equals(isolateWorktree);
         if (!shouldIsolate || worktrees == null || source.workspace() == null || source.workspace().isBlank()) {
@@ -213,6 +222,7 @@ class CheckpointSupport {
         }
     }
 
+    /** 分支没建完整就撤回新记录和工作树，保留最初导致失败的原因。 */
     private void rollbackFork(String forkId, GitWorktrees.Created isolated, GitWorktrees worktrees,
         RuntimeException failure) {
         tasks.delete(forkId);
@@ -227,6 +237,7 @@ class CheckpointSupport {
         }
     }
 
+    /** 复制用户输入事件时把正文中引用的附件也带到分支里。 */
     private SessionEvent copyForkEvent(String sourceSessionId, SessionEvent payload) {
         if (!(payload instanceof RunStarted started)) {
             return payload;
@@ -236,6 +247,7 @@ class CheckpointSupport {
             : new RunStarted(started.input(), merged, started.imagePositions());
     }
 
+    /** 保存给模型看的历史和页面展示的事件都需要保留原会话的附件引用。 */
     private List<Message> copyForkMessages(String sourceSessionId, List<Message> messages) {
         List<Message> copied = new ArrayList<>(messages.size());
         for (Message message : messages) {
@@ -251,6 +263,7 @@ class CheckpointSupport {
         return copied;
     }
 
+    /** 按路径合并附件，显式上传过的保留原信息，正文只补缺的部分。 */
     private List<Attachment> mergeOwnedAttachments(String sourceSessionId, String text, List<Attachment> existing) {
         List<Attachment> inherited = attachmentReferences.ownedTextReferences(sourceSessionId, text);
         if (inherited.isEmpty()) {

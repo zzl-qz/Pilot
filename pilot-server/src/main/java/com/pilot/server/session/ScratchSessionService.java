@@ -92,9 +92,11 @@ public class ScratchSessionService {
         PermissionMode mode = resolveCreationMode(requestedPermissionMode);
         boolean customTitle = title != null && !title.isBlank();
         String effectiveTitle = customTitle ? title.strip() : DEFAULT_TITLE;
+        // 按码点算标题长度，避免把一个简单的笑脸表情当成两个字符。
         Checks.isTrue(effectiveTitle.codePointCount(0, effectiveTitle.length()) <= MAX_TITLE_CODE_POINTS,
             () -> badRequest("标题不能超过 " + MAX_TITLE_CODE_POINTS + " 个字符"));
 
+        // 先拿到会话编号，再按这个编号创建独立目录。
         Session created = sessions.createSession(effectiveTitle, null, null, true);
         Path scratchDir = requireInside(scratchRoot(), scratchRoot().resolve(created.id()), "随手会话目录越界");
         try {
@@ -107,6 +109,7 @@ public class ScratchSessionService {
             permissions.setSessionOverride(created.id(), mode, (SandboxMode)null);
             return new CreatedScratchSession(created.id(), effectiveTitle, scratchDir.toString(), true, mode.name());
         } catch (IOException | RuntimeException failure) {
+            // 中途失败时目录、会话和刚设置的权限都要撤回。
             permissions.clearSessionOverride(created.id());
             sessions.delete(created.id());
             safeDeleteScratchDir(scratchDir);
@@ -170,6 +173,7 @@ public class ScratchSessionService {
         return session;
     }
 
+    /** 找到随手会话自己的目录，实际访问前还要核对真实位置。 */
     private Path resolveScratchDir(Session session, boolean resolveExisting) {
         String ws = session.workspace();
         Path declared = requireInside(scratchRoot(),
@@ -182,6 +186,7 @@ public class ScratchSessionService {
         return requireInside(safeRealPath(scratchRoot()), safeRealPath(declared), "随手会话真实路径越界");
     }
 
+    /** 导出目标得在随手目录之外，创建前后都要确认真实路径。 */
     private Path validateAndPrepareTarget(String rawTargetDir) {
         String stripped = Checks.isNotBlank(rawTargetDir, () -> badRequest("目标目录不能为空"));
         Checks.isTrue(stripped.indexOf('\0') < 0 && !Arrays.asList(PATH_SEPARATOR.split(stripped)).contains(".."),
@@ -221,6 +226,7 @@ public class ScratchSessionService {
         }
     }
 
+    /** 导出成项目后保留原会话，改用新工作区并取消随手标记。 */
     private Project convertScratchToProject(Session session, Path realTarget, String resolvedName) {
         Project project = projects.create("prj_" + UUID.randomUUID(), resolvedName, List.of(realTarget.toString()),
             null, clock.instant());
@@ -238,6 +244,7 @@ public class ScratchSessionService {
         }, "绑定随手会话到正式项目失败: " + sessionId);
     }
 
+    /** 按原目录结构复制，逐个检查目标路径，最后返回复制成功的文件数。 */
     private int copyScratchTree(Path realSourceDir, Path realTargetDir) {
         int[] copied = {0};
         walkScratchFiles(realSourceDir, (file, attrs) -> {
@@ -251,6 +258,7 @@ public class ScratchSessionService {
         return copied[0];
     }
 
+    /** 最后一层是普通文件还不够，上级目录也不能把写入引向别处。 */
     private static void prepareDestinationParent(Path parent, Path realTargetDir) throws IOException {
         if (parent == null) return;
         Files.createDirectories(parent);
@@ -260,11 +268,13 @@ public class ScratchSessionService {
         Checks.isTrue(parent.toRealPath().startsWith(realTargetDir), () -> badRequest("导出目标子目录越界"));
     }
 
+    /** 只把随手目录里可以导出的普通文件交给调用方。 */
     private void walkScratchFiles(Path realDir, ScratchFileConsumer consumer) {
         try {
             Files.walkFileTree(realDir, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path sub, BasicFileAttributes attrs) {
+                    // 排除的目录整棵跳过，连里面的文件也不用再看。
                     boolean skip = !sub.equals(realDir)
                         && (attrs.isSymbolicLink() || EXCLUDED_ENTRIES.contains(String.valueOf(sub.getFileName())));
                     return skip ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
@@ -272,6 +282,7 @@ public class ScratchSessionService {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    // 文件本身和解析出来的实际位置都要符合要求。
                     if (attrs.isSymbolicLink() || Files.isSymbolicLink(file) || !attrs.isRegularFile()
                         || EXCLUDED_ENTRIES.contains(String.valueOf(file.getFileName()))
                         || !file.toRealPath().startsWith(realDir)) {
@@ -286,15 +297,18 @@ public class ScratchSessionService {
         }
     }
 
+    /** 清理单个随手会话时，删除范围不能扩大到根目录或其他项目。 */
     private void safeDeleteScratchDir(Path scratchDir) {
         Path root = scratchRoot();
         Path realRoot = Files.exists(root) ? safeRealPath(root) : root;
         Path normalized = scratchDir.toAbsolutePath().normalize();
+        // 输入可能是原始路径，也可能已经解析过链接，两种都得是严格子目录。
         Checks.isTrue(strictChild(root, normalized) || strictChild(realRoot, normalized),
             () -> badRequest("拒绝删除随手根目录以外的路径"));
         if (!Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
+        // 真正删除前再查文件系统，防止目录已经被换成了链接。
         Checks.isTrue(!Files.isSymbolicLink(normalized), () -> badRequest("拒绝跟随符号链接删除目录"));
         Path realDir = requireInside(realRoot, safeRealPath(normalized), "拒绝删除随手根目录以外的真实路径");
         try {
@@ -314,6 +328,7 @@ public class ScratchSessionService {
         return normalized;
     }
 
+    /** 随手会话默认询问权限，创建时不能直接授予完全访问。 */
     private static PermissionMode resolveCreationMode(String raw) {
         String normalized = raw == null || raw.isBlank() ? "ASK" : raw.strip().toUpperCase(Locale.ROOT);
         return switch (normalized) {
@@ -323,6 +338,7 @@ public class ScratchSessionService {
         };
     }
 
+    /** 用户没给项目起名时先用目标目录名，取不到才用原会话标题。 */
     private static String resolveProjectName(String requested, Path targetDir, String fallbackTitle) {
         if (requested != null && !requested.isBlank()) {
             return requested.strip();

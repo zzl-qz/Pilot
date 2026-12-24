@@ -71,6 +71,7 @@ public class MobileReceiptStore {
             maxBytes);
     }
 
+    /** 请求多久还能用、确认后的回执再留多久，分别由两个时间控制。 */
     MobileReceiptStore(PilotDataDir data, ObjectMapper mapper, Clock clock, Duration lifetime, Duration retention,
         int maxCount, long maxBytes) {
         Checks.isNotNull(data, "data 不能为空");
@@ -78,6 +79,7 @@ public class MobileReceiptStore {
         Checks.isNotNull(clock, "clock 不能为空");
         Checks.isNotNull(lifetime, "lifetime 不能为空");
         Checks.isNotNull(retention, "retention 不能为空");
+        // 新请求至少要留得下一份响应，否则操作做完却没地方保存结果。
         Checks.isTrue(!lifetime.isNegative() && !lifetime.isZero() && !retention.isNegative() && maxCount >= 1
             && maxBytes >= RESPONSE_RESERVE, () -> new IllegalArgumentException("回执有效期、保留期或容量配置无效"));
         this.storage = new MobileReceiptStorage(data.file("mobile", "receipts"), mapper);
@@ -139,6 +141,7 @@ public class MobileReceiptStore {
                 corrupt++;
                 continue;
             }
+            // 没有结果或服务端出了错都得先核实，跟手机还没确认收到是两回事。
             if (receipt.status() == 0 || receipt.status() >= 500) {
                 unknown++;
             } else if (receipt.acknowledgedAt() == 0) {
@@ -189,7 +192,9 @@ public class MobileReceiptStore {
         });
     }
 
+    /** 同一请求的两次重试得排队，其他请求用自己的锁。 */
     void withRequestLock(String id, CheckedRunnable action) throws IOException, ServletException {
+        // 取锁时就把等待者算进去，否则前一个请求结束后可能有人另建一把锁。
         RequestLock lock = requestLocks.compute(id, (key, existing) -> {
             RequestLock entry = existing == null ? new RequestLock() : existing;
             entry.refs.incrementAndGet();
@@ -200,6 +205,7 @@ public class MobileReceiptStore {
                 action.run();
             }
         } finally {
+            // 最后一个使用者离开才能移除这把锁。
             requestLocks.computeIfPresent(id,
                 (key, existing) -> existing.refs.decrementAndGet() <= 0 ? null : existing);
         }
@@ -209,6 +215,7 @@ public class MobileReceiptStore {
         MobileReceiptStorage.validatePeer(peer);
     }
 
+    /** 新请求先验签和检查有效期，确认还有地方存回执再放行。 */
     synchronized long validateNew(String id) throws IOException {
         String[] parts = verifySignature(id);
         long expiry = MobileReceiptStorage.parseExpiry(parts[1]);
@@ -231,6 +238,7 @@ public class MobileReceiptStore {
         return Files.exists(file) ? storage.readReceipt(file) : null;
     }
 
+    /** 用结果替换占位回执时只补字节差额，条数不能重复算。 */
     synchronized void save(String id, Receipt receipt) throws IOException {
         initialize();
         Path file = storage.receiptPath(id);
@@ -247,6 +255,7 @@ public class MobileReceiptStore {
         return MobileReceiptStorage.digest(bytes);
     }
 
+    /** 服务重启后第一次使用时从磁盘重算占用，读完再标成已初始化。 */
     private void initialize() throws IOException {
         if (state != null) {
             return;
@@ -267,6 +276,7 @@ public class MobileReceiptStore {
         return storage.verifyAndSplit(state.getKey(), id);
     }
 
+    /** 把见过的时间下限写到磁盘，避免系统时钟往回调后已过期的请求又生效。 */
     private void checkpoint() throws IOException {
         long time = now();
         if (time > state.getFloor()) {
@@ -276,6 +286,7 @@ public class MobileReceiptStore {
         }
     }
 
+    /** 按一整份结果预留空间，不能只看眼前的占位回执装不装得下。 */
     private void checkCapacity() {
         Checks.isTrue(count < maxCount && bytes <= maxBytes - RESPONSE_RESERVE,
             () -> new Rejected(Rejection.RECEIPT_CAPACITY));
@@ -289,6 +300,7 @@ public class MobileReceiptStore {
         }
     }
 
+    /** 只清理已过期、已确认且留够时间的回执，结果不明的留给用户核实。 */
     private boolean isEligibleForCleanup(Receipt receipt, long time) {
         return receipt.expiresAt() > 0 && receipt.expiresAt() <= time && receipt.status() > 0
             && receipt.status() < 500 && receipt.acknowledgedAt() > 0 && receipt.acknowledgedAt() <= time - retention;

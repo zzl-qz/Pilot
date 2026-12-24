@@ -109,6 +109,7 @@ public class RecurringScheduleService {
             .orElseThrow(() -> new IllegalArgumentException("周期计划不存在"));
     }
 
+    /** 新建时只记下下一次触发时间，到点再创建这一轮的执行任务。 */
     public synchronized Series create(Create input) {
         RecurringCronPlanner.PlannedSeries planned = planner.prepareCreate(input);
         Series row = new Series(SERIES_ID_PREFIX + UUID.randomUUID(), planned.getTask().name(), planned.getTask(),
@@ -157,6 +158,7 @@ public class RecurringScheduleService {
         return triggerImmediate(get(seriesId));
     }
 
+    /** 先核对页面拿到的版本，避免旧页面的暂停操作盖掉后来改过的计划。 */
     public synchronized Series control(String id, long version, String action) {
         var old = get(id);
         Checks.isTrue(old.version() == version, () -> new IllegalStateException("周期计划已变化，请刷新"));
@@ -191,6 +193,7 @@ public class RecurringScheduleService {
         }
     }
 
+    /** 各计划分开处理，一条配置有误不能挡住同一轮的其他计划。 */
     public void tick() {
         for (var row : list()) {
             try {
@@ -204,6 +207,7 @@ public class RecurringScheduleService {
         }
     }
 
+    /** 只把错误记在出错的那个版本上，用户已经改好就别再标成失败。 */
     private void recordSeriesError(Series row, String reason) {
         try {
             var latest = get(row.id());
@@ -219,6 +223,7 @@ public class RecurringScheduleService {
         return store.list(TEMPLATE_KIND).stream().map(d -> mapper.readValue(d.payload(), Template.class)).toList();
     }
 
+    /** 模板保留要做的事和执行方式，重新使用时再指定在哪里、何时执行。 */
     public synchronized Template saveTemplate(String id, long version, String name, ScheduleService.Create task) {
         Checks.isTrue(task != null && task.content() != null && !task.content().isBlank()
             && task.content().length() <= ScheduleLimits.MAX_CONTENT_CHARS && name != null && !name.isBlank()
@@ -243,6 +248,7 @@ public class RecurringScheduleService {
         Checks.isTrue(store.delete(TEMPLATE_KIND, id, version), () -> new IllegalStateException("模板已变化，请刷新"));
     }
 
+    /** 手动多跑一轮仍要等上一轮结束，但不占用下一次定时执行的名额。 */
     private ScheduledTask triggerImmediate(Series row) {
         Checks.isTrue(!SeriesState.CANCELLED.is(row.state()), () -> new IllegalStateException("计划已取消"));
         Checks.isTrue(SeriesState.ACTIVE.is(row.state()), () -> new IllegalStateException("只有启用的周期计划可以立即运行"));
@@ -268,7 +274,9 @@ public class RecurringScheduleService {
         return dispatched;
     }
 
+    /** 到期后最多补建一轮，同一计划始终等上一轮结束再往下走。 */
     private synchronized void advance(Series snapshot) {
+        // 列表读出来后用户可能暂停或删除了计划，先重新确认状态。
         var row =
             store.get(SERIES_KIND, snapshot.id()).map(d -> mapper.readValue(d.payload(), Series.class)).orElse(null);
         if (row == null || !SeriesState.ACTIVE.is(row.state())) {
@@ -285,6 +293,7 @@ public class RecurringScheduleService {
             schedules.cleanupOccurrenceWorkspace(row.activeId());
         }
 
+        // 从现在往后算下次时间，不逐轮追赶停机期间错过的所有时间点。
         ZoneId zone = ZoneId.of(row.timezone());
         var next = RecurringCronPlanner.nextTime(CronExpression.parse(row.cron()), now.atZone(zone));
         if (next == null) {
@@ -292,12 +301,14 @@ public class RecurringScheduleService {
             return;
         }
 
+        // 用计划编号和原定时刻认出同一轮，中途重启也不会再建一份任务。
         String key = row.id() + "_" + row.nextAt().toEpochMilli();
         var existing = schedules.findOccurrence(key);
         if (existing.isPresent()) {
             replace(row, SeriesState.ACTIVE, next.toInstant(), key, row.occurrences() + 1, "已恢复已创建的轮次，未重复投递");
             return;
         }
+        // 夏令时回拨重复的钟点和已经错过的执行时间分别判断。
         if (RecurringCronPlanner.repeatedTime(row.nextAt().atZone(zone))) {
             replace(row, SeriesState.ACTIVE, next.toInstant(), row.activeId(), row.occurrences(), "已跳过夏令时重复时刻");
             return;
@@ -308,6 +319,7 @@ public class RecurringScheduleService {
             return;
         }
 
+        // 创建前再核对来源目录，防止按旧指令在用户刚切换的项目里执行。
         var task = row.task();
         var source = sessions.find(task.sourceSessionId()).orElseThrow(() -> new IllegalArgumentException("来源对话已删除"));
         Checks.isTrue(Objects.equals(source.workspace(), row.sourceWorkspace()), "来源工作区已改变，请核对后重建周期计划");
@@ -318,6 +330,7 @@ public class RecurringScheduleService {
             "已创建第 " + (row.occurrences() + 1) + " 轮；同一计划不重叠执行");
     }
 
+    /** 写入时核对原版本，调度和用户修改撞在一起时只能有一方成功。 */
     private Series replace(Series old, SeriesState state, Instant next, String active, int count, String message) {
         var row = new Series(old.id(), old.name(), old.task(), old.cron(), old.timezone(), old.misfire(), state.name(),
             next, active, count, message, old.version() + 1, old.sourceWorkspace(), old.modelProfileId(),

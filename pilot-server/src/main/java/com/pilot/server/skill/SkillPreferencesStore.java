@@ -66,6 +66,7 @@ public class SkillPreferencesStore {
         }
         try {
             String raw = Files.readString(file, StandardCharsets.UTF_8);
+            // 空文件和还没保存过偏好一样，继续使用技能自带的默认设置。
             if (raw.isBlank()) {
                 return SkillPreferences.EMPTY;
             }
@@ -73,6 +74,7 @@ public class SkillPreferencesStore {
             if (payload == null) {
                 return SkillPreferences.EMPTY;
             }
+            // 分开保存主动固定、主动取消固定和停用，不能把未选择当成取消固定。
             return new SkillPreferences(toSet(payload.getPinnedBuiltins()), toSet(payload.getUnpinnedBuiltins()),
                 toSet(payload.getDisabledSkills()));
         } catch (IOException | RuntimeException e) {
@@ -98,6 +100,7 @@ public class SkillPreferencesStore {
         Set<String> pinned = new LinkedHashSet<>(current.pinnedBuiltins());
         Set<String> unpinned = new LinkedHashSet<>(current.unpinnedBuiltins());
         Set<String> disabled = new LinkedHashSet<>(current.disabledSkills());
+        // 固定时撤掉之前的取消标记，除非明确停用，否则也会恢复启用。
         if (Boolean.TRUE.equals(eager)) {
             pinned.add(normalized);
             unpinned.remove(normalized);
@@ -108,6 +111,7 @@ public class SkillPreferencesStore {
             pinned.remove(normalized);
             unpinned.add(normalized);
         }
+        // 单独改启用状态时保留原来的固定选择。
         if (Boolean.TRUE.equals(enabled)) {
             disabled.remove(normalized);
         } else if (Boolean.FALSE.equals(enabled)) {
@@ -126,11 +130,13 @@ public class SkillPreferencesStore {
             return load();
         }
         SkillPreferences current = load();
+        // 这个名字从没改过偏好，就不用重写整个文件。
         if (!current.pinnedBuiltins().contains(normalized) && !current.unpinnedBuiltins().contains(normalized)
             && !current.disabledSkills().contains(normalized)) {
             return current;
         }
 
+        // 卸载时三处记录都要清掉，避免以后同名技能继承旧选项。
         Set<String> pinned = new LinkedHashSet<>(current.pinnedBuiltins());
         Set<String> unpinned = new LinkedHashSet<>(current.unpinnedBuiltins());
         Set<String> disabled = new LinkedHashSet<>(current.disabledSkills());
@@ -143,6 +149,7 @@ public class SkillPreferencesStore {
         return next;
     }
 
+    /** 各列表排好序再写，修改一个开关时不让其他技能跟着换位置。 */
     private void save(SkillPreferences prefs) {
         Path file = prefsFile();
         Payload payload = new Payload(prefs.pinnedBuiltins().stream().sorted().toList(),
@@ -162,6 +169,7 @@ public class SkillPreferencesStore {
         return values == null ? Set.of() : new LinkedHashSet<>(values);
     }
 
+    /** 旧文件里可能有空名字或重复项，清理后保留稳定顺序。 */
     private static Set<String> normalizeSet(Collection<String> values) {
         if (values == null || values.isEmpty()) {
             return Set.of();

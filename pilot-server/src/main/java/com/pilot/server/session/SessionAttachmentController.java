@@ -56,6 +56,7 @@ public class SessionAttachmentController {
         SessionLookup.require(sessions, id);
         Path path;
         try {
+            // 先核对这个会话实际引用了哪个文件，不能直接按请求里的文件名去读。
             path = attachmentReferences.resolve(id, file);
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "附件不存在");
@@ -63,6 +64,7 @@ public class SessionAttachmentController {
         MediaType type = resolveImageMediaType(path, file);
         ResponseEntity.BodyBuilder response = ResponseEntity.ok().header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "private, max-age=86400");
+        // 图片允许浏览器直接显示，其他内容一律按附件下载。
         if (type != null) {
             return response.contentType(type).body(new FileSystemResource(path));
         }
@@ -78,10 +80,12 @@ public class SessionAttachmentController {
     public ResponseEntity<?> attachmentPreviewText(@PathVariable String id, @PathVariable String file) {
         SessionLookup.require(sessions, id);
         try {
+            // 预览和下载走相同的会话引用检查，之后再判断格式能否提取文字。
             Path path = attachmentReferences.resolve(id, file);
             Checks.isTrue(DocumentRenderer.isRenderable(path.getFileName().toString()),
                 () -> new IllegalArgumentException("不支持此附件的内容预览"));
             String text = DocumentRenderer.inspect(path);
+            // 截断时让用户知道后面还有内容，避免把预览当成全文。
             if (text.length() > MAX_PREVIEW_TEXT_CHARS) {
                 text = text.substring(0, MAX_PREVIEW_TEXT_CHARS) + "\n…内容过长，已截断";
             }
@@ -93,11 +97,13 @@ public class SessionAttachmentController {
         }
     }
 
+    /** 图片格式优先看文件内容，识别不出时再按常见后缀判断。 */
     private static MediaType resolveImageMediaType(Path path, String file) {
         String sniffed = sniffImageMime(path);
         if (sniffed != null) {
             return MediaType.parseMediaType(sniffed);
         }
+        // 只给列出的图片格式指定预览类型，其他后缀交回下载流程。
         String lower = file.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".png")) {
             return MediaType.IMAGE_PNG;
@@ -114,6 +120,7 @@ public class SessionAttachmentController {
         return null;
     }
 
+    /** 按文件开头的内容判断能否作为图片显示，不能只凭上传时的扩展名。 */
     private static String sniffImageMime(Path path) {
         try (InputStream in = Files.newInputStream(path)) {
             return ImageFiles.sniffSupportedImageMime(in.readNBytes(16));
@@ -122,6 +129,7 @@ public class SessionAttachmentController {
         }
     }
 
+    /** 下载时优先还原原文件名，旧附件只有存储名时去掉开头的随机编号。 */
     private static String safeDownloadName(String originalName, String storedName) {
         String name = originalName == null || originalName.isBlank()
             ? UUID_PREFIX.matcher(storedName).replaceFirst("") : originalName;

@@ -22,6 +22,7 @@ public class LiveStaticEnvironment implements EnvironmentPostProcessor, Ordered 
     private static final String CLASSPATH_STATIC_LOCATIONS =
         "classpath:/META-INF/resources/,classpath:/resources/,classpath:/static/,classpath:/public/"; // classpath 兜底静态路径
 
+    /** 本地从编译目录运行时直接读前端源码，用户配过静态目录就照原配置走。 */
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
         Checks.isNotNull(environment, "environment 不能为空");

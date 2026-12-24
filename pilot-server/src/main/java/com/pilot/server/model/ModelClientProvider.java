@@ -146,10 +146,12 @@ public class ModelClientProvider implements ModelClient {
             return client();
         }
         String key = modelOrProfile.strip();
+        // 先按预设名查，命中时连同那份预设里的地址和凭据一起用。
         Optional<ModelSettings.Snapshot> profileSnap = profileResolver.apply(key);
         if (profileSnap.isPresent()) {
             return factory.apply(profileSnap.get());
         }
+        // 找不到预设才当成模型名，沿用当前连接的其他设置。
         ModelSettings.Snapshot current = settings.snapshot();
         if (key.equals(current.model())) {
             return client();
@@ -167,6 +169,7 @@ public class ModelClientProvider implements ModelClient {
         if (candidates == null || candidates.isEmpty()) {
             return Optional.empty();
         }
+        // 排除指回主模型的预设，避免换了名字却还在用同一个目标。
         String primaryKey = ModelClientFailover.targetKey(primarySnap);
         for (ModelProfileStore.FallbackTarget candidate : candidates) {
             if (candidate == null || candidate.snapshot() == null) {
@@ -176,6 +179,7 @@ public class ModelClientProvider implements ModelClient {
             if (candidateKey.isEmpty() || candidateKey.equals(primaryKey)) {
                 continue;
             }
+            // 用实际建出的客户端判断能否提供不同于作者模型的复查视角。
             ModelClient built = factory.apply(candidate.snapshot());
             if (PhaseRoutingModelClient.isHeterogeneous(authorProfile, built.profile())) {
                 return Optional.of(built);
@@ -217,6 +221,7 @@ public class ModelClientProvider implements ModelClient {
         return failbackCooldown;
     }
 
+    /** 模型设置和运行参数版本都没变时，继续用现有客户端。 */
     private ModelClient client() {
         ModelSettings.Snapshot current = settings.snapshot();
         AppliedClient local = applied;
@@ -224,6 +229,7 @@ public class ModelClientProvider implements ModelClient {
             && Objects.equals(revision.get(), local.getRevision())) {
             return local.getClient();
         }
+        // 等锁时别人可能已经建好了，拿到锁再读一遍配置和缓存。
         synchronized (this) {
             ModelSettings.Snapshot now = settings.snapshot();
             String version = revision.get();

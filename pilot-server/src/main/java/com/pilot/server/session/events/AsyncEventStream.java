@@ -71,6 +71,7 @@ public class AsyncEventStream implements AutoCloseable {
         }
     }
 
+    /** 异步发送事件，浏览器断开、写入失败和服务端超时共用一套关闭逻辑。 */
     public AsyncEventStream(SseStreamTransport transport, HttpServletRequest request, HttpServletResponse response,
         long byteLimit, Duration timeout, Runnable onClosed, Runnable heartbeat) throws IOException {
         this.transport = Checks.isNotNull(transport, "transport 不能为空");
@@ -174,12 +175,14 @@ public class AsyncEventStream implements AutoCloseable {
         return false;
     }
 
+    /** 客户端来不及读时先排队，超过容量就断开这条流。 */
     private boolean offer(byte[] data) {
         boolean overflow;
         synchronized (lock) {
             if (closed.get() || ending) {
                 return false;
             }
+            // 单条连接的字节数和帧数都合格后，才申请所有连接共用的空间。
             overflow = pendingBytes + data.length > byteLimit || queue.size() >= MAX_QUEUE_FRAMES
                 || !transport.reserve(data.length);
             if (!overflow) {
@@ -187,6 +190,7 @@ public class AsyncEventStream implements AutoCloseable {
                 pendingBytes += data.length;
             }
         }
+        // 关闭时可能触发回调，离开队列锁再处理。
         if (overflow) {
             terminate("byte_or_count_limit");
             return false;
@@ -195,6 +199,7 @@ public class AsyncEventStream implements AutoCloseable {
         return !closed.get();
     }
 
+    /** 写队列时需要独占，结束连接放到锁外，避免关闭回调也来等这把锁。 */
     private void drain() {
         boolean complete = false;
         try {
@@ -208,6 +213,7 @@ public class AsyncEventStream implements AutoCloseable {
         if (complete) terminate("complete");
     }
 
+    /** 写完队列还得确认内容能刷出去，只有结束请求已到且队列空了才可以关闭连接。 */
     private boolean drainLocked() throws IOException {
         if (!writePossible) return false;
         boolean wroteAny = writeQueuedFramesLocked();
@@ -216,6 +222,7 @@ public class AsyncEventStream implements AutoCloseable {
         return ending && queue.isEmpty();
     }
 
+    /** 写不动就先停下来，等容器再次通知可写再从原位置继续。 */
     private boolean writeQueuedFramesLocked() throws IOException {
         boolean wroteAny = false;
         while (!closed.get() && !queue.isEmpty()) {
@@ -229,6 +236,7 @@ public class AsyncEventStream implements AutoCloseable {
         return wroteAny;
     }
 
+    /** 一帧可能要分几次发完，最后一段写出去才能归还这一整帧的队列空间。 */
     private void writeNextChunkLocked() throws IOException {
         Frame frame = queue.peek();
         byte[] data = frame.getData();
@@ -244,6 +252,7 @@ public class AsyncEventStream implements AutoCloseable {
         transport.frameSent(System.nanoTime() - frame.getEnqueued());
     }
 
+    /** 刷新缓冲区也可能暂时写不动，不能在这时提前结束响应。 */
     private boolean flushIfNeededLocked(boolean wroteAny) throws IOException {
         // 非阻塞 flush 仅在本次确实写出且可写时执行，避免空流无效 flush 或异步写未就绪时提前 complete
         if (closed.get() || !wroteAny) return true;
@@ -263,20 +272,24 @@ public class AsyncEventStream implements AutoCloseable {
         checkAt(System.nanoTime());
     }
 
+    /** 定期看最早一条消息堵了多久，连接没超时才考虑补心跳。 */
     void checkAt(long now) {
         boolean expired;
         synchronized (lock) {
+            // 队首等太久才算发送超时，队列一直空着说明暂时没消息要发。
             expired = !queue.isEmpty() && now - queue.peek().getEnqueued() >= timeoutNanos;
         }
         if (expired) {
             terminate("send_timeout");
             return;
         }
+        // 上一次心跳还没跑完时不要再起一个，免得慢连接堆积一串任务。
         if (closed.get() || now - heartbeatAt < HEARTBEAT_INTERVAL_NANOS
             || !heartbeatRunning.compareAndSet(false, true)) {
             return;
         }
         heartbeatAt = now;
+        // 心跳单独执行，不让某条连接占住所有连接共用的定时线程。
         Thread.ofVirtual().name("pilot-stream-heartbeat").start(() -> {
             try {
                 heartbeat.run();

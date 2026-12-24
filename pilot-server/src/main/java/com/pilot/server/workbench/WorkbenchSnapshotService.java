@@ -55,6 +55,7 @@ public class WorkbenchSnapshotService {
         return () -> controller.list(null);
     }
 
+    /** 远程请求只隐藏健康信息里的本机工作目录，模型和工具状态仍可展示。 */
     private static HealthResponse redactWorkspaceIfRemote(HealthResponse health, boolean isLoopbackClient) {
         if (health == null || isLoopbackClient) {
             return health;

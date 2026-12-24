@@ -34,6 +34,7 @@ final class BackupSnapshotCapturer {
     private BackupSnapshotCapturer() {
     }
 
+    /** 附件目录可能单独配置，和已有备份目录重合时只列一次。 */
     static List<String> includedDirectories(PilotDataDir dataDir, Path attachmentRoot) {
         try {
             String entry = attachmentEntry(dataDir, attachmentRoot);
@@ -43,6 +44,7 @@ final class BackupSnapshotCapturer {
         }
     }
 
+    /** 附件在数据目录内就保留相对路径，放在外面则在备份里另找位置收纳。 */
     static String attachmentEntry(PilotDataDir dataDir, Path attachmentsPath) throws IOException {
         Path root = DataDirectoryLock.canonical(dataDir.root());
         Path physical = DataDirectoryLock.canonical(attachmentsPath);
@@ -53,6 +55,7 @@ final class BackupSnapshotCapturer {
         return physical.startsWith(root) ? BackupManifest.portable(root.relativize(physical)) : EXTERNAL_ATTACHMENTS;
     }
 
+    /** 复制期间占住数据库写锁，返回的连接要一直留到采集结束。 */
     static Connection reserveDatabase(SqliteStore sqlite) throws IOException {
         if (sqlite == null) {
             return null;
@@ -73,11 +76,13 @@ final class BackupSnapshotCapturer {
         }
     }
 
+    /** 手机正在配对时先不备份，避免复制到一半新一半旧的授权文件。 */
     static FileChannel reservePairing(PilotDataDir dataDir) throws IOException {
         Path directory = dataDir.file("mobile");
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
+        // 用配对流程本身的锁文件，拿到锁后由调用方关闭通道释放它。
         FileChannel channel = FileChannel.open(directory.resolve(".pairing.lock"), StandardOpenOption.CREATE,
             StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
         try {
@@ -89,6 +94,7 @@ final class BackupSnapshotCapturer {
         }
     }
 
+    /** 数据库单独导出，其他文件复制后再和原件对一次。 */
     static void capture(PilotDataDir dataDir, Path staging, List<Map<String, Object>> manifest, SqliteStore sqlite,
         Path attachmentRoot, String attachmentEntry) throws IOException {
         if (sqlite != null) {
@@ -117,6 +123,7 @@ final class BackupSnapshotCapturer {
         }
     }
 
+    /** 用户选中的工作区也加入同一份文件清单，校验时不会漏掉。 */
     static void appendArchivedWorkspaces(Path staging, List<Map<String, Object>> manifest) throws IOException {
         Path archived = staging.resolve(WorkspaceArchive.DIRECTORY);
         if (!Files.isDirectory(archived)) {
@@ -129,6 +136,7 @@ final class BackupSnapshotCapturer {
         }
     }
 
+    /** 记清备份包含什么、原先放在哪，换机器恢复时才能改对路径。 */
     static Map<String, Object> buildManifestRoot(String id, PilotDataDir dataDir, SqliteStore sqlite,
         Path attachmentRoot, String attachmentEntry, String defaultWorkspace, List<Map<String, Object>> manifest,
         List<WorkspaceArchive.Workspace> workspaces) {
@@ -140,9 +148,11 @@ final class BackupSnapshotCapturer {
         root.put("storage", sqlite == null ? "files" : "sqlite");
         root.put("files", manifest);
         root.put("includedDirectories", includedDirectories(dataDir, attachmentRoot));
+        // 工作区可能只记录了位置，是否带上文件要看每一项的标记。
         root.put("defaultWorkspace", defaultWorkspace);
         root.put("workspaces", workspaces);
         root.put("excludedData", List.of("未选择的工作区文件、Git 忽略文件", "访问审计、MCP 诊断日志", "缓存与可重建数据"));
+        // 附件原路径和备份中的路径要分开记，外置附件两者通常不同。
         root.put("databaseSource", sqlite == null ? "" : sqlite.path().toString());
         root.put("attachmentSource", attachmentRoot.toString());
         root.put("attachmentEntry", attachmentEntry);
@@ -153,6 +163,7 @@ final class BackupSnapshotCapturer {
         return root;
     }
 
+    /** 每份文件同时记下大小和内容摘要，便于恢复前找出缺损的文件。 */
     static Map<String, Object> entry(String name, Path file) throws IOException {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("path", name);
@@ -161,15 +172,18 @@ final class BackupSnapshotCapturer {
         return item;
     }
 
+    /** 列出每个备份相对路径对应的源文件，供复制前后比对。 */
     private static Map<String, Path> sources(PilotDataDir dataDir, SqliteStore sqlite, Path attachmentsPath,
         String attachmentEntry) throws IOException {
         Map<String, Path> result = new LinkedHashMap<>();
         for (String directory : DIRECTORIES) {
             collect(result, dataDir.file(directory), directory, sqlite);
         }
+        // 附件如果已经在前面扫过的目录里，就不用再收一遍。
         if (!DIRECTORIES.contains(attachmentEntry.split("/", 2)[0])) {
             collect(result, attachmentsPath, attachmentEntry, sqlite);
         }
+        // 这里只收工作树的登记信息，工作区文件由用户另外选择。
         for (var worktree : new GitWorktrees(dataDir).registrations()) {
             String name = "worktrees/" + worktree.id() + ".properties";
             addSource(result, dataDir.file(name), name, sqlite);
@@ -183,6 +197,7 @@ final class BackupSnapshotCapturer {
         return result;
     }
 
+    /** 只收实际存在的目录，路径有问题时不能把它当成空目录。 */
     private static void collect(Map<String, Path> files, Path directory, String prefix, SqliteStore sqlite)
         throws IOException {
         if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
@@ -190,6 +205,7 @@ final class BackupSnapshotCapturer {
         }
         Checks.isTrue(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS),
             () -> new IOException("备份源目录不可读取: " + directory));
+        // 手机配对锁只在本机运行时有用，恢复到新机器上不需要带过去。
         Path pairingLock = "mobile".equals(prefix) ? directory.resolve(".pairing.lock") : null;
         List<Path> candidates;
         try (Stream<Path> walk = Files.walk(directory)) {
@@ -201,6 +217,7 @@ final class BackupSnapshotCapturer {
         }
     }
 
+    /** SQLite 已单独导出，不能再混入原库文件和它正在用的日志。 */
     private static void addSource(Map<String, Path> files, Path file, String name, SqliteStore sqlite)
         throws IOException {
         if (sqlite != null && (file.equals(sqlite.path()) || file.equals(Path.of(sqlite.path() + "-wal"))
@@ -213,6 +230,7 @@ final class BackupSnapshotCapturer {
         Checks.isTrue(files.putIfAbsent(name, file) == null, () -> new IOException("备份路径重复: " + name));
     }
 
+    /** 让 SQLite 自己生成一份能独立打开的副本。 */
     private static void vacuumInto(SqliteStore sqlite, Path target) {
         try (Connection connection = sqlite.open(); var statement = connection.prepareStatement("VACUUM INTO ?")) {
             statement.setString(1, target.toAbsolutePath().toString());

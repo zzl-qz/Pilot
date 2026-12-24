@@ -28,6 +28,7 @@ public class MobileValidationController {
         this.validations = Checks.isNotNull(validations, "validations 不能为空");
     }
 
+    /** 手机端展示当前工作区的验证结果，任务找不到时不能沿用上次的通过状态。 */
     @GetMapping
     public View validation(@PathVariable String id) {
         Session session = sessions.find(id).orElse(null);

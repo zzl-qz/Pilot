@@ -50,6 +50,7 @@ public class AssistantBlockStore {
         this.objectMapper = Checks.isNotNull(objectMapper, "objectMapper 不能为空");
     }
 
+    /** 按事件和块在事件中的位置还原展示顺序，没有存储时直接从会话事件重建。 */
     public List<StoredBlock> findBySession(String sessionId) {
         if (store == null) {
             return fromEvents(sessionId);
@@ -58,6 +59,7 @@ public class AssistantBlockStore {
             statement -> statement.setString(1, sessionId), this::mapRow, "读取助手消息块失败: " + sessionId);
     }
 
+    /** 按会话和运行一起找消息块，保持这一轮里原本的展示顺序。 */
     public List<StoredBlock> findByRun(String sessionId, String runId) {
         if (store == null) {
             return fromEvents(sessionId).stream().filter(item -> Objects.equals(runId, item.runId())).toList();
@@ -68,6 +70,7 @@ public class AssistantBlockStore {
         }, this::mapRow, "读取运行助手消息块失败: " + runId);
     }
 
+    /** 同一个块编号只在指定会话里查，避免拿到分支会话的副本。 */
     public Optional<StoredBlock> findByBlockId(String sessionId, String blockId) {
         if (blockId == null || blockId.isBlank()) {
             return Optional.empty();
@@ -81,6 +84,7 @@ public class AssistantBlockStore {
         }, this::mapRow, "按块 ID 查询助手消息块失败: " + blockId);
     }
 
+    /** 页面按历史位置跳转时，用事件序号定位对应的消息块。 */
     public Optional<StoredBlock> findBySequence(String sessionId, long sequence) {
         if (store == null) {
             return fromEvents(sessionId).stream().filter(item -> item.sequence() == sequence).findFirst();
@@ -105,6 +109,7 @@ public class AssistantBlockStore {
             if (!(envelope.payload() instanceof AssistantBlockEvent block)) {
                 continue;
             }
+            // 已经撤回的块要记住编号，后面即使又收到它的内容也不能显示。
             if (block.isAborted()) {
                 aborted.add(block.blockId());
                 byId.remove(block.blockId());
@@ -113,6 +118,7 @@ public class AssistantBlockStore {
             if (!block.settled() || aborted.contains(block.blockId())) {
                 continue;
             }
+            // 同一块只留下修订号最大的完整版本。
             StoredBlock existing = byId.get(block.blockId());
             if (existing != null && existing.block().revision() >= block.revision()) {
                 continue;
@@ -123,6 +129,7 @@ public class AssistantBlockStore {
         return List.copyOf(byId.values());
     }
 
+    /** 把落库的消息块还原成页面使用的格式，保留所属事件的位置。 */
     private StoredBlock mapRow(ResultSet rows) throws SQLException {
         String sessionId = rows.getString("session_id");
         String runId = rows.getString("run_id");
@@ -136,6 +143,7 @@ public class AssistantBlockStore {
         String toolJson = rows.getString("tool_json");
         boolean settled = rows.getInt("settled") != 0;
         String updatedAt = rows.getString("updated_at");
+        // 工具调用单独存了结构化内容，不再把它当成普通文本显示一遍。
         AssistantBlockToolCall toolCall = toolJson == null || toolJson.isBlank() ? null
             : objectMapper.readValue(toolJson, AssistantBlockToolCall.class);
         AssistantBlock block = new AssistantBlock(blockId, ordinal, kind, revision, settled, null, phase,

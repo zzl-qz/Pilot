@@ -84,6 +84,7 @@ class ModelCapabilityProber {
             stats.requests, stats.input, stats.output);
     }
 
+    /** 按当前协议逐项试用服务端工具，账号受限时不能就此认定模型不支持。 */
     private ProbeOutcome probeProtocol(ModelSettings.Snapshot target, JsonNode metadata, String protocol,
         ProbeStats stats) throws Exception {
         Set<NativeCapability> verified = EnumSet.noneOf(NativeCapability.class);
@@ -112,6 +113,7 @@ class ModelCapabilityProber {
             "已通过结构化工具执行结果自动验证，优先使用服务端能力", stats.requests, stats.input, stats.output);
     }
 
+    /** 请求成功还得看到工具真的执行了，才能把这项能力标成已验证。 */
     private static void recordCapabilityResult(String protocol, NativeCapability capability, int code, JsonNode body,
         Set<NativeCapability> verified, ProbeStats stats) {
         if (code >= 200 && code < 300) {
@@ -134,6 +136,7 @@ class ModelCapabilityProber {
         URI original = URI.create(value);
         String rawPath = original.getRawPath();
         String path = rawPath == null ? "" : TRAILING_SLASHES.matcher(rawPath).replaceAll("");
+        // 保留用户配置的路径前缀，只去掉已有的协议后缀。
         boolean explicitProtocol = PROTOCOL_SUFFIX.matcher(path).find();
         path = PROTOCOL_SUFFIX.matcher(path).replaceFirst("");
         if (ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol) && path.endsWith("/anthropic") && !explicitProtocol) {
@@ -141,6 +144,7 @@ class ModelCapabilityProber {
         } else if (path.isEmpty() && !explicitProtocol) {
             path = "/v1";
         }
+        // 换成要检查的接口路径，原地址带的查询串继续保留。
         String tail = switch (protocol) {
             case ModelProtocols.MODELS -> "models";
             case ModelProtocols.ANTHROPIC_MESSAGES -> "messages";
@@ -156,12 +160,14 @@ class ModelCapabilityProber {
         if (ModelProtocols.OPENAI_RESPONSES.equals(protocol)) return openAiResponsesExecuted(body);
         String name = capability == NativeCapability.WEB_SEARCH ? "web_search" : "web_fetch";
         Set<String> calls = new HashSet<>();
+        // 先记下服务端对指定工具发起过哪些调用，不能把别的工具结果也算进来。
         for (JsonNode block : body.path("content")) {
             if ("server_tool_use".equals(block.path("type").asString()) && name.equals(block.path("name").asString())
                 && !block.path("id").asString().isBlank()) {
                 calls.add(block.path("id").asString());
             }
         }
+        // 再按调用编号对上结果，光有调用请求还不能证明工具可用。
         for (JsonNode block : body.path("content")) {
             if (!(name + "_tool_result").equals(block.path("type").asString())
                 || !calls.contains(block.path("tool_use_id").asString())) {
@@ -177,6 +183,7 @@ class ModelCapabilityProber {
         return false;
     }
 
+    /** 回复整体出错时，即便中间带了搜索消息也不能记成验证成功。 */
     private static boolean openAiResponsesExecuted(JsonNode body) {
         if ("failed".equals(body.path("status").asString()) || body.hasNonNull("error")) return false;
         for (JsonNode item : body.path("output")) {
@@ -188,6 +195,7 @@ class ModelCapabilityProber {
         return false;
     }
 
+    /** 指定了协议就只试这一种，自动选择时参考地址和服务声明的能力。 */
     private static List<String> resolveProtocolOrder(String hint, String path, JsonNode metadata) {
         if (!ModelProtocols.AUTO.equals(hint)) {
             return List.of(hint);
@@ -197,6 +205,7 @@ class ModelCapabilityProber {
             : List.of(ModelProtocols.OPENAI_RESPONSES, ModelProtocols.ANTHROPIC_MESSAGES);
     }
 
+    /** 只有服务明确给出不支持的标记才据此排除搜索能力，字段缺失时还要继续判断。 */
     private static boolean isWebSearchExplicitlyUnsupported(JsonNode metadata, String protocol,
         NativeCapability capability) {
         if (capability != NativeCapability.WEB_SEARCH || !ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol)) {
@@ -210,6 +219,7 @@ class ModelCapabilityProber {
         return code == 401 || code == 402 || code == 403 || code == 408 || code == 429 || code >= 500;
     }
 
+    /** 只取目标模型的能力说明，没查到时留给实际调用判断。 */
     private JsonNode metadata(ModelSettings.Snapshot target) throws Exception {
         HttpResponse<byte[]> response = send(target, ModelProtocols.MODELS, null);
         JsonNode body = read(response);
@@ -225,6 +235,7 @@ class ModelCapabilityProber {
         return mapper.createObjectNode();
     }
 
+    /** 查模型列表用 GET，实际试用工具才发带内容的请求。 */
     private HttpResponse<byte[]> send(ModelSettings.Snapshot target, String protocol, Map<String, Object> body)
         throws Exception {
         HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint(target.endpoint(), protocol)).timeout(timeout)
@@ -237,6 +248,7 @@ class ModelCapabilityProber {
             builder.header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
         }
+        // 限制返回内容大小，超时或中断还要取消没结束的网络请求。
         var pending = http.sendAsync(builder.build(), ignored -> new LimitedBody());
         try {
             return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
@@ -246,6 +258,7 @@ class ModelCapabilityProber {
         }
     }
 
+    /** 根据接口补齐认证头，没配置密钥时不传空凭据。 */
     private static void applyAuthHeaders(HttpRequest.Builder builder, ModelSettings.Snapshot target, String protocol) {
         if (!target.hasApiKey()) return;
         builder.header("Authorization", "Bearer " + target.apiKey());
@@ -263,15 +276,18 @@ class ModelCapabilityProber {
         }
     }
 
+    /** 用固定的公开示例做一次简短请求，不把用户的对话送去试工具。 */
     private static Map<String, Object> buildProbePayload(String model, String protocol, NativeCapability capability) {
         String prompt = capability == NativeCapability.WEB_SEARCH
             ? "Use web search once to find the IANA example domains page. Give its title and URL briefly."
             : "Use web fetch once to read https://example.com and give the page title briefly.";
+        // 两种协议指定工具的方式不同，都要限制调用次数和回复长度。
         if (!ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol)) {
             return Map.of("model", model, "input", prompt, "tools",
                 List.of(Map.of("type", "web_search", "search_context_size", "low")), "tool_choice", "required",
                 "max_output_tokens", 128, "max_tool_calls", 1, "store", false);
         }
+        // Messages 需要同时给出工具名和对应的版本号。
         String name = capability == NativeCapability.WEB_SEARCH ? "web_search" : "web_fetch";
         String version = capability == NativeCapability.WEB_SEARCH ? "web_search_20250305" : "web_fetch_20250910";
         return Map.of("model", model, "messages", List.of(Map.of("role", "user", "content", prompt)), "tools",
@@ -321,6 +337,7 @@ class ModelCapabilityProber {
             delegate.onSubscribe(value);
         }
 
+        /** 响应分批到达，按累计字节数判断是否超限。 */
         @Override
         public void onNext(List<ByteBuffer> buffers) {
             received += buffers.stream().mapToLong(ByteBuffer::remaining).sum();

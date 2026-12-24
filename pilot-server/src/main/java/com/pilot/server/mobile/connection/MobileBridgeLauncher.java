@@ -59,17 +59,20 @@ class MobileBridgeLauncher {
             System.getProperty("os.arch", "unknown"), System.getProperty("java.version", "unknown"), connectionMode,
             !relay.isBlank());
 
+        // 令牌只交给子进程的环境变量，不拼到启动命令里。
         ProcessBuilder builder = new ProcessBuilder(args);
         builder.environment().put("PILOT_SECURITY_TOKEN", security.token());
         Process child = startProcess(builder);
         log.info("手机连接诊断：连接桥子进程已启动，PID={}", child.pid());
 
+        // 一边读报错一边等管理地址，避免错误输出塞满管道卡住启动。
         BridgeStartupDiagnostics diagnostics = new BridgeStartupDiagnostics(HostOs.name());
         CompletableFuture<Void> errorsRead = drainStderr(child, diagnostics);
         CompletableFuture<URI> ready = awaitAdminAddress(child);
 
         try {
             URI address = ready.get(STARTUP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            // 只用子进程报出的端口，管理请求始终发往本机。
             URI admin = new URI("http", null, "127.0.0.1", address.getPort(), "/", null, null);
             return new LaunchedBridge(child, admin, address.getFragment());
         } catch (InterruptedException e) {
@@ -99,6 +102,7 @@ class MobileBridgeLauncher {
             () -> new IllegalStateException("当前连接组件支持 Apple Silicon、Windows x64、Linux x64/ARM64；此系统架构暂不支持"));
     }
 
+    /** 选用准备好的 Java 运行环境，告诉连接桥要访问哪个服务、跟随哪个进程。 */
     private List<String> buildCommand(int port, String connectionMode, Path libraries, MobileEnvironment environment) {
         String executable = BootstrapPlatform.current().executable("java");
         Path javaHome = resolveJavaHome(environment);
@@ -109,6 +113,7 @@ class MobileBridgeLauncher {
         if (!relay.isBlank()) {
             args.addAll(List.of("--relay", relay));
         }
+        // 用户明确选了直连，就不能又让连接桥通过中继访问。
         if ("direct".equals(connectionMode)) {
             Checks.isTrue(relay.isBlank(),
                 () -> new IllegalStateException("direct 模式不能同时配置中继，请清空 pilot.mobile.relay 或选择 auto"));
@@ -117,6 +122,7 @@ class MobileBridgeLauncher {
         return args;
     }
 
+    /** 启动手机连接进程时优先用已准备好的 Java 环境，缺失时沿用服务自身的版本。 */
     private Path resolveJavaHome(MobileEnvironment environment) {
         if (environment != null && environment.prepared() != null && environment.prepared().javaHome() != null) {
             return environment.prepared().javaHome();
@@ -124,6 +130,7 @@ class MobileBridgeLauncher {
         return Path.of(System.getProperty("java.home"));
     }
 
+    /** 先看环境准备结果，缺少时再按指定目录或源码布局找组件。 */
     private Path resolveLibraries(MobileEnvironment environment) {
         if (environment != null && environment.prepared() != null && environment.prepared().libraries() != null) {
             return environment.prepared().libraries();
@@ -147,6 +154,7 @@ class MobileBridgeLauncher {
         }
     }
 
+    /** 单独读完错误输出，只保留能给用户提示的故障分类。 */
     private static CompletableFuture<Void> drainStderr(Process child, BridgeStartupDiagnostics diagnostics) {
         CompletableFuture<Void> finished = new CompletableFuture<>();
         Thread.startVirtualThread(() -> {
@@ -171,6 +179,7 @@ class MobileBridgeLauncher {
         return ready;
     }
 
+    /** 子进程退出前还没发出管理地址时，直接告知启动失败。 */
     private static void readAdminAddress(Process child, CompletableFuture<URI> ready) {
         try (BufferedReader reader =
             new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
@@ -181,6 +190,7 @@ class MobileBridgeLauncher {
         }
     }
 
+    /** 子进程启动时还会打印普通日志，只有约定前缀的那一行才提供管理地址。 */
     private static void scanAdminAddressLines(BufferedReader reader, CompletableFuture<URI> ready) throws IOException {
         String line;
         while ((line = reader.readLine()) != null) {
@@ -188,6 +198,7 @@ class MobileBridgeLauncher {
         }
     }
 
+    /** 子进程结束时最后几行错误可能还没读完，稍等片刻再选提示。 */
     private static void waitDiagnostics(CompletableFuture<Void> errorsRead) {
         try {
             errorsRead.get(DIAGNOSTIC_DRAIN_SECONDS, TimeUnit.SECONDS);

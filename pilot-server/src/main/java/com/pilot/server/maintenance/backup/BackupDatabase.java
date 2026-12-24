@@ -27,6 +27,7 @@ final class BackupDatabase {
         return DriverManager.getConnection("jdbc:sqlite:" + database.toAbsolutePath().toUri() + "?mode=ro&immutable=1");
     }
 
+    /** 只查会话会漏掉已加到项目里、还没开过会话的目录。 */
     static Set<String> workspaces(Path database, String defaultWorkspace) throws IOException {
         Set<String> paths = new LinkedHashSet<>();
         try (var connection = readOnly(database); var statement = connection.createStatement();
@@ -34,6 +35,7 @@ final class BackupDatabase {
                 SELECT DISTINCT workspace FROM sessions
                 UNION SELECT path FROM project_folders WHERE path <> ''
                 """)) {
+            // 旧会话可能没填目录，按当时的默认工作区记入备份。
             while (rows.next()) {
                 String path = rows.getString(1);
                 paths.add(path == null || path.isBlank() ? defaultWorkspace : path);
@@ -44,6 +46,7 @@ final class BackupDatabase {
         return paths;
     }
 
+    /** 数据库能打开还不够，每条消息指向的附件也得能在备份里找到。 */
     static void check(Path database, Path attachments, String attachmentSource, ObjectMapper mapper)
         throws IOException {
         Checks.isNotNull(attachments, "attachments 不能为空");

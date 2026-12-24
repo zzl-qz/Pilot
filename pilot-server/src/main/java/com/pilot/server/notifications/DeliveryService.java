@@ -142,16 +142,19 @@ public class DeliveryService {
         return configure(version, desktop, webhook, null);
     }
 
+    /** 修改通知设置时记录各渠道从什么时候开始接收，已经关闭的渠道不再补发。 */
     public synchronized Settings configure(long version, boolean desktop, String webhook, Boolean mobile) {
         Settings old = outbox.loadSettings();
         Checks.isTrue(old.version() == version, () -> new IllegalStateException("通知设置已变化，请刷新"));
         String url = webhook == null ? "" : webhook.strip();
+        // 页面显示的是遮过密钥的地址，原样交回来表示用户没有改它。
         if (!old.webhookUrl().isBlank() && url.equals(DeliveryWebhookSupport.scrubWebhook(old.webhookUrl()))) {
             url = old.webhookUrl();
         }
         DeliveryWebhookSupport.validateTarget(url, resolver, allowPrivateTargets);
         Instant now = clock.instant();
         Boolean nextMobile = mobile == null ? old.mobile() : mobile;
+        // 只给新开的渠道或新换的地址重算起点，已有渠道沿用原时间。
         Instant desktopSince = DeliveryOutboxStore.resolveSince(desktop, old.desktop(), old.desktopSince(), now);
         Instant webhookSince =
             DeliveryOutboxStore.resolveSince(!url.isBlank(), url.equals(old.webhookUrl()), old.webhookSince(), now);
@@ -160,6 +163,7 @@ public class DeliveryService {
         Settings next = new Settings(version + 1, desktop, url, desktopSince, webhookSince, nextMobile, mobileSince);
         boolean saved = outbox.saveSettings(version, next);
         Checks.isTrue(saved, () -> new IllegalStateException("通知设置已变化，请刷新"));
+        // 确认设置已经存好再取消待发记录，避免另一人抢先修改时误删通知。
         cancelDisabledOpenDeliveries(next, now);
         return DeliveryOutboxStore.scrubSettings(next);
     }
@@ -172,6 +176,7 @@ public class DeliveryService {
         return outbox.get(id);
     }
 
+    /** 按所有已启用渠道里最早的时间找结果，入队前再分别判断。 */
     public synchronized void collect() {
         Settings config = outbox.loadSettings();
         boolean mobileAuto = Boolean.TRUE.equals(config.mobile()) && config.mobileSince() != null;
@@ -191,6 +196,7 @@ public class DeliveryService {
             return false;
         }
         Settings config = outbox.loadSettings();
+        // 手机端要明确启用自动提醒，不能把没设过开关当成已经同意。
         boolean mobileAuto = Boolean.TRUE.equals(config.mobile());
         if (!config.desktop() && config.webhookUrl().isBlank() && !mobileAuto) {
             return false;
@@ -199,6 +205,7 @@ public class DeliveryService {
         String resolvedTitle = title == null || title.isBlank() ? "需要处理" : title.strip();
         String resolvedSummary = Objects.toString(summary, "").strip();
         String resolvedOutcome = outcome == null || outcome.isBlank() ? "NEED_INPUT" : outcome.strip();
+        // 分别尝试每个渠道，一个成功了也要继续处理其余渠道。
         boolean desktop = config.desktop() && enqueueRow(key, "v1", DeliveryChannel.DESKTOP, DESKTOP_TARGET,
             resolvedTitle, resolvedSummary, resolvedOutcome);
         boolean webhook = !config.webhookUrl().isBlank() && enqueueRow(key, "v1", DeliveryChannel.WEBHOOK,
@@ -215,10 +222,12 @@ public class DeliveryService {
             return false;
         }
         Settings config = outbox.loadSettings();
+        // 手机主动发起的提醒只在明确关闭时拦截，和自动收集结果的条件不同。
         if (Boolean.FALSE.equals(config.mobile())) {
             return false;
         }
         String cleanKey = key.strip();
+        // 审批和任务完成会打开不同的入口，标题和状态要跟类别对应。
         boolean approval = isApprovalCategory(category);
         String normalizedCategory = approval ? MOBILE_CATEGORY_APPROVAL : MOBILE_CATEGORY_COMPLETED;
         String resolvedOutcome = approval ? "NEED_APPROVAL" : "COMPLETED";
@@ -230,6 +239,7 @@ public class DeliveryService {
             resolvedOutcome);
     }
 
+    /** 在已到发送时间的通知里先领最早创建的那条，同一时刻只允许一个发送者领到它。 */
     public synchronized Delivery claim(DeliveryChannel channel) {
         Checks.isNotNull(channel, "通知渠道不能为空");
         Instant now = clock.instant();
@@ -241,6 +251,7 @@ public class DeliveryService {
                 || delivery.nextAt().isAfter(now)) {
                 continue;
             }
+            // 排队后设置可能变过，已经关闭的渠道直接取消，不占用重试次数。
             if (!DeliveryOutboxStore.isChannelEnabled(delivery, config)) {
                 outbox.saveTransition(delivery, DeliveryState.CANCELLED, delivery.attempts(), now, "", CHANNEL_CLOSED);
                 continue;
@@ -250,6 +261,7 @@ public class DeliveryService {
                     "已达到 " + MAX_ATTEMPTS + " 次投递上限，可手动重试");
                 continue;
             }
+            // 附上这一次领取的凭证和截止时间，发送进程退出后别人还能接手。
             Delivery claimed = outbox.saveTransition(delivery, DeliveryState.SENDING, delivery.attempts() + 1,
                 now.plusSeconds(LEASE_SECONDS), UUID.randomUUID().toString(), "");
             if (claimed != null) {
@@ -259,6 +271,7 @@ public class DeliveryService {
         return null;
     }
 
+    /** 只接受这次领取对应的回执，旧发送者晚到的结果不能覆盖新的状态。 */
     public synchronized void receipt(String id, Receipt receipt) {
         Delivery row = get(id);
         Checks.isTrue(receipt != null && validLease(row, receipt.lease()),
@@ -272,6 +285,7 @@ public class DeliveryService {
         Checks.isNotNull(saved, () -> new IllegalStateException("投递状态已变化"));
     }
 
+    /** 手动重试前重新核对版本和渠道，通过后从第一次尝试重新计数。 */
     public synchronized void retry(String id, long version) {
         Delivery delivery = get(id);
         Checks.isTrue(delivery.version() == version, () -> new IllegalStateException("投递状态已变化，请刷新"));
@@ -282,6 +296,7 @@ public class DeliveryService {
         Checks.isNotNull(saved, () -> new IllegalStateException("投递状态已变化"));
     }
 
+    /** 按接收平台的成功条件记回执，连接失败也走同一套重试处理。 */
     public void send(Delivery delivery) {
         Checks.isNotNull(delivery, "投递记录不能为空");
         try {
@@ -290,11 +305,13 @@ public class DeliveryService {
             }
             SendResult res = sender.sendDetailed(delivery.target(), delivery.id(), formatWebhookPayload(delivery));
             boolean ok = res.statusCode() >= 200 && res.statusCode() < 300;
+            // 有的平台 HTTP 返回成功，正文却提示消息被拒绝。
             String err = ok ? webhookResponseError(delivery.target(), res.body())
                 : "Webhook 返回 HTTP " + res.statusCode();
             receipt(delivery.id(), new Receipt(delivery.lease(), err == null, err == null ? "" : err));
         } catch (Exception e) {
             try {
+                // 记录失败时这条消息可能已被其他发送者接手，不能覆盖它的结果。
                 receipt(delivery.id(), new Receipt(delivery.lease(), false, "Webhook 连接失败或超时，请检查地址和接收服务"));
             } catch (RuntimeException ignored) {
                 log.debug("记录 Webhook 失败回执时租约已变更: {}", ignored.getMessage());
@@ -322,6 +339,7 @@ public class DeliveryService {
         executor.shutdownNow();
     }
 
+    /** 渠道关闭时取消排队中的通知，已经交给发送线程的等它自己报告结果。 */
     private void cancelDisabledOpenDeliveries(Settings next, Instant now) {
         for (Delivery delivery : outbox.openCandidates()) {
             if (!DeliveryOutboxStore.isChannelEnabled(delivery, next) && !DeliveryState.SENDING.is(delivery.state())) {
@@ -330,6 +348,7 @@ public class DeliveryService {
         }
     }
 
+    /** 每个渠道只接收它开启以后的结果，老任务不因新开通知被一股脑补发。 */
     private void enqueueResultItem(ResultInboxService.Item item, Settings config, boolean mobileAuto) {
         boolean needsAttention = ResultInboxService.needsAttention(item);
         String title = (needsAttention ? "需要处理 · " : "任务结果 · ") + item.title();
@@ -341,6 +360,7 @@ public class DeliveryService {
             enqueueRow(item.id(), item.revision(), DeliveryChannel.WEBHOOK, config.webhookUrl(), title, item.summary(),
                 item.state());
         }
+        // 手机还要带上会话和提醒类别，点开后才能直接找到对应任务。
         if (mobileAuto && !item.at().isBefore(config.mobileSince())) {
             String category = needsAttention ? MOBILE_CATEGORY_APPROVAL : MOBILE_CATEGORY_COMPLETED;
             enqueueRow(item.id(), item.revision(), DeliveryChannel.MOBILE, mobileTarget(category, item.sessionId()),
@@ -386,6 +406,7 @@ public class DeliveryService {
         }
     }
 
+    /** 成功提交的任务自己归还名额，没领到通知或提交失败时由这里归还。 */
     private boolean dispatchNextDelivery() {
         boolean handedOff = false;
         try {
@@ -399,6 +420,7 @@ public class DeliveryService {
         }
     }
 
+    /** 整个发送过程都算作数据目录正在使用，发送失败也得归还并发名额。 */
     private void executeDelivery(Delivery delivery) {
         try (DataMaintenance.Scope ignored = maintenance.activity()) {
             send(delivery);

@@ -76,6 +76,7 @@ public class MaintenanceController {
         return backups.verifyLatestBackup();
     }
 
+    /** 已有维护操作在运行时返回冲突，防止同时清理同一批数据。 */
     @PostMapping("/purge")
     public RetentionService.PurgeReport purge() {
         try {

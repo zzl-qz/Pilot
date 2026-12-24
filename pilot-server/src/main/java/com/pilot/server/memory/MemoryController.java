@@ -77,6 +77,7 @@ public class MemoryController {
         return memories.search(workspace, query, limit);
     }
 
+    /** 只列出当前工作区自动提炼的记忆，未启用索引时列表为空。 */
     @GetMapping("/episodic")
     public List<MemoryIndexStore.EpisodicMemory> listEpisodic(
         @RequestParam(name = "workspace", required = false) String workspace,
@@ -87,6 +88,7 @@ public class MemoryController {
             return List.of();
         }
         List<MemoryIndexStore.EpisodicMemory> items = indexStore.listMemories(resolved);
+        // 先按类型筛选再取前几条，免得其他类型占掉所需的名额。
         if (kind != null && !kind.isBlank()) {
             String normalizedKind = kind.strip().toLowerCase(Locale.ROOT);
             items = items.stream().filter(item -> normalizedKind.equals(item.kind())).toList();
@@ -97,6 +99,7 @@ public class MemoryController {
         return items;
     }
 
+    /** 删除只在指定工作区内生效，没找到时让页面知道记录已经不存在。 */
     @DeleteMapping("/episodic/{id}")
     public ResponseEntity<Void> deleteEpisodic(@PathVariable String id,
         @RequestParam(name = "workspace", required = false) String workspace) {
@@ -150,6 +153,7 @@ public class MemoryController {
         return ResponseEntity.noContent().build();
     }
 
+    /** 没选工作区时沿用默认目录，明确指定的路径则先检查能否访问。 */
     private Path resolveWorkspace(String rawWorkspace) {
         if (workspaces == null) return Path.of(memories.overview(rawWorkspace).workspace());
         String candidate = rawWorkspace;

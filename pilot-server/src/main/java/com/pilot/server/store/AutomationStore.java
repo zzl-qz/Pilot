@@ -73,6 +73,7 @@ public class AutomationStore {
             AutomationStore::mapRow, "读取待投递通知失败");
     }
 
+    /** 取最近插入的几条记录，内存和数据库都按新增顺序倒着读。 */
     public synchronized List<Document> latest(String kind, int limit) {
         if (store == null) {
             List<Document> rows = new ArrayList<>(list(kind));
@@ -85,6 +86,7 @@ public class AutomationStore {
         }, AutomationStore::mapRow, "读取最新记录失败");
     }
 
+    /** 编号只在各自的记录类型里查，避免不同类型的同名记录混在一起。 */
     public synchronized Optional<Document> get(String kind, String id) {
         if (store == null) {
             return Optional.ofNullable(memory.getOrDefault(kind, Map.of()).get(id));
@@ -101,12 +103,14 @@ public class AutomationStore {
         if (store == null) {
             Map<String, Document> bucket = memory.computeIfAbsent(kind, key -> new LinkedHashMap<>());
             Document old = bucket.get(id);
+            // 期望版本为零表示只能新增，其他值必须和现有版本一致。
             if (expected == 0 ? old != null : old == null || old.version() != expected) {
                 return false;
             }
             bucket.put(id, next);
             return true;
         }
+        // 两个请求同时新增同一个编号时，只让先写入的那一个成功。
         if (expected == 0) {
             return store.update("INSERT OR IGNORE INTO automation_documents(kind,id,version,payload) VALUES (?,?,1,?)",
                 q -> {
@@ -115,6 +119,7 @@ public class AutomationStore {
                     q.setString(3, payload);
                 }, "保存自动化记录失败") == 1;
         }
+        // 直接在更新语句里核对旧版本，查完到落笔之间也可能有别人写入。
         return store.update("UPDATE automation_documents SET version=?,payload=? WHERE kind=? AND id=? AND version=?",
             q -> {
                 q.setLong(1, expected + 1);

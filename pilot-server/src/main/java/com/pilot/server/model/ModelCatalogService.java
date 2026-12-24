@@ -59,6 +59,7 @@ public class ModelCatalogService {
         return scanLocalServices(LOCAL_SERVICES, LOCAL_SCAN_TIMEOUT);
     }
 
+    /** 同时查询几个本机模型服务，只返回能正常取到列表的那些。 */
     List<LocalModelService> scanLocalServices(List<LocalService> targets, Duration timeout) {
         if (targets == null || targets.isEmpty()) {
             return List.of();
@@ -66,9 +67,11 @@ public class ModelCatalogService {
         Duration effective = timeout == null || timeout.isNegative() || timeout.isZero() ? LOCAL_SCAN_TIMEOUT : timeout;
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<CompletableFuture<LocalModelService>> probes = new ArrayList<>();
+            // 先把查询都发出去，不让前一个服务的超时拖住其他服务。
             for (LocalService service : targets) {
                 probes.add(CompletableFuture.supplyAsync(() -> probeLocal(service, effective), executor));
             }
+            // 给网络超时留一点收尾时间，单个服务失败不影响其他结果。
             long waitMs = effective.toMillis() + FUTURE_TIMEOUT_BUFFER_MS;
             return probes.stream()
                 .map(probe -> probe.completeOnTimeout(null, waitMs, TimeUnit.MILLISECONDS)

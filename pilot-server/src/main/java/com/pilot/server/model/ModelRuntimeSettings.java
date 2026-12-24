@@ -154,6 +154,7 @@ public class ModelRuntimeSettings {
         return ModelRuntimeResolver.resolveProtocol(model, options, report, capabilities);
     }
 
+    /** 同一模型走不同协议可能接受不同参数，拒绝记录按连接分别保留一段时间。 */
     synchronized ModelParameterState parameters(ModelSettings.Snapshot model, String protocol) {
         String key =
             ReasoningEnvelope.source(URI.create(model.endpoint()), protocol, "", model.model(), model.apiKey());
@@ -170,6 +171,7 @@ public class ModelRuntimeSettings {
         return ModelRuntimeResolver.requestedEffort(options);
     }
 
+    /** 把真实调用遇到的拒绝记到对应的探测结果里，手动选本地工具时不用记。 */
     public boolean rejectNative(ModelSettings.Snapshot model, String protocol, boolean protocolRejected) {
         Options currentOptions = options(model);
         if (discovery == null || ModelProtocols.LOCAL.equals(currentOptions.webSearchMode())) {
@@ -225,12 +227,14 @@ public class ModelRuntimeSettings {
         Set<NativeCapability> capabilities = nativeCapabilities(model, options, report);
         Set<String> capabilityNames = capabilities.stream().map(Enum::name).collect(Collectors.toUnmodifiableSet());
         String source = ModelRuntimeResolver.resolveWebSearchSource(options, report, capabilities, searchPreference);
+        // 先确定这次实际使用的接口，再查它曾拒绝过哪些参数。
         String wire = protocol(model, options, report, capabilities);
         ModelParameterState state = parameters(model, wire);
 
         ModelProfile resolved =
             ModelRuntimeResolver.applyParameterState(ModelRuntimeResolver.resolveProfile(model, options), state);
         ModelAdapter adapter = new ModelAdapter(resolved.provider(), model.model(), wire, requestedEffort(options));
+        // 服务拒绝过推理参数时，不再向页面提供实际发不出去的选项。
         boolean refused = ModelRuntimeResolver.hasRejectedReasoningParameter(state);
         String effort = ModelRuntimeResolver.effectiveEffort(model.model(), adapter, options);
         return new View(model.model(), model.endpoint(), options, resolved, capabilityNames, source, report,
@@ -243,6 +247,7 @@ public class ModelRuntimeSettings {
     public synchronized View update(String expectedModel, String expectedEndpoint, Options options) {
         Checks.isNotNull(options, "缓存与计价配置不能为空");
         ModelSettings.Snapshot model = models.snapshot();
+        // 防止旧设置页把上一份模型的价格和缓存设置写给刚切换的新模型。
         Checks.isTrue(model.model().equals(expectedModel) && model.endpoint().equals(expectedEndpoint),
             "模型配置已变化，请刷新后再保存计价与缓存设置");
 
@@ -253,11 +258,13 @@ public class ModelRuntimeSettings {
             ModelRuntimeResolver.normalizeUnsupportedEffort(selected, model.model(), protocolName, options);
         ModelRuntimeResolver.resolveTimeouts(normalized, timeoutDefaults);
 
+        // 保存后清掉旧参数记录，让下一次请求按新设置重新判断。
         store.save(key(model), mapper.writeValueAsString(normalized));
         invalidateRouteParameters(model);
         return current();
     }
 
+    /** 读取设置时可以只看已有结果，需要验证时才发起网络请求。 */
     private ModelCapabilityDiscovery.Report capabilityReport(ModelSettings.Snapshot model, boolean probe) {
         if (discovery == null) {
             return null;
@@ -276,6 +283,7 @@ public class ModelRuntimeSettings {
         return ModelRuntimeResolver.filterSearchPreference(resolved, searchPreference);
     }
 
+    /** 模型可能用过多种协议，重设时把各个协议记住的请求参数一起清掉。 */
     private void invalidateRouteParameters(ModelSettings.Snapshot model) {
         URI endpoint = URI.create(model.endpoint());
         for (String protocol : ALL_PROTOCOLS) {

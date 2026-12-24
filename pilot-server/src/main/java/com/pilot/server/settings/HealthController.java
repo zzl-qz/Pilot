@@ -58,6 +58,7 @@ public class HealthController {
         this.sqliteStore = sqliteStore;
     }
 
+    /** 工作台可以据此区分服务在线、存储异常和本机可用的实际能力。 */
     @GetMapping
     public HealthResponse health(HttpServletRequest request) {
         ToolRegistry registry = toolRegistry.getIfAvailable();
@@ -77,6 +78,7 @@ public class HealthController {
         return health(null);
     }
 
+    /** 用活跃运行查询检查存储能否读取，未启用 SQLite 时不报故障。 */
     private StorageSnapshot probeStorage() {
         SqliteStore store = sqliteStore == null ? null : sqliteStore.getIfAvailable();
         if (store == null) {
@@ -124,6 +126,7 @@ public class HealthController {
         return stale;
     }
 
+    /** 本地从源码启动时，提醒用户当前页面可能还没包含最新前端改动。 */
     private static boolean computeFrontendStale() {
         if (!FrontendStartup.runningFromClasses()) {
             return false;
@@ -131,12 +134,14 @@ public class HealthController {
         Path workingDirectory = SourceLayout.workingDirectory();
         Path root = SourceLayout.frontendRoot(workingDirectory);
         Path staticSource = SourceLayout.staticSource(workingDirectory);
+        // 没有可比的目录时不猜测资源是否过期。
         if (root == null || staticSource == null) {
             return false;
         }
         Path source = SourceLayout.frontendDirectory(root).resolve("src");
         Path assets = staticSource.resolve("assets");
         try {
+            // 两边时间只差一点可能是文件系统的时间精度不同，留出误差范围。
             return newest(source) > newest(assets) + FRONTEND_STALE_TOLERANCE_MS;
         } catch (IOException | RuntimeException e) {
             return false;

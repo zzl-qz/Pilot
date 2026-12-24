@@ -98,6 +98,7 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
             return previous;
         }
         String cacheKey = key(target, hint);
+        // 验证名额用完时，当前对话仍可用 Pilot 工具，不排队等结果。
         if (closed || !slots.tryAcquire()) {
             return report(Report.UNKNOWN, "", Set.of(), "后台验证繁忙，当前使用 Pilot 工具", 0, 0, 0);
         }
@@ -107,6 +108,7 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
             slots.release();
             return report(Report.UNKNOWN, "", Set.of(), "后台验证繁忙", 0, 0, 0);
         }
+        // 先让后续请求看见正在检查，再把网络请求交给后台。
         cache.put(cacheKey, pending);
         executor.execute(() -> runProbe(cacheKey, target, hint, pending));
         return pending;
@@ -147,6 +149,7 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
         executor.shutdownNow();
     }
 
+    /** 探测和当前任务分开，只有仍在等待这次结果的记录才允许更新。 */
     private void runProbe(String cacheKey, ModelSettings.Snapshot target, String hint, Report pending) {
         try {
             Report result;
@@ -182,6 +185,7 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
         }
     }
 
+    /** 重启前还在检查的任务已经不在了，连同过期结果一起跳过。 */
     private void restoreCacheEntries(JsonNode entries) {
         for (var property : entries.properties()) {
             if (cache.size() >= MAX_ENTRIES) break;
@@ -191,6 +195,7 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
         }
     }
 
+    /** 缓存满了又没有能移走的记录，就先不启动新的检查。 */
     private boolean evictIfFull() {
         if (cache.size() < MAX_ENTRIES) {
             return true;
@@ -208,6 +213,7 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
             .map(Map.Entry::getKey).findFirst().orElse(null);
     }
 
+    /** 已验证、不支持和暂时无法判断的结果分别设置有效期，决定下次何时重新探测。 */
     private Report report(String state, String protocol, Set<NativeCapability> capabilities, String message,
         int requests, long input, long output) {
         long ttl = Report.VERIFIED.equals(state) ? VERIFIED_TTL_MS
@@ -221,6 +227,7 @@ public class ModelCapabilityDiscovery implements AutoCloseable {
             + MeteredModelClient.hash(target.apiKey() == null ? "" : target.apiKey()) + "\n" + hint);
     }
 
+    /** 只保存重启后还能用的结果，进行中的任务不能靠恢复缓存继续跑。 */
     private void persist() {
         try {
             Map<String, Report> saved = new LinkedHashMap<>();

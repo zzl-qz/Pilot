@@ -29,6 +29,7 @@ public class MaintenanceFilter extends OncePerRequestFilter {
         this.maintenance = Checks.isNotNull(dataDir, "dataDir 不能为空").maintenance();
     }
 
+    /** 维护接口需要自己检查或申请独占访问，不能先把自己算成正在访问数据的普通请求。 */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
@@ -39,6 +40,7 @@ public class MaintenanceFilter extends OncePerRequestFilter {
         };
     }
 
+    /** 拿不到访问许可时让客户端稍后重试，请求结束或抛错都要归还许可。 */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws IOException, ServletException {

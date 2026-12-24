@@ -190,12 +190,14 @@ public class ModelSettings {
         Snapshot before = current;
         String nextEndpoint = Texts.isBlank(endpoint) ? before.endpoint() : endpoint.strip();
         String nextModel = Texts.isBlank(model) ? before.model() : model.strip();
+        // 表单没填密钥时，只有同源地址能继续用旧值。
         String nextKey = clearApiKey ? "" : Texts.isBlank(apiKey)
             ? EndpointSecurity.sameOrigin(before.endpoint(), nextEndpoint) ? before.apiKey() : "" : apiKey.strip();
         requireHttpEndpoint(nextEndpoint);
 
         Snapshot next = new Snapshot(nextEndpoint, nextModel, nextKey, before.contextTokens(), before.maxOutputTokens(),
             before.childModel(), before.browserModel(), before.planningModel(), before.executionModel());
+        // 先存成功再通知正在用模型的组件，避免它们提前读到没保存的设置。
         save(next);
         current = next;
         notifyChange(before, next, "模型配置已保存，后台能力验证暂未启动");
@@ -278,6 +280,7 @@ public class ModelSettings {
         requireHttpEndpoint(nextEndpoint);
 
         String nextKey = Copies.trimmed(target.apiKey());
+        // 预设里的非正数按未指定处理，不能把模型可用空间设成零。
         Long context = target.contextTokens() != null && target.contextTokens() > 0 ? target.contextTokens() : null;
         Integer output =
             target.maxOutputTokens() != null && target.maxOutputTokens() > 0 ? target.maxOutputTokens() : null;
@@ -287,6 +290,7 @@ public class ModelSettings {
             Copies.trimmed(target.planningModel()), Copies.trimmed(target.executionModel()));
         save(next);
         current = next;
+        // 切模型的同时换掉容量限制，再让监听者开始验证新模型。
         ModelCapacity.activate(next.capacity());
         notifyChange(before, next, "模型预设已切换，后台能力验证暂未启动");
         log.info("模型配置已通过预设切换：model={} endpoint={} apiKey={}", next.model(), next.endpoint(),
@@ -294,6 +298,7 @@ public class ModelSettings {
         return next;
     }
 
+    /** 单个监听者出错也不能拦住其他监听者收到已经保存的配置。 */
     private void notifyChange(Snapshot before, Snapshot next, String failureWarning) {
         if (next.equals(before)) {
             return;
@@ -307,6 +312,7 @@ public class ModelSettings {
         }
     }
 
+    /** 要清除的选项也得写空值，否则重启后又会读到旧值。 */
     private void save(Snapshot next) {
         Map<String, String> values = new LinkedHashMap<>();
         values.put(KEY_ENDPOINT, next.endpoint());
@@ -322,10 +328,12 @@ public class ModelSettings {
         store.saveAll(values);
     }
 
+    /** 启动时用户保存过的设置优先，没配过的连接信息才使用默认值。 */
     private Snapshot restore(ModelProperties defaults) {
         String endpoint = store.find(KEY_ENDPOINT).orElse(defaults.endpoint());
         String model = store.find(KEY_MODEL).orElse(defaults.model());
         String apiKey = store.find(KEY_API_KEY).orElse(defaults.apiKey());
+        // 各阶段没指定独立模型时保留为空，由实际调用时决定用哪个模型。
         String child = store.find(KEY_CHILD).orElse("").strip();
         String browser = store.find(KEY_BROWSER).orElse("").strip();
         String planning = store.find(KEY_PLANNING).orElse("").strip();
@@ -334,12 +342,14 @@ public class ModelSettings {
 
         Snapshot restored = new Snapshot(endpoint, model, apiKey == null ? "" : apiKey, number(store.find(KEY_CONTEXT)),
             integer(store.find(KEY_OUTPUT)), child, browser, planning, execution);
+        // 第一轮任务就要用恢复后的容量，日志只记密钥有没有配置。
         ModelCapacity.activate(restored.capacity());
         log.info("模型配置：model={} endpoint={} apiKey={}", restored.model(), restored.endpoint(),
             restored.hasApiKey() ? "已配置" : "未配置（可在界面设置）");
         return restored;
     }
 
+    /** 除了检查地址能否解析，还要排除云主机元数据地址和非 HTTP 协议。 */
     private static void requireHttpEndpoint(String endpoint) {
         Checks.isNotBlank(endpoint, "模型端点不能为空");
         URI uri;
@@ -353,6 +363,7 @@ public class ModelSettings {
         Checks.isTrue("http".equals(scheme) || "https".equals(scheme), "模型端点必须是 http/https 地址：" + endpoint);
     }
 
+    /** 空值、坏数据和非正数都按未设限制处理。 */
     private static Long number(Optional<String> text) {
         if (text.isEmpty() || text.get().isBlank()) {
             return null;

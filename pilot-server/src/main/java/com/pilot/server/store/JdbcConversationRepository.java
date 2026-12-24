@@ -38,6 +38,7 @@ public class JdbcConversationRepository implements ConversationRepository {
         this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
     }
 
+    /** 按消息原来的次序读回对话，附件、图片位置和对应的工具调用一起还原。 */
     @Override
     public List<Message> load(String sessionId) {
         return store.query(
@@ -50,6 +51,7 @@ public class JdbcConversationRepository implements ConversationRepository {
             "读取对话记忆失败: " + sessionId);
     }
 
+    /** 对比新旧消息，从第一条不同的地方开始替换，前面的对话保持原样。 */
     @Override
     public void save(String sessionId, List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
@@ -74,6 +76,7 @@ public class JdbcConversationRepository implements ConversationRepository {
         }, "保存对话记忆失败: " + sessionId);
     }
 
+    /** 在写入所用的同一个事务里核对旧消息，防止比较完后历史又变了。 */
     private PrefixMatch matchExistingPrefix(Connection connection, String sessionId,
         List<SerializedRow> incoming) throws SQLException {
         try (PreparedStatement query = connection.prepareStatement(
@@ -86,6 +89,7 @@ public class JdbcConversationRepository implements ConversationRepository {
         }
     }
 
+    /** 遇到第一条不同的消息就停止延长公共部分，后面即使偶然相同也得重写。 */
     private static PrefixMatch countPrefixMatch(ResultSet rows, List<SerializedRow> incoming) throws SQLException {
         int existingCount = 0;
         int commonPrefix = 0;
@@ -101,6 +105,7 @@ public class JdbcConversationRepository implements ConversationRepository {
         return new PrefixMatch(existingCount, commonPrefix);
     }
 
+    /** 保留的条数正好等于最后一条要留下的序号，后面的旧记录才需要删。 */
     private void deleteSuffix(Connection connection, String sessionId, int existingCount, int commonPrefix)
         throws SQLException {
         if (commonPrefix >= existingCount) return;
@@ -115,10 +120,12 @@ public class JdbcConversationRepository implements ConversationRepository {
         });
     }
 
+    /** 只插入从分叉点开始的新消息，整批沿用同一个保存时间。 */
     private void appendTail(Connection connection, String sessionId, List<SerializedRow> incoming,
         int commonPrefix, String now) throws SQLException {
         if (commonPrefix >= incoming.size()) return;
         List<SqliteStore.Binder> tail = new ArrayList<>(incoming.size() - commonPrefix);
+        // 公共部分按条数计算，正好是新列表里第一条要写入的下标。
         for (int i = commonPrefix; i < incoming.size(); i++) {
             SerializedRow row = incoming.get(i);
             tail.add(statement -> {
@@ -134,6 +141,7 @@ public class JdbcConversationRepository implements ConversationRepository {
                 statement.setString(10, now);
             });
         }
+        // 所有尾部消息都绑定好参数，再放在当前事务里一起写。
         store.batch(connection, "INSERT INTO conversation_messages "
             + "(session_id, seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content, created_at) "
             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", tail);
@@ -145,16 +153,19 @@ public class JdbcConversationRepository implements ConversationRepository {
             statement -> statement.setString(1, sessionId), "删除对话记忆失败: " + sessionId);
     }
 
+    /** 写入前把每条消息整理成能直接和旧行比较的样子。 */
     private List<SerializedRow> serializeRows(List<Message> messages) {
         List<SerializedRow> rows = new ArrayList<>(messages.size());
         for (int i = 0; i < messages.size(); i++) {
             Message message = messages.get(i);
+            // 没有工具、附件或图片时用空值表示，避免空数组和空值被误判成内容变化。
             String toolCalls = message.toolCalls().isEmpty() ? null : mapper.writeValueAsString(message.toolCalls());
             String attachments =
                 message.attachments().isEmpty() ? null : mapper.writeValueAsString(message.attachments());
             String imagePositions =
                 message.imagePositions().isEmpty() ? null : mapper.writeValueAsString(message.imagePositions());
             String reasoning = message.reasoningContent().isBlank() ? null : message.reasoningContent();
+            // 列表从零开始，库里的消息序号从一开始。
             rows.add(new SerializedRow(i + 1, message.role(), message.content(), toolCalls, message.toolCallId(),
                 attachments, imagePositions, reasoning));
         }
@@ -204,6 +215,7 @@ public class JdbcConversationRepository implements ConversationRepository {
             this.reasoning = reasoning;
         }
 
+        /** 判断历史消息能否原样保留时还要对比附件、图片位置和推理内容，光看正文不够。 */
         boolean matches(ResultSet rows) throws SQLException {
             return rows.getInt(1) == seq && Objects.equals(rows.getString(2), role)
                 && Objects.equals(rows.getString(3), content) && Objects.equals(rows.getString(4), toolCalls)

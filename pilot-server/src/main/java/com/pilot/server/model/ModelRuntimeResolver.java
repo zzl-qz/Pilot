@@ -57,6 +57,7 @@ final class ModelRuntimeResolver {
             options.cacheTtl(), options.instructionMessages(), options.streamUsage(), options.compactionMode(),
             options.pricing());
 
+        // 用户填的提供商和实际域名都要看，避免把明确不匹配的协议发到官方接口。
         String host = endpoint.getHost();
         boolean anthropicHost = ModelProfile.HOST_ANTHROPIC.equalsIgnoreCase(host);
         boolean openaiHost = ModelProfile.HOST_OPENAI.equalsIgnoreCase(host);
@@ -77,10 +78,12 @@ final class ModelRuntimeResolver {
         if (mode != null && !ModelProtocols.AUTO.equals(mode)) {
             return mode;
         }
+        // 自动选择时先看这类服务是否需要探测，否则直接使用本地工具。
         String provider = resolveProfile(model, options).provider();
         if (!DISCOVERY_PROVIDERS.contains(provider)) {
             return ModelProtocols.LOCAL;
         }
+        // 用户填了完整接口路径时，优先按路径判断要试哪种协议。
         String protocol = endpointProtocol(model);
         if (!protocol.isBlank()) {
             return protocol;
@@ -99,6 +102,7 @@ final class ModelRuntimeResolver {
 
     /** 从端点路径后缀推断显式指定的接口协议 */
     static String endpointProtocol(ModelSettings.Snapshot model) {
+        // 比对前先去掉末尾斜杠，避免同一个接口被识别成两种情况。
         String path = stripTrailingSlashes(URI.create(model.endpoint()).getPath());
         if (path.endsWith("/chat/completions")) {
             return ModelProtocols.CHAT_COMPLETIONS;
@@ -109,6 +113,7 @@ final class ModelRuntimeResolver {
         if (path.endsWith("/messages") || path.endsWith("/anthropic") || path.endsWith("/anthropic/v1")) {
             return ModelProtocols.ANTHROPIC_MESSAGES;
         }
+        // Gemini 的方法名跟在模型名后面，流式和普通请求都要认。
         if (path.contains(":generateContent") || path.contains(":streamGenerateContent")) {
             return ModelProtocols.GEMINI_GENERATE_CONTENT;
         }
@@ -122,6 +127,7 @@ final class ModelRuntimeResolver {
         if (mode != null && !ModelProtocols.LOCAL.equals(mode) && !ModelProtocols.AUTO.equals(mode)) {
             return mode;
         }
+        // 具体接口路径比之前探测到的协议更能说明用户准备怎么调用。
         String route = endpointProtocol(model);
         if (!route.isBlank()) {
             return route;
@@ -129,6 +135,7 @@ final class ModelRuntimeResolver {
         if (report != null && !report.protocol().isBlank()) {
             return report.protocol();
         }
+        // 没有指定接口和验证结果时，再按提供商、模型和能力选择。
         String provider = resolveProfile(model, options).provider();
         if (ModelProfile.PROVIDER_OPENAI.equals(provider)
             && ModelProfile.HOST_OPENAI.equalsIgnoreCase(URI.create(model.endpoint()).getHost())
@@ -151,12 +158,14 @@ final class ModelRuntimeResolver {
         if (ModelProtocols.LOCAL.equals(mode)) {
             return Set.of();
         }
+        // 用户明确选择原生搜索协议时按选择处理，自动模式另行判断。
         if (ModelProtocols.OPENAI_RESPONSES.equals(mode) || ModelProtocols.ANTHROPIC_MESSAGES.equals(mode)) {
             return Set.of(NativeCapability.WEB_SEARCH);
         }
         if (!ModelProtocols.AUTO.equals(mode)) {
             return Set.of();
         }
+        // 兼容接口也可能使用同名模型，不能只凭模型名认定搜索可用。
         URI endpoint = URI.create(model.endpoint());
         String host = endpoint.getHost() == null ? "" : endpoint.getHost().toLowerCase(Locale.ROOT);
         if (ModelProfile.HOST_OPENAI.equals(host)
@@ -189,6 +198,7 @@ final class ModelRuntimeResolver {
         if (ModelProtocols.GEMINI_GENERATE_CONTENT.equals(mode)) {
             return true;
         }
+        // 已经明确选择其他协议时，不再根据模型名或地址猜测。
         if (ModelProtocols.OPENAI_RESPONSES.equals(mode) || ModelProtocols.ANTHROPIC_MESSAGES.equals(mode)) {
             return false;
         }
@@ -240,6 +250,7 @@ final class ModelRuntimeResolver {
         RequestTimeouts base = resolveTimeouts(options, defaults);
         long total = base.totalSeconds();
         long interEvent = base.idleSeconds();
+        // 用户设置过空闲超时就照此计算，零表示只受总时长限制。
         if (options.idleTimeoutSeconds() != null) {
             long firstEvent = options.idleTimeoutSeconds() == 0 ? total : Math.min(options.idleTimeoutSeconds(), total);
             long heartbeat =
@@ -249,6 +260,7 @@ final class ModelRuntimeResolver {
         if (defaults.idleSeconds() == 0) {
             return new StreamTimeouts(total, total, total, total);
         }
+        // 推理模型开头可能沉默很久，单独给第一次输出留时间。
         String mode = options.thinkingMode() == null ? "" : options.thinkingMode().strip().toLowerCase(Locale.ROOT);
         boolean thinkingActive = "enabled".equals(mode) || "adaptive".equals(mode);
         long modelFloor = ProviderStreamSupport.defaultFirstEventSeconds(model == null ? "" : model.model(),
@@ -270,6 +282,7 @@ final class ModelRuntimeResolver {
     /** 结合实际协议与适配器能力解析展示给前端的生效思考强度 */
     static String effectiveEffort(String model, ModelAdapter adapter, Options options) {
         String wire = adapter.protocol();
+        // 设置页要显示实际启用的强度，各家接口对关闭思考的表示不同。
         if (ModelProtocols.GEMINI_GENERATE_CONTENT.equals(wire)) {
             if ("off".equals(options.thinkingMode()) || "none".equals(options.thinkingMode())) {
                 return "off";
@@ -286,6 +299,7 @@ final class ModelRuntimeResolver {
             }
             return actual.effort().isBlank() ? "auto" : actual.effort();
         }
+        // OpenAI 的 Responses 可能自动补上默认强度，展示时也要和发出的值一致。
         if (!ModelProtocols.OPENAI_RESPONSES.equals(wire) || !requestedEffort(options).isBlank()
             || !ModelProfile.PROVIDER_OPENAI.equals(adapter.provider())) {
             return adapter.effectiveEffort();
@@ -319,9 +333,11 @@ final class ModelRuntimeResolver {
             default -> capabilities.contains(NativeCapability.WEB_SEARCH) ? "按官方端点与模型能力目录自动识别"
                 : "原生能力未知或未确认，回退 Pilot 本地搜索";
         };
+        // 有实际探测结果时，用它解释这次选择，别只显示模型目录的推断。
         if (report != null) {
             source = report.message();
         }
+        // 最终如果优先使用自配搜索，提示也跟着改，免得页面说的和实际用的不同。
         if (searchPreference != null && searchPreference.preferPilotSearch()) {
             source = "已在「设置 → 搜索」开启优先使用 Pilot 自配置搜索";
         }

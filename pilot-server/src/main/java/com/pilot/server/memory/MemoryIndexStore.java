@@ -47,6 +47,7 @@ public class MemoryIndexStore {
 
     public record EpisodicMemory(String id, String projectKey, String sessionId, String kind, String title,
         String content, List<String> tags, int occurrences, Instant updatedAt) {
+        /** 兼容没填类型和时间的记录，第一次写入也算出现过一次。 */
         public EpisodicMemory {
             kind = kind == null || kind.isBlank() ? TYPE_FINDING : kind.strip().toLowerCase(Locale.ROOT);
             title = Copies.trimmed(title);
@@ -60,6 +61,7 @@ public class MemoryIndexStore {
     public record WorkflowPattern(String id, String projectKey, String fingerprint, String slug, String title,
         List<String> toolSequence, List<String> sampleCommands, List<String> sampleGoals, List<String> sessionIds,
         List<String> pitfalls, String skillPath, Instant updatedAt) {
+        /** 保存当时的命令、目标和踩坑记录，后面修改原列表不会影响这份样本。 */
         public WorkflowPattern {
             toolSequence = Copies.list(toolSequence);
             sampleCommands = Copies.list(sampleCommands);
@@ -107,6 +109,7 @@ public class MemoryIndexStore {
         String suffix = memorySuffix(projectKey, normalizedKind, cleanTitle);
         String prefixedId = projectKey + ":" + suffix;
 
+        // 两个会话可能同时记下同一条发现，版本冲突就重新读次数再累加。
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
             Optional<AutomationStore.Document> existingDoc = store.get(MEMORY_KIND, prefixedId);
             Optional<AutomationStore.Document> legacyDoc =
@@ -121,6 +124,7 @@ public class MemoryIndexStore {
                 backoffOrFail(MEMORY_KIND, prefixedId, attempt);
                 continue;
             }
+            // 新记录写成功后才删旧版记录，避免迁移失败时两份都没了。
             cleanupLegacyMemory(legacyDoc);
             if (previous == null) evictExcessMemories(workspace, prefixedId);
             return next;
@@ -163,6 +167,7 @@ public class MemoryIndexStore {
         String cleanId = Checks.isNotBlank(memoryId, "记忆 id 不能为空");
         String projectKey = MemoryStore.projectKey(workspace);
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
+            // 每次重试都要按项目重新取版本，不能拿旧版本去删刚更新过的记忆。
             Optional<AutomationStore.Document> target = findScopedMemory(projectKey, cleanId);
             if (target.isEmpty()) {
                 return false;
@@ -180,11 +185,13 @@ public class MemoryIndexStore {
     public WorkflowPattern upsertWorkflow(Path workspace, WorkflowObservation observation) {
         Checks.isNotNull(observation, "工作流观察记录不能为空");
         String projectKey = MemoryStore.projectKey(workspace);
+        // 相同的操作顺序出现在不同项目时，分开统计。
         String id = "wf_" + Sha256.hex(projectKey + "\0" + observation.fingerprint()).substring(0, 20);
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
             Optional<AutomationStore.Document> existingDoc = store.get(WORKFLOW_KIND, id);
             long version = existingDoc.map(AutomationStore.Document::version).orElse(0L);
             WorkflowPattern existing = existingDoc.map(this::readWorkflow).orElse(null);
+            // 另一会话可能刚补了命令样本，要跟最新记录合并后再写。
             WorkflowPattern next = mergeWorkflow(id, projectKey, existing, observation);
             if (store.put(WORKFLOW_KIND, id, version, mapper.writeValueAsString(next))) {
                 return next;
@@ -198,10 +205,12 @@ public class MemoryIndexStore {
     public void markWorkflowSkill(WorkflowPattern pattern, String skillPath) {
         Checks.isNotNull(pattern, "工作流模式不能为空");
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
+            // 生成技能期间记录可能被删掉了，不能凭旧数据把它建回来。
             Optional<AutomationStore.Document> existingDoc = store.get(WORKFLOW_KIND, pattern.id());
             if (existingDoc.isEmpty()) {
                 return;
             }
+            // 只补上生成的技能路径，保留这段时间新收到的样本。
             WorkflowPattern current = readWorkflow(existingDoc.get());
             WorkflowPattern base = current == null ? pattern : current;
             WorkflowPattern updated = new WorkflowPattern(base.id(), base.projectKey(), base.fingerprint(), base.slug(),
@@ -232,6 +241,7 @@ public class MemoryIndexStore {
         return MemorySearchRanker.tokenizeQuery(query);
     }
 
+    /** 只淘汰当前项目超出的部分，刚写入的这条先留下。 */
     private void evictExcessMemories(Path workspace, String keepId) {
         List<EpisodicMemory> all = listMemories(workspace);
         if (all.size() <= MAX_MEMORIES_PER_PROJECT) {
@@ -244,10 +254,12 @@ public class MemoryIndexStore {
                 evictable.add(mem);
             }
         }
+        // 先删保留分低的，同分时删更早更新的。
         evictable.sort(Comparator.comparingInt((EpisodicMemory mem) -> MemorySearchRanker.retentionScore(mem, now))
             .thenComparing(EpisodicMemory::updatedAt));
         int toRemove = all.size() - MAX_MEMORIES_PER_PROJECT;
         for (int i = 0; i < toRemove && i < evictable.size(); i++) {
+            // 某条刚被其他会话改过或删掉时，不要连累这次新记忆写入。
             try {
                 deleteMemory(workspace, evictable.get(i).id());
             } catch (RuntimeException e) {
@@ -256,12 +268,14 @@ public class MemoryIndexStore {
         }
     }
 
+    /** 合并同一流程的样本，同一会话里跑了多次也只算一个会话。 */
     private WorkflowPattern mergeWorkflow(String id, String projectKey, WorkflowPattern existing,
         WorkflowObservation observation) {
         LinkedHashSet<String> sessions = new LinkedHashSet<>(existing == null ? List.of() : existing.sessionIds());
         if (observation.sessionId() != null && !observation.sessionId().isBlank()) {
             sessions.add(observation.sessionId().strip());
         }
+        // 命令和目标各留几种不同的例子，重复内容不占名额。
         LinkedHashSet<String> mergedCommands =
             new LinkedHashSet<>(existing == null ? List.of() : existing.sampleCommands());
         for (String cmd : observation.commands()) {
@@ -279,6 +293,7 @@ public class MemoryIndexStore {
                 mergedPitfalls.add(MemorySearchRanker.clip(pitfall, 200));
             }
         }
+        // 流程已经生成过技能时保留原路径，方便下次更新原文件。
         String skillPath = existing == null ? "" : existing.skillPath();
         return new WorkflowPattern(id, projectKey, observation.fingerprint(),
             existing == null ? observation.slug() : existing.slug(),
@@ -287,6 +302,7 @@ public class MemoryIndexStore {
             boundTail(mergedPitfalls, MAX_WORKFLOW_PITFALLS), skillPath, Instant.now());
     }
 
+    /** 旧编号可能在不同项目中重复，读取旧记忆时再核对一次项目归属。 */
     private Optional<AutomationStore.Document> findLegacyMemory(String projectKey, String legacyId) {
         return store.get(MEMORY_KIND, legacyId).filter(doc -> {
             EpisodicMemory parsed = readMemory(doc);
@@ -294,6 +310,7 @@ public class MemoryIndexStore {
         });
     }
 
+    /** 迁移后只清掉读过的那个版本，别误删其他会话刚补的数据。 */
     private void cleanupLegacyMemory(Optional<AutomationStore.Document> legacyDoc) {
         if (legacyDoc.isEmpty()) {
             return;
@@ -304,6 +321,7 @@ public class MemoryIndexStore {
         }
     }
 
+    /** 同时支持带项目前缀的新编号和旧的短编号。 */
     private Optional<AutomationStore.Document> findScopedMemory(String projectKey, String cleanId) {
         String prefix = projectKey + ":";
         if (cleanId.startsWith(prefix)) {
@@ -312,9 +330,11 @@ public class MemoryIndexStore {
                 return parsed == null || projectKey.equals(parsed.projectKey());
             });
         }
+        // 带了其他项目的前缀就到此为止，不能再当作旧编号去查。
         if (cleanId.indexOf(':') >= 0) {
             return Optional.empty();
         }
+        // 旧页面传来的短编号可能已迁移，优先查新位置。
         Optional<AutomationStore.Document> prefixed = store.get(MEMORY_KIND, prefix + cleanId);
         if (prefixed.isPresent()) {
             return prefixed;
@@ -322,6 +342,7 @@ public class MemoryIndexStore {
         return findLegacyMemory(projectKey, cleanId);
     }
 
+    /** 版本冲突时逐次延长等待，重试用完或线程被中断就明确报错。 */
     private void backoffOrFail(String kind, String id, int attempt) {
         if (attempt >= MAX_CONFLICT_RETRIES) {
             throw new IllegalStateException("记忆索引并发更新冲突（" + kind + "/" + id + "），已重试 " + MAX_CONFLICT_RETRIES + " 次");

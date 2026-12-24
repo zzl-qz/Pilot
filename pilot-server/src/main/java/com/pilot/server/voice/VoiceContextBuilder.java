@@ -63,9 +63,11 @@ public final class VoiceContextBuilder {
         List<String> cleanTerms = normalizeTerms(terms);
         String recent = sanitizeSegment(recentContext, MAX_RECENT_CONTEXT_CHARS);
         String cursor = sanitizeSegment(cursorText, MAX_CURSOR_TEXT_CHARS);
+        // 有术语或上下文时给它们留出位置，只有用户提示词时才能用满总长度。
         boolean hasContext = !cleanTerms.isEmpty() || !recent.isEmpty() || !cursor.isEmpty();
         String explicit = sanitizeSegment(explicitPrompt, hasContext ? MAX_EXPLICIT_SHARED_CHARS : MAX_PROMPT_CHARS);
 
+        // 超长时从末尾截断，所以先放用户指定的提示词和术语，再补上下文。
         List<String> parts = new ArrayList<>(4);
         if (!explicit.isEmpty()) {
             parts.add(explicit);
@@ -108,6 +110,7 @@ public final class VoiceContextBuilder {
         return VoiceGlossaryCorrector.apply(rawText, terms);
     }
 
+    /** 整理转写时要特别留意的术语，保留第一次出现时的顺序和大小写。 */
     static List<String> normalizeTerms(List<String> rawItems) {
         if (rawItems == null || rawItems.isEmpty()) {
             return List.of();
@@ -121,10 +124,12 @@ public final class VoiceContextBuilder {
             if (cleaned.isEmpty()) {
                 continue;
             }
+            // 粘贴的是文件路径时只留下文件名，转写提示里用不着父目录。
             String candidate = extractBasename(cleaned);
             if (candidate.isEmpty()) {
                 continue;
             }
+            // 大小写不同仍算同一项，真正纠正转写结果时还要用到原来的拼法。
             unique.putIfAbsent(candidate.toLowerCase(Locale.ROOT), candidate);
             if (unique.size() >= MAX_TERMS) {
                 break;
@@ -133,6 +138,7 @@ public final class VoiceContextBuilder {
         return List.copyOf(unique.values());
     }
 
+    /** 读取术语数组里的各项，允许术语本身含有逗号和引号。 */
     private static List<String> parseJsonStringArray(String json) {
         List<String> items = new ArrayList<>();
         StringBuilder current = new StringBuilder();
@@ -140,6 +146,7 @@ public final class VoiceContextBuilder {
         boolean escaped = false;
         for (int i = 1; i < json.length() - 1; i++) {
             char ch = json.charAt(i);
+            // 反斜杠后面的引号属于术语内容，不能提前结束这一项。
             if (escaped) {
                 current.append(ch);
                 escaped = false;
@@ -154,6 +161,7 @@ public final class VoiceContextBuilder {
                 current.append(ch);
             }
         }
+        // 最后一项后面没有逗号，循环退出后再补上它。
         if (!current.isEmpty()) {
             items.add(current.toString());
         }
@@ -168,6 +176,7 @@ public final class VoiceContextBuilder {
         return value;
     }
 
+    /** 在长度范围内尽量放下完整的术语，避免只把半个名字交给转写服务。 */
     private static String formatTermsSection(List<String> terms) {
         if (terms.isEmpty()) {
             return "";
@@ -175,6 +184,7 @@ public final class VoiceContextBuilder {
         StringBuilder sb = new StringBuilder("Terms: ");
         boolean first = true;
         for (String term : terms) {
+            // 从第二个术语开始，前面的逗号和空格也要占两个位置。
             int nextLen = sb.length() + (first ? 0 : 2) + term.length();
             if (nextLen > MAX_TERMS_SECTION_CHARS) {
                 break;
@@ -185,9 +195,11 @@ public final class VoiceContextBuilder {
             sb.append(term);
             first = false;
         }
+        // 一个词都放不下时连标题也省掉。
         return first ? "" : sb.toString();
     }
 
+    /** 从上下文里找文件名、驼峰和下划线命名的标识符，帮助还原代码里的拼写。 */
     private static void extractIdentifiers(String text, List<String> out) {
         String safe = sanitizeSegment(text, MAX_PROMPT_CHARS);
         if (safe.isEmpty()) {
@@ -205,6 +217,7 @@ public final class VoiceContextBuilder {
         }
     }
 
+    /** 先去除上下文里常见的密钥和网址凭据，再压成一行并限制长度。 */
     private static String sanitizeSegment(String raw, int maxChars) {
         if (raw == null || raw.isBlank() || maxChars <= 0) {
             return "";
@@ -218,6 +231,7 @@ public final class VoiceContextBuilder {
         return truncateClean(text, maxChars);
     }
 
+    /** 截断位置附近有空格就退到词尾，避免截断单词，也避免为此丢掉太多文字。 */
     private static String truncateClean(String text, int maxChars) {
         if (text.length() <= maxChars) {
             return text;

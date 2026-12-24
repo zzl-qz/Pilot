@@ -61,6 +61,7 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
         }
     }
 
+    /** 有来源就先预览，已有预览编号就按选择安装，不能在多个候选里替用户猜一个。 */
     private String executeChecked(Args args) {
         String action = args == null ? null : args.action();
         if (action == null || !VALID_ACTIONS.contains(action)) return "ERROR: action 必须是 inspect 或 install";
@@ -68,6 +69,7 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
         if (scope != null && !VALID_SCOPES.contains(scope)) return "ERROR: scope 必须是 project 或 user";
         String source = args.source();
         String token = args.token();
+        // 从来源开始一次新预览，或凭编号继续上次的选择，两者同时给会分不清要装哪一批。
         if ((source == null) == (token == null)) return "ERROR: 请提供 source 或 token，不能同时提供";
         List<String> names = args.names() == null ? new ArrayList<>() : new ArrayList<>(args.names());
         if (names.stream().anyMatch(name -> name == null || name.isBlank())) return "ERROR: names 必须是非空技能名列表";
@@ -83,6 +85,7 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
                 return "ERROR: " + mapper.writeValueAsString(
                     Map.of("status", "no_valid_skills", "preview", preview, "message", "未找到可安装的技能，请检查链接和候选的校验原因。"));
             }
+            // 用户没点名时，只有整个列表恰好一项且它可用，才可以直接接着安装。
             if ("inspect".equals(action)
                 || (names.isEmpty() && (preview.candidates().size() != 1 || !preview.candidates().getFirst().valid()))) {
                 return mapper.writeValueAsString(
@@ -94,12 +97,14 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
             return "ERROR: inspect 需要 source；已有 token 可直接选择 names 安装";
         }
 
+        // 默认只装到当前项目，明确要求用户范围时才让其他项目也能用。
         boolean project = !"user".equals(scope);
         SkillInstallService.InstallResult installed = installer.install(token, names.stream().distinct().toList(),
             project, workspace, Boolean.TRUE.equals(args.overwrite()));
         SkillCatalog catalog = skills.catalogFor(workspace);
         Path root = (project ? skills.projectRootFor(workspace) : skills.userRootOf()).toAbsolutePath().normalize();
 
+        // 逐项核对安装后的目录和技能列表，文件已经写入也可能还无法加载。
         List<Map<String, Object>> results = new ArrayList<>();
         boolean anyInstalled = false;
         for (SkillInstallService.Outcome outcome : installed.results()) {
@@ -111,6 +116,7 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
         return anyInstalled ? response : "ERROR: " + response;
     }
 
+    /** 工具传入的本地路径要受当前工作区约束，远程链接另走下载检查。 */
     private String resolveSource(String source) {
         String lower = source.strip().toLowerCase(Locale.ROOT);
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
@@ -122,6 +128,7 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
         return new PathValidator(Path.of(workspace)).resolve(source).toString();
     }
 
+    /** 分开报告文件有没有装好、当前会话实际能不能用上。 */
     private static Map<String, Object> buildOutcomeMap(SkillInstallService.Outcome outcome, SkillCatalog catalog,
         Path root) {
         Map<String, Object> result = new LinkedHashMap<>();
@@ -130,11 +137,13 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
         if (outcome.reason() != null) result.put("reason", outcome.reason());
         if (!"installed".equals(outcome.status())) return result;
         Path directory = root.resolve(outcome.name());
+        // 同名技能可能来自不同目录，要确认实际加载的是这次安装的那份。
         boolean available = catalog.find(outcome.name())
             .map(skill -> skill.manifest().directory().equals(directory)).orElse(false);
         result.put("directory", directory.toString());
         result.put("available", available);
         if (available) return result;
+        // 有校验错误先给具体原因，否则提示用户检查同名项目技能。
         result.put("reason",
             catalog.invalid().stream().filter(problem -> problem.name().equals(outcome.name()))
                 .map(SkillProblem::reason).findFirst()

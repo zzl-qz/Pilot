@@ -90,6 +90,7 @@ class RestoreService {
         this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
     }
 
+    /** 恢复前先核对备份、目标路径和剩余空间，列出还需要用户单独提供的工作区。 */
     Plan preflight(Path backup, Options options) throws IOException {
         Checks.isNotNull(backup, "backup 不能为空");
         Checks.isNotNull(options, "options 不能为空");
@@ -97,8 +98,10 @@ class RestoreService {
         JsonNode manifest = BackupManifest.readPublished(source, mapper);
         BackupManifest.Check check = BackupManifest.verify(source, manifest);
         Checks.isTrue(check.valid(), () -> new IOException(String.join("；", check.getFailures())));
+        // 只有文件的备份可以单独校验，但不足以恢复整个实例。
         Checks.isTrue(Files.isRegularFile(source.resolve(BackupManifest.DATABASE), LinkOption.NOFOLLOW_LINKS),
             () -> new IOException("此备份只含文件，恢复实例需要 SQLite 数据库"));
+        // 分别找出数据、数据库和附件要落到的位置，它们不一定在同一块盘。
         Path data = DataDirectoryLock.canonical(options.getData());
         String originalRoot = manifest.path("dataDir").asText("");
         String oldDatabase = manifest.path("databaseSource").asText("");
@@ -115,6 +118,7 @@ class RestoreService {
 
         List<String> notices = new ArrayList<>();
         manifest.path("excludedData").forEach(node -> notices.add("清单排除项：" + node.asText()));
+        // 把旧地址和新地址配成对，后面还要用它们重写历史消息里的路径。
         Map<String, Path> mappings = new LinkedHashMap<>();
         mappings.put(originalRoot, data);
         mappings.put(oldAttachments, attachments);
@@ -132,6 +136,7 @@ class RestoreService {
         return plan;
     }
 
+    /** 预检后再加锁复查，所有文件准备好才把旧数据换下来。 */
     Result restore(Path backup, Options options) throws IOException {
         Plan initial = preflight(backup, options);
         try (var lock = DataDirectoryLock.acquire(initial.getData(), initial.getDatabase(), initial.getAttachments())) {
@@ -185,12 +190,14 @@ class RestoreService {
         }
     }
 
+    /** 原来的备份目录也要带到新数据目录，不能恢复一次就把其他备份弄丢。 */
     static void copyTree(Path from, Path to) throws IOException {
         if (!Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS)) return;
         List<Path> entries;
         try (var files = Files.walk(from)) {
             entries = files.toList();
         }
+        // 按原来的相对位置复制，遇到链接只复制链接本身。
         for (Path file : entries) {
             Path target = to.resolve(from.relativize(file));
             if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -201,6 +208,7 @@ class RestoreService {
         }
     }
 
+    /** 外置库的旧日志也要一同移走，不能让新库读到上一个库的记录。 */
     private static void appendOutsideDatabaseSteps(Plan plan, boolean databaseOutside, Path stagedDatabase, String id,
         List<RestoreSwap.Step> steps) throws IOException {
         if (!databaseOutside) return;
@@ -213,6 +221,7 @@ class RestoreService {
         steps.add(new RestoreSwap.Step(plan.getDatabase(), stagedDatabase, oldDatabase));
     }
 
+    /** 放在数据目录外的附件无法跟着主目录一起移动，要单独安排替换和回滚位置。 */
     private static void appendOutsideAttachmentStep(Plan plan, boolean attachmentsOutside, Path stagedAttachments,
         String id, List<RestoreSwap.Step> steps) throws IOException {
         if (!attachmentsOutside) return;
@@ -221,6 +230,7 @@ class RestoreService {
         steps.add(new RestoreSwap.Step(plan.getAttachments(), stagedAttachments, oldAttachments));
     }
 
+    /** 只有切换日志已清除，才能放心删掉回滚可能用到的文件。 */
     private static void cleanupStagingIfReady(RestoreSwap swap, List<Path> staging) {
         try {
             swap.requireReady();
@@ -237,6 +247,7 @@ class RestoreService {
         BackupManifest.deleteTree(path);
     }
 
+    /** 在副本里改路径，改完再确认消息能从新位置找到附件。 */
     private void migrate(Plan plan, Path data, Path database, Path attachments) throws IOException {
         SqliteStore sqlite = new SqliteStore(database);
         try (var connection = sqlite.open()) {
@@ -251,6 +262,7 @@ class RestoreService {
         BackupDatabase.check(database, attachments, plan.getAttachments().toString(), mapper);
     }
 
+    /** 原来就在数据目录下的内容可以跟着搬，外置路径要让用户明确指定。 */
     private static Path target(Path explicit, Path data, String originalRoot, String original, String fallback,
         String option) throws IOException {
         if (explicit != null) {
@@ -265,6 +277,7 @@ class RestoreService {
         return data.resolve(BackupManifest.relative(relative));
     }
 
+    /** 逐个排除目录重叠，避免移走旧数据时顺带移走恢复来源或其他目标。 */
     private static void checkTargets(Path data, Path database, Path attachments, Path source) throws IOException {
         Path backups = data.resolve("backups");
         Checks.isTrue(
@@ -287,6 +300,7 @@ class RestoreService {
         return DataDirectoryLock.control(path).resolve("previous-" + id).resolve(path.getFileName());
     }
 
+    /** 单独安置数据库和附件，其他文件不能占用备份和维护专用的目录。 */
     private static Path payloadTarget(Plan plan, Path data, Path database, Path attachments, Path relative)
         throws IOException {
         if (relative.equals(Path.of(BackupManifest.DATABASE))) {
@@ -300,6 +314,7 @@ class RestoreService {
         return data.resolve(relative);
     }
 
+    /** 预检到复制之间文件还可能变化，复制后再按清单检查实际写出的内容。 */
     private static void copyPayload(Plan plan, Path data, Path database, Path attachments, Path bundles)
         throws IOException {
         for (JsonNode item : plan.getManifest().path("files")) {
@@ -316,6 +331,7 @@ class RestoreService {
         }
     }
 
+    /** 各个目标可能分属不同磁盘，空间够不够要按盘算。 */
     private static void checkSpace(Plan plan, Path data, Path database, Path attachments) throws IOException {
         Map<FileStore, Long> required = new LinkedHashMap<>();
         for (JsonNode item : plan.getManifest().path("files")) {
@@ -330,6 +346,7 @@ class RestoreService {
         }
     }
 
+    /** 旧备份也要复制到新目录，这部分占用不能漏算。 */
     private static void addBackupDirectorySpace(Map<FileStore, Long> required, Path backups, Path data)
         throws IOException {
         if (!Files.isDirectory(backups, LinkOption.NOFOLLOW_LINKS)) return;
@@ -342,6 +359,7 @@ class RestoreService {
         }
     }
 
+    /** 恢复目标可能尚未创建，向上找到已有的父目录来查可用磁盘空间。 */
     private static FileStore fileStore(Path path) throws IOException {
         Path ancestor = path;
         while (!Files.exists(ancestor)) {

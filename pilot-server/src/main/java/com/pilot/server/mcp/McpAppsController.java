@@ -63,6 +63,7 @@ public class McpAppsController {
         return loadResource(SessionLookup.workspace(sessions, agentProperties, id), server, uri);
     }
 
+    /** 只列出这个工作区已信任且能展示界面的工具。 */
     private ToolsUiResponse loadToolsUi(Path workspace, String rawServer) {
         String server = normalizeServer(rawServer);
         McpManager manager = requiredManager();
@@ -76,6 +77,7 @@ public class McpAppsController {
         }
     }
 
+    /** 读取工具附带的界面时，连同内容限制和只读标记一起传给页面。 */
     private ResourceReadResponse loadResource(Path workspace, String rawServer, String rawUri) {
         String server = normalizeServer(rawServer);
         String uri =
@@ -107,6 +109,7 @@ public class McpAppsController {
         return Checks.isNotBlank(rawServer, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "server 不能为空"));
     }
 
+    /** 即使只读界面，服务器改过配置后也得等用户重新信任。 */
     private static McpServerConfig requireTrustedServer(McpManager manager, Path workspace, String server) {
         McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(server),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + server + " 的 MCP 服务器"));
@@ -117,8 +120,10 @@ public class McpAppsController {
         return config;
     }
 
+    /** 让页面能区分没有授权、文件不合要求和上游服务出错。 */
     private static ResponseStatusException translateMcpError(McpException error, McpServerConfig config) {
         String raw = error.getMessage() == null ? "MCP App 资源读取失败" : error.getMessage();
+        // 用原文判断失败原因，回给页面的消息先遮掉敏感内容。
         String scrubbed = McpSecretRedactor.scrubDiagnosticText(raw, config.url());
         if (raw.contains("SHA-256") || raw.contains("尚未受信任") || raw.contains("配置哈希")) {
             return new ResponseStatusException(HttpStatus.FORBIDDEN, scrubbed);
@@ -132,6 +137,7 @@ public class McpAppsController {
         if (raw.contains("URI") || raw.contains("协议")) {
             return new ResponseStatusException(HttpStatus.BAD_REQUEST, scrubbed);
         }
+        // 没法归到具体请求问题时，把它当作上游读取失败。
         return new ResponseStatusException(HttpStatus.BAD_GATEWAY, scrubbed);
     }
 

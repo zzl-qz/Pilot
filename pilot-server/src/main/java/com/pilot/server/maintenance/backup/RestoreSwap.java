@@ -79,6 +79,7 @@ class RestoreSwap {
         Checks.isTrue(!exists(journal), () -> new IOException("上次恢复未完成，请停服执行 maintenance rollback：" + journal));
     }
 
+    /** 全部换完并检查通过才删恢复日志，中途失败就按原来的步骤退回去。 */
     void apply(List<Step> steps, Check verify) throws IOException {
         requireReady();
         Transaction transaction = new Transaction(steps);
@@ -117,6 +118,7 @@ class RestoreSwap {
         return true;
     }
 
+    /** 从最后一次目录替换往回撤，全部还原之后才能删除恢复日志。 */
     private void rollback(Transaction transaction) throws IOException {
         for (Step step : transaction.getSteps().reversed()) {
             rollbackStep(step);
@@ -130,6 +132,7 @@ class RestoreSwap {
         if (!step.getStaging().isEmpty()) move(Path.of(step.getStaging()), target);
     }
 
+    /** 区分原先没有文件和已经把旧文件挪开的情况，回滚时才知道该往哪搬。 */
     private static void rollbackStep(Step step) throws IOException {
         Path target = Path.of(step.getDestination());
         Path previous = Path.of(step.getPrevious());
@@ -149,6 +152,7 @@ class RestoreSwap {
         return Files.exists(path, LinkOption.NOFOLLOW_LINKS);
     }
 
+    /** 不覆盖已经存在的目标，尽可能一次完成移动。 */
     static void move(Path from, Path to) throws IOException {
         Checks.isTrue(!exists(to), () -> new IOException("恢复目标已存在：" + to));
         try {

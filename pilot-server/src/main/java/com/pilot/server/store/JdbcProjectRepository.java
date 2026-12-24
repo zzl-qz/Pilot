@@ -31,6 +31,7 @@ public class JdbcProjectRepository implements ProjectRepository {
         this.store = Checks.isNotNull(store, "store 不能为空");
     }
 
+    /** 项目和它绑定的目录一起创建，目录写入失败时不留下空项目。 */
     @Override
     public Project create(String id, String name, List<String> folders, String baseCommit, Instant now) {
         Project project = new Project(id, name, folders, baseCommit, now, now);
@@ -45,11 +46,13 @@ public class JdbcProjectRepository implements ProjectRepository {
                     statement.setString(4, canonical);
                     statement.setString(5, project.baseCommit());
                 });
+            // 目录按用户给出的次序保存，第一个目录还要用作默认工作区。
             store.batch(connection, INSERT_FOLDER, folderBinders(id, project.folders()));
         }, "创建项目失败: " + id);
         return project;
     }
 
+    /** 先确认项目存在，再补齐它按顺序绑定的目录。 */
     @Override
     public Optional<Project> find(String id) {
         if (id == null) {
@@ -62,6 +65,7 @@ public class JdbcProjectRepository implements ProjectRepository {
                 project.createdAt(), project.updatedAt(), project.permissionMode(), project.sandboxMode()));
     }
 
+    /** 项目按最近修改时间排列，项目里的文件夹仍按用户指定的顺序排列。 */
     @Override
     public List<Project> list() {
         List<Project> heads =
@@ -93,6 +97,7 @@ public class JdbcProjectRepository implements ProjectRepository {
         }, "重命名项目失败: " + id) > 0;
     }
 
+    /** 替换项目目录时一起更新修改时间，目录顺序决定下次默认选中哪里。 */
     @Override
     public boolean updateFolders(String id, List<String> folders, Instant now) {
         // 复用 Project 构造规范化（去空、去重并保持目录顺序）后再落盘
@@ -108,6 +113,7 @@ public class JdbcProjectRepository implements ProjectRepository {
         }, "更新项目文件夹失败: " + id);
     }
 
+    /** 一次保存权限模式、新版沙箱档位和旧版开关，避免不同版本读到相反的设置。 */
     @Override
     public boolean updateSecurityPreset(String id, String permissionMode, SandboxMode sandboxMode, Instant now) {
         return store.update(
@@ -115,6 +121,7 @@ public class JdbcProjectRepository implements ProjectRepository {
             statement -> {
                 statement.setString(1,
                     permissionMode == null || permissionMode.isBlank() ? null : permissionMode.strip());
+                // 继承默认沙箱设置时两列都清空，不能留下旧的启用标志。
                 if (sandboxMode == null) {
                     statement.setNull(2, Types.VARCHAR);
                     statement.setNull(3, Types.INTEGER);
@@ -127,6 +134,7 @@ public class JdbcProjectRepository implements ProjectRepository {
             }, "更新项目安全预设失败: " + id) > 0;
     }
 
+    /** 删除项目和文件夹绑定记录，不碰用户磁盘上的实际目录。 */
     @Override
     public boolean delete(String id) {
         return store.inTransaction(connection -> {
@@ -156,6 +164,7 @@ public class JdbcProjectRepository implements ProjectRepository {
             statement -> statement.setString(1, projectId), rows -> rows.getString(1), "读取项目文件夹失败: " + projectId);
     }
 
+    /** 把目录在列表里的位置一起写入，重新打开项目时能恢复原顺序。 */
     private static List<SqliteStore.Binder> folderBinders(String projectId, List<String> folders) {
         List<SqliteStore.Binder> binders = new ArrayList<>(folders.size());
         for (int position = 0; position < folders.size(); position++) {

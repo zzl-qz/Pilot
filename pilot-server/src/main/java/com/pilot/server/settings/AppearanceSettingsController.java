@@ -61,10 +61,12 @@ public class AppearanceSettingsController {
     @PostMapping(value = "/background", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> uploadBackground(@RequestParam("file") MultipartFile file,
         @RequestParam(value = "recommendedAccent", required = false) String recommendedAccent) {
+        // 先看上传大小，已经超限的图片不用再整张读到内存。
         if (file.getSize() > AppearanceSettings.MAX_BACKGROUND_BYTES) {
             return ApiErrors.message(HttpStatus.PAYLOAD_TOO_LARGE, "背景图片大小超过上限（最大允许 10 MB）");
         }
         try {
+            // 文件名只用于展示，图片类型和大小还要用实际字节复查。
             byte[] bytes = file.getBytes();
             UploadPayload payload = new UploadPayload(bytes, file.getOriginalFilename(), recommendedAccent);
             return ResponseEntity.ok(appearanceSettings.saveCustomBackground(payload));

@@ -81,6 +81,7 @@ public class DiagnosticsExportService {
         this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
     }
 
+    /** 默认只导出运行环境和恢复信息，指定会话后才带上它的事件。 */
     public ExportResult export(String sessionId) {
         Instant now = Instant.now();
         String normalizedSessionId = sessionId == null || sessionId.isBlank() ? null : sessionId.trim();
@@ -110,6 +111,7 @@ public class DiagnosticsExportService {
             OsSandbox.platformSandboxSummary());
     }
 
+    /** 取最后一段事件，仍按发生的先后顺序展示。 */
     private List<SanitizedEvent> extractRecentEvents(List<EventEnvelope> events) {
         if (events.isEmpty()) {
             return List.of();
@@ -124,6 +126,7 @@ public class DiagnosticsExportService {
         return result;
     }
 
+    /** 把失败和重试记录单独拎出来，方便查看当时等了多久、为什么又发请求。 */
     private List<FailedRequest> extractFailedRequests(List<EventEnvelope> events) {
         if (events.isEmpty()) {
             return List.of();
@@ -140,12 +143,14 @@ public class DiagnosticsExportService {
                     retrying.attempt(), retrying.delayMs()));
             }
         }
+        // 先从全部事件里找失败，再限制条数，避免被大量普通事件挤掉。
         if (matches.size() <= MAX_FAILED_REQUESTS) {
             return matches;
         }
         return List.copyOf(matches.subList(matches.size() - MAX_FAILED_REQUESTS, matches.size()));
     }
 
+    /** 恢复记录里的工作区和下一步操作也可能包含个人路径。 */
     private SanitizedRecovery sanitizeRecovery(RecoveryReportService.Snapshot snapshot) {
         List<SanitizedRecoveryEntry> entries = snapshot.entries().stream()
             .map(entry -> new SanitizedRecoveryEntry(Redaction.text(entry.runId()), Redaction.text(entry.sessionId()),
@@ -157,6 +162,7 @@ public class DiagnosticsExportService {
             Redaction.text(snapshot.note()), snapshot.completed(), entries);
     }
 
+    /** 先去掉敏感内容再截短，避免只截到密钥的一部分后认不出来。 */
     private String sanitizePayload(EventEnvelope event) {
         try {
             JsonNode tree = scrubJsonNode(mapper.valueToTree(event.payload()));
@@ -168,6 +174,7 @@ public class DiagnosticsExportService {
         }
     }
 
+    /** 沿着 JSON 层次逐项遮盖文本，保留原来的数字和布尔值。 */
     private JsonNode scrubJsonNode(JsonNode node) {
         if (node == null || node.isNull()) {
             return node;
@@ -182,6 +189,7 @@ public class DiagnosticsExportService {
             }
             return out;
         }
+        // 对象的键也可能是用户路径，名字和值都要处理。
         if (!node.isObject()) return node;
         ObjectNode out = mapper.createObjectNode();
         for (Map.Entry<String, JsonNode> entry : node.properties()) {

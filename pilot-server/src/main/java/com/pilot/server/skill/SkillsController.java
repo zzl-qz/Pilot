@@ -89,6 +89,7 @@ public class SkillsController {
         @RequestParam(name = "sessionId", required = false) String sessionId) {
         String trimmedName =
             Checks.isNotBlank(name, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "技能名不能为空"));
+        // 项目和用户目录可能有同名技能，先确定要卸载的是哪一份。
         String normalizedSource = source == null ? "" : source.strip().toLowerCase(Locale.ROOT);
         Checks.isTrue("project".equals(normalizedSource) || "user".equals(normalizedSource),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅支持卸载 project 或 user 来源的技能（内置技能不可卸载，可改为禁用）"));
@@ -99,6 +100,7 @@ public class SkillsController {
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
+        // 目录里已经没有这份技能时明确返回未找到，不能显示卸载成功。
         Checks.isTrue(deleted, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到可卸载的技能：" + trimmedName));
         return new DeleteResponse(trimmedName, normalizedSource, true);
     }

@@ -53,6 +53,7 @@ public class BudgetSettings {
         return value;
     }
 
+    /** 设置缺失或存下来的数字不合法时，沿用默认值，暂不限制费用。 */
     private static double readCap(SettingsStore store, String key) {
         return store.find(key).map(raw -> {
             try {

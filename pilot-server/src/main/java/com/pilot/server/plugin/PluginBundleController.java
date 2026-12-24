@@ -62,12 +62,14 @@ public class PluginBundleController {
         String rawPath = request == null ? null : request.sourcePath();
         String trimmedPath =
             Checks.isNotBlank(rawPath, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "插件目录路径不能为空"));
+        // 先把非法路径作为输入错误返回，别等到安装时才报读目录失败。
         Path sourceDir;
         try {
             sourceDir = Path.of(trimmedPath);
         } catch (InvalidPathException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "插件目录路径格式非法：" + trimmedPath);
         }
+        // 按会话确定工作区，只有用户明确要求才覆盖同名插件。
         String workspace = SessionLookup.workspaceOrNull(sessions, request.sessionId());
         try {
             PluginBundle installed =
@@ -109,6 +111,7 @@ public class PluginBundleController {
         return new UninstallResponse(validId, true);
     }
 
+    /** 启用和停用都按当前工作区查找，不存在的插件按未找到处理。 */
     private PluginPayload toggle(String id, String sessionId, boolean enable) {
         String validId = requireValidId(id);
         String workspace = SessionLookup.workspaceOrNull(sessions, sessionId);

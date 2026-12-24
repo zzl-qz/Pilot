@@ -64,6 +64,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         this.storageHealth = storageHealth;
     }
 
+    /** 找到同一轮的相同调用后，还得确认它改过的文件仍是当时的样子。 */
     @Override
     public Optional<Recorded> replay(String runId, ToolCall call) {
         String fingerprint = ToolCallJournal.fingerprint(call);
@@ -92,6 +93,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
             saved.getPostHash(), true));
     }
 
+    /** 记下本轮改过文件的工具调用，续跑时可以核对文件后直接沿用结果。 */
     @Override
     public void record(String runId, ToolCall call, String result, List<String> changedPaths, List<String> checks,
         boolean replayable) {
@@ -99,6 +101,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
             return;
         }
         String fingerprint = ToolCallJournal.fingerprint(call);
+        // 重跑同一调用时更新结果，条件里再核对会话，避免覆盖别的会话留下的记录。
         update("""
             INSERT INTO tool_call_journal
                 (run_id, session_id, fingerprint, tool, result, changed_paths, checks, post_hash, created_at)
@@ -115,16 +118,19 @@ public class JdbcToolCallJournal implements ToolCallJournal {
             statement.setString(5, result);
             statement.setString(6, writeStringList(changedPaths));
             statement.setString(7, writeStringList(checks));
+            // 要记工具执行完以后的文件内容指纹，后面有人再改过文件就不能复用这次结果。
             statement.setString(8, postHash(changedPaths));
             statement.setString(9, SqliteStore.canonicalInstant(Instant.now()));
         }, "写入工具调用账本失败");
     }
 
+    /** 按本次调用编号保存工具看到的原始结果，方便续跑时找回。 */
     @Override
     public void recordObservation(String runId, ToolCall call, String result) {
         if (runId == null || runId.isBlank() || call == null || result == null) {
             return;
         }
+        // 输出太长时分片保存，不能只截取开头让下一轮以为结果完整。
         if (result.length() > MAX_OBSERVATION_CHARS) {
             recordChunkedObservation(runId, call, result);
             return;
@@ -180,6 +186,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         }
     }
 
+    /** 根据记录里的分片标记决定直接读结果还是按顺序拼回全文。 */
     @Override
     public Optional<String> observation(String runId, String callId) {
         Optional<ObservationRow> row = queryOne(
@@ -214,10 +221,12 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         return Optional.of(String.join("", chunks));
     }
 
+    /** 删除会话时把工具结果、长输出的分片和调用记录一起清掉。 */
     @Override
     public int deleteBySession(String sessionId) {
         try {
             return store.inTransaction(connection -> {
+                // 先删分片再删对应的记录，任何一步失败都回滚整次删除。
                 int chunks = store.exec(connection, "DELETE FROM tool_observation_chunks WHERE session_id = ?",
                     statement -> statement.setString(1, sessionId));
                 int observations = store.exec(connection, "DELETE FROM tool_observations WHERE session_id = ?",
@@ -254,12 +263,14 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         return Sha256.hex(String.join("\n", lines));
     }
 
+    /** 核对工具执行后的文件状态，文件已删除和无法读取是两种结果。 */
     private String currentHash(String relative) {
         if (workspace == null) {
             throw unavailable("工具调用账本缺少工作区", null);
         }
         try {
             Path file = resolveWithinRoots(relative);
+            // 只有明确不存在才记为删除，读不到内容不能假设文件已经没了。
             if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
                 return DELETED;
             }
@@ -283,6 +294,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
     private static Path canonicalize(Path resolved) throws IOException {
         Path cursor = resolved;
         List<Path> missing = new ArrayList<>();
+        // 文件可能刚被工具删除，先往上找到还能查真实路径的目录。
         while (cursor != null && Files.notExists(cursor, LinkOption.NOFOLLOW_LINKS)) {
             Path name = cursor.getFileName();
             if (name != null) {
@@ -293,6 +305,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         if (cursor == null) {
             throw new IOException("文件路径越出工作区");
         }
+        // 在真实目录后补回缺失的路径，后面才能判断是不是仍在允许范围内。
         Path real = cursor.toRealPath();
         for (Path name : missing) {
             real = real.resolve(name);
@@ -300,6 +313,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         return real;
     }
 
+    /** 文件可以位于当前工作区，也可以在明确允许的其他根目录下。 */
     private boolean withinAnyRoot(Path candidate) {
         for (Path root : roots()) {
             if (candidate.startsWith(root)) {
@@ -322,6 +336,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         return mapper.writeValueAsString(values == null ? List.of() : values);
     }
 
+    /** 旧记录留空时按没有条目处理，已经存了却读不出来就不能放心重放。 */
     private List<String> readStringList(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
@@ -352,6 +367,7 @@ public class JdbcToolCallJournal implements ToolCallJournal {
         }
     }
 
+    /** 账本读写失败要让调用方知道，也要在存储状态里标明受影响的会话。 */
     private IllegalStateException unavailable(String message, Exception cause) {
         if (storageHealth != null) {
             storageHealth.markDegraded("tool-journal", message + "（" + sessionId + "）");

@@ -81,6 +81,7 @@ class SessionLifecycleHelper {
         this.messageLibrary = messageLibrary;
     }
 
+    /** 项目内新开对话要先处理已有的空白会话，避免列表里堆着一排未命名对话。 */
     SessionResponse create(CreateSessionRequest request) {
         String title =
             request == null || request.title() == null || request.title().isBlank() ? DEFAULT_TITLE : request.title();
@@ -101,6 +102,7 @@ class SessionLifecycleHelper {
         return SessionResponse.of(session, 0);
     }
 
+    /** 侧边对话从主会话当前进度开始，复制记忆失败时把新会话一并撤掉。 */
     SessionResponse openSide(String id) {
         Session parent = requireSession(id);
         Checks.isTrue(!parent.isSide(),
@@ -116,6 +118,7 @@ class SessionLifecycleHelper {
         return SessionResponse.of(side, 0);
     }
 
+    /** 省略参数表示归档，只有明确传入 false 才取消归档。 */
     SessionResponse archive(String id, ArchiveRequest request) {
         requireSession(id);
         boolean archived = request == null || request.archived() == null || request.archived();
@@ -123,6 +126,7 @@ class SessionLifecycleHelper {
         return SessionResponse.of(requireSession(id), countOf(id));
     }
 
+    /** 搜索可以命中消息正文，没有消息库时也能按会话信息查找。 */
     List<SessionResponse> list(String projectId, String query) {
         List<Session> matched;
         if (query != null && !query.isBlank()) {
@@ -135,11 +139,13 @@ class SessionLifecycleHelper {
             .toList();
     }
 
+    /** 切换工作区时，项目对话和独立对话允许选择的目录不同。 */
     SessionResponse switchWorkspace(String id, WorkspaceRequest request) {
         Session session = requireSession(id);
         Checks.isTrue(request != null && request.workspace() != null && !request.workspace().isBlank(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "workspace must not be blank"));
         String target;
+        // 独立对话只需确认目录可用，项目对话还得确认它已绑定到该项目。
         if (session.projectId() == null) {
             try {
                 target = workspaces.requireDirectory(request.workspace()).toString();
@@ -149,6 +155,7 @@ class SessionLifecycleHelper {
         } else {
             target = insideProject(requireProject(session.projectId()), request.workspace());
         }
+        // 移动成功后重新读会话，返回实际保存的目录。
         sessions.moveToWorkspace(id, target);
         return SessionResponse.of(requireSession(id), countOf(id));
     }
@@ -157,6 +164,7 @@ class SessionLifecycleHelper {
         return SessionResponse.of(requireSession(id), countOf(id));
     }
 
+    /** 标题长度按字符检查，表情等补充字符不会被多算一次。 */
     SessionResponse rename(String id, RenameRequest request) {
         requireSession(id);
         Checks.isTrue(request != null && request.title() != null && !request.title().isBlank(),
@@ -176,6 +184,7 @@ class SessionLifecycleHelper {
         return SessionResponse.of(requireSession(id), countOf(id));
     }
 
+    /** 调整会话的权限时保留原有沙箱选择，两项设置可以分别修改。 */
     PermissionModeResponse updatePermissionMode(String id, PermissionModeRequest request) {
         requireSession(id);
         PermissionMode mode = parsePermissionMode(request == null ? null : request.mode());
@@ -184,6 +193,7 @@ class SessionLifecycleHelper {
         return permissionMode(id);
     }
 
+    /** 选择继承时清掉这条会话的单独设置，填错模式则明确报错。 */
     private static PermissionMode parsePermissionMode(String raw) {
         if (raw == null || raw.isBlank() || "inherit".equalsIgnoreCase(raw.strip())) return null;
         try {
@@ -200,6 +210,7 @@ class SessionLifecycleHelper {
         return new PermissionModeResponse(id, effective.mode().name(), effective.modeSource().name());
     }
 
+    /** 只改沙箱范围，保留这条会话原来的审批方式。 */
     SandboxModeResponse updateSandboxMode(String id, SandboxModeRequest request) {
         requireSession(id);
         String raw = request == null ? null : request.mode();
@@ -229,6 +240,7 @@ class SessionLifecycleHelper {
             ContentDisposition.attachment().filename(name, StandardCharsets.UTF_8).build().toString()).body(body);
     }
 
+    /** 替换旧空白对话需要用户确认，已经有任务排队的保留下来。 */
     private void handleExistingBlankSession(String projectId, CreateSessionRequest request) {
         Optional<Session> existingBlank = sessions.findBlank(projectId);
         if (existingBlank.isEmpty()) {
@@ -248,9 +260,11 @@ class SessionLifecycleHelper {
         sessions.setArchived(blankId, true);
     }
 
+    /** 新建会话时，有项目就从项目目录选，没有项目才用全局默认目录。 */
     private String workspaceOf(CreateSessionRequest request, Project project) {
         String raw = request == null ? null : blankToNull(request.workspace());
         if (project != null) {
+            // 用户没指定目录时取项目主目录，项目没绑定文件夹就提示先添加。
             String folder = raw == null ? project.primaryFolder() : insideProject(project, raw);
             return Checks.isNotNull(folder,
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目还没有绑定文件夹，请先在项目设置里添加目录"));
@@ -259,6 +273,7 @@ class SessionLifecycleHelper {
             return agentProperties.workspace();
         }
         try {
+            // 独立会话选中了已知的临时工作树时，先找到它的基础目录。
             return unwrapWorktreeBase(workspaces.requireDirectory(raw)).toString();
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
@@ -272,6 +287,7 @@ class SessionLifecycleHelper {
         return wt.isPresent() ? workspaces.requireDirectory(wt.get().base()) : dir;
     }
 
+    /** 比对实际路径，只接受已经绑定的文件夹，不能随意指定里面的子目录。 */
     private String insideProject(Project project, String raw) {
         Path candidate;
         try {
@@ -287,6 +303,7 @@ class SessionLifecycleHelper {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该目录不在项目绑定的文件夹里: " + raw);
     }
 
+    /** 没传项目表示查看全部，明确传 none 才是只看未归类的会话。 */
     private List<Session> loadSessionsByProject(String projectId) {
         if (projectId == null) {
             return sessions.list();

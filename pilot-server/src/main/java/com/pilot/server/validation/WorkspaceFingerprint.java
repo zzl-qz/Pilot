@@ -39,10 +39,12 @@ public final class WorkspaceFingerprint {
             } catch (RuntimeException e) {
                 continue;
             }
+            // 路径指到工作区外时只记下这个情况，避免直接读取外部文件。
             if (!file.startsWith(root)) {
                 entries.add(relative + "\0OUTSIDE");
                 continue;
             }
+            // 文件被删和暂时读不了要分开记，否则两次状态不同也可能得到相同的指纹。
             if (!Files.isRegularFile(file)) {
                 entries.add(relative + "\0MISSING");
                 continue;
@@ -53,6 +55,7 @@ public final class WorkspaceFingerprint {
                 entries.add(relative + "\0UNREADABLE");
             }
         }
+        // 先排序再合并，同一批文件换个顺序传入也应该得到同样的结果。
         entries.sort(String::compareTo);
         return entries.isEmpty() ? "" : Sha256.hex(String.join("\n", entries));
     }
@@ -72,6 +75,7 @@ public final class WorkspaceFingerprint {
         return HostOs.name() + "|" + System.getProperty("os.arch", "") + "|java" + javaMajor;
     }
 
+    /** 项目要求的 JDK 在本机能找到时才按它计，否则沿用当前进程的版本。 */
     private static int resolveEffectiveJavaMajor(Path workspace, IntFunction<Optional<Path>> jdkFinder,
         String envJavaHome) {
         if (workspace == null) return Runtime.version().feature();

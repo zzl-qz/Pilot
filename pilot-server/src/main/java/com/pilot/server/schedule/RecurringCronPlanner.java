@@ -71,6 +71,7 @@ class RecurringCronPlanner {
         Checks.isNotNull(input.task(), "请填写有效任务目标");
         validateTaskFields(input.task());
 
+        // 周期计划上填了模型就用它，没填才沿用任务里的设置。
         String modelProfileId = ScheduleLimits.normalizeModelProfileId(
             ScheduleLimits.firstNonBlank(input.modelProfileId(), input.task().modelProfileId()));
         String reasoningEffort = ScheduleLimits.normalizeReasoningEffort(
@@ -80,6 +81,7 @@ class RecurringCronPlanner {
         ResolvedWindow window = resolveWindow(mergedTask, input.cron(), zone);
         Checks.isTrue(WireEnum.in(input.misfire(), MisfirePolicy.values()), "请选择错过执行策略");
 
+        // 最后再确定来源会话，因为换工作区可能要新建会话。
         String sourceSessionId = resolveUpdatedSourceSession(old, window.getTask(), input.workspace());
         ScheduleService.Create finalTask = withSourceSession(window.getTask(), sourceSessionId);
         String workspace = sessions.find(sourceSessionId).orElseThrow().workspace();
@@ -89,6 +91,7 @@ class RecurringCronPlanner {
 
     /** 内置常用研发周期任务模板，可直接实例化为工作区 Cron 任务。 */
     static List<RecurringScheduleService.StarterTemplate> starterTemplates() {
+        // 这些模板都跳过错过的轮次，避免服务重启后集中补跑一批旧任务。
         return List.of(
             new RecurringScheduleService.StarterTemplate("daily-issue-triage", "每日 Issue 与待办分拣",
                 "每个工作日早上扫描仓库未解决的问题、TODO/FIXME 与最近失败记录，按优先级与模块输出分拣摘要。", "0 9 * * 1-5", MisfirePolicy.SKIP.name(),
@@ -120,6 +123,7 @@ class RecurringCronPlanner {
         return normalized;
     }
 
+    /** 常见的五段式 cron 从分钟写起，交给解析器前补上第零秒。 */
     static String normalizeCron(String raw) {
         String trimmed = raw.trim();
         String[] parts = trimmed.split("\\s+");
@@ -142,6 +146,7 @@ class RecurringCronPlanner {
         return !time.getOffset().equals(time.withEarlierOffsetAtOverlap().getOffset());
     }
 
+    /** 按用户选择的时区预览，夏令时跳过的钟点不能当成一次有效执行。 */
     static RecurringScheduleService.Times previewTimes(String localTime, String timezone, String cron) {
         Checks.isTrue(localTime != null && !localTime.isBlank() && timezone != null && !timezone.isBlank(),
             "请填写执行时间和时区");
@@ -150,10 +155,12 @@ class RecurringCronPlanner {
         var offsets = zone.getRules().getValidOffsets(local);
         Checks.isTrue(!offsets.isEmpty(), "该时区在夏令时切换中不存在此时间，请选择其他时间");
 
+        // 同一个钟点出现两次时只取第一次，和真正调度时保持一致。
         Instant first = local.atOffset(offsets.getFirst()).toInstant();
         if (cron == null || cron.isBlank()) {
             return new RecurringScheduleService.Times(first, List.of(first), timezone);
         }
+        // 首次执行时间由用户填写，后续时间才按表达式往后推。
         List<Instant> next = new ArrayList<>();
         next.add(first);
         var expr = CronExpression.parse(validateCron(cron, first, zone));
@@ -166,6 +173,7 @@ class RecurringCronPlanner {
         return new RecurringScheduleService.Times(first, List.copyOf(next), timezone);
     }
 
+    /** 分清用户已指定首次时间和只给了周期表达式这两种情况。 */
     private ResolvedWindow resolveWindow(ScheduleService.Create task, String rawCron, ZoneId zone) {
         Instant targetAt = task.runAt();
         if (targetAt == null) {
@@ -182,15 +190,18 @@ class RecurringCronPlanner {
         return new ResolvedWindow(task, cron, targetAt);
     }
 
+    /** 修改计划时尽量复用来源会话，切换目录不能连带改变旧会话的工作区。 */
     private String resolveUpdatedSourceSession(RecurringScheduleService.Series old, ScheduleService.Create task,
         String requestedWorkspace) {
         String requested = requestedWorkspace == null ? "" : requestedWorkspace.strip();
         String explicitSource = task.sourceSessionId() == null ? "" : task.sourceSessionId().strip();
         String candidateId = explicitSource.isEmpty() ? old.task().sourceSessionId() : explicitSource;
+        // 只改计划不换目录时，也要确认来源会话还在。
         if (requested.isEmpty()) {
             validateSourceSession(candidateId);
             return candidateId;
         }
+        // 旁支会话或目录不同的会话都不能直接拿来当新来源。
         var existing = sessions.find(candidateId);
         if (existing.isPresent() && !existing.get().isSide() && Objects.equals(existing.get().workspace(), requested)) {
             return candidateId;
@@ -199,6 +210,7 @@ class RecurringCronPlanner {
         return sessions.createSession(title, requested).id();
     }
 
+    /** 先检查目标、名称和时区，避免创建了会话才发现配置没法执行。 */
     private void validateTaskFields(ScheduleService.Create task) {
         Checks.isTrue(
             task != null && task.content() != null && !task.content().isBlank()

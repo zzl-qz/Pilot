@@ -126,6 +126,7 @@ public class RpcController {
         return RPC_TYPE_DECLARATIONS;
     }
 
+    /** 在这里列出允许远程调用的操作和各自需要的参数。 */
     private static RpcDispatcher buildDispatcher(SessionService sessions, ProjectRepository projects,
         StorageHealthService storageHealth, ExternalPluginService externalPlugins) {
         RpcDispatcher reg = new RpcDispatcher();
@@ -136,6 +137,7 @@ public class RpcController {
         reg.register("projects.list", "列出全部项目", EmptyParams.class,
             ignored -> projects.list().stream().map(ProjectSummary::from).toList());
         reg.register("system.health", "查询服务端存储健康状态", EmptyParams.class, ignored -> storageHealth.snapshot());
+        // 插件功能未启用时仍能查到空列表，实际加载和卸载才要求插件服务可用。
         reg.register("plugins.list", "列出已加载的跨进程外部插件及加载错误", EmptyParams.class,
             ignored -> externalPlugins == null ? new ExternalPluginService.Snapshot(List.of(), Map.of())
                 : externalPlugins.snapshot());
@@ -146,6 +148,7 @@ public class RpcController {
         return reg;
     }
 
+    /** 先按是否显示归档会话筛选再分页，保证偏移量对应调用方能看到的列表。 */
     private static PageResult<SessionSummary> listSessions(SessionService sessions, SessionListParams params) {
         List<SessionSummary> filtered = sessions.list().stream()
             .filter(session -> params.includeArchived() || !session.archived()).map(SessionSummary::from).toList();
@@ -160,6 +163,7 @@ public class RpcController {
         return SessionSummary.from(session);
     }
 
+    /** 清单和启动目录分开指定，用户没填目录时交给插件宿主决定。 */
     private static ExternalPluginService.PluginSummary loadPlugin(ExternalPluginService externalPlugins,
         PluginLoadParams params) {
         ExternalPluginService host =
@@ -180,6 +184,7 @@ public class RpcController {
         return new PluginUnloadResult(params.pluginId(), host.unload(params.pluginId()));
     }
 
+    /** 给前端用到的请求和响应类型固定名字，按 Java 定义生成对应声明。 */
     private static String buildTypeDeclarations() {
         Map<Class<?>, String> types = new LinkedHashMap<>();
         types.put(SessionListParams.class, "RpcSessionListParams");

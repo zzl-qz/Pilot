@@ -70,17 +70,20 @@ final class VoiceGlossaryCorrector {
         return out.toString();
     }
 
+    /** 合并常用术语和项目里的名字，决定同一段转写文字先按哪个词纠正。 */
     private static List<GlossaryRule> buildRules(List<String> terms) {
         Map<String, GlossaryEntry> entries = new LinkedHashMap<>();
         for (String builtin : BUILTIN_TERMS) {
             entries.put(builtin.toLowerCase(Locale.ROOT), new GlossaryEntry(builtin, false));
         }
+        // 同一个词在项目里有自己的大小写写法时，采用项目里的拼法。
         for (String term : expandTerms(terms)) {
             if (isEligible(term)) {
                 entries.put(term.toLowerCase(Locale.ROOT), new GlossaryEntry(term, true));
             }
         }
 
+        // 长词先匹配，长度相同再让用户或上下文给出的词排在前面。
         List<GlossaryEntry> sorted = new ArrayList<>(entries.values());
         sorted.sort(Comparator.comparingInt((GlossaryEntry e) -> e.getCanonical().length()).reversed()
             .thenComparing(e -> !e.isExplicit()));
@@ -95,6 +98,7 @@ final class VoiceGlossaryCorrector {
         return rules;
     }
 
+    /** 文件名和去掉常见扩展名后的名字都保留，口述时可能只说类名。 */
     private static List<String> expandTerms(List<String> rawTerms) {
         if (rawTerms == null || rawTerms.isEmpty()) {
             return List.of();
@@ -110,6 +114,7 @@ final class VoiceGlossaryCorrector {
         return List.copyOf(expanded);
     }
 
+    /** 只挑出像代码名或缩写的词，避免把正文里的普通单词也改了。 */
     private static boolean isEligible(String term) {
         if (term.length() < MIN_TERM_LENGTH || term.length() > VoiceContextBuilder.MAX_TERM_LENGTH
             || !ASCII_TERM.matcher(term).matches()) {
@@ -118,6 +123,7 @@ final class VoiceGlossaryCorrector {
         boolean hasUpper = false;
         boolean hasLower = false;
         boolean hasSeparator = false;
+        // 记录大小写和分隔符，稍后据此区分项目标识符和普通英文。
         for (int i = 0; i < term.length(); i++) {
             char ch = term.charAt(i);
             if (ch >= 'A' && ch <= 'Z') {
@@ -128,22 +134,26 @@ final class VoiceGlossaryCorrector {
                 hasSeparator = true;
             }
         }
+        // 只有数字或标点的片段不做纠正，即便中间带有分隔符。
         if (!hasUpper && !hasLower) {
             return false;
         }
         return (hasUpper && hasLower) || hasSeparator || ACRONYM_TERM.matcher(term).matches();
     }
 
+    /** 允许识别结果的大小写有出入，但要求整个名字匹配，不能只改较长单词中的一段。 */
     private static Pattern compileTermPattern(String canonical) {
         String[] dotSegments = DOT_SPLIT.split(canonical, -1);
         boolean hasDot = dotSegments.length > 1;
         StringBuilder regex = new StringBuilder("(?i)(?<![A-Za-z0-9_])");
         for (int i = 0; i < dotSegments.length; i++) {
             String segment = dotSegments[i];
+            // 开头、结尾或相邻的点会留下空段，这样的名字跳过。
             if (segment.isEmpty()) {
                 return null;
             }
             if (i > 0) {
+                // 文件扩展名前的点必须原样出现，不能让它匹配任意一个字符。
                 regex.append("\\.");
             }
             appendSegmentPattern(regex, segment, hasDot);
@@ -152,6 +162,7 @@ final class VoiceGlossaryCorrector {
         return Pattern.compile(regex.toString());
     }
 
+    /** 允许驼峰名被念成几个词，仅靠分隔符区分单词的名字仍需保留词间分隔。 */
     private static void appendSegmentPattern(StringBuilder regex, String segment, boolean hasDot) {
         List<String> parts = splitIdentifierParts(segment);
         if (parts.size() <= 1) {
@@ -167,6 +178,7 @@ final class VoiceGlossaryCorrector {
         }
     }
 
+    /** 先沿连字符和下划线拆分，再按每一段里的大小写变化拆词。 */
     private static List<String> splitIdentifierParts(String segment) {
         List<String> parts = new ArrayList<>();
         for (String chunk : IDENTIFIER_SEPARATORS.split(segment)) {
@@ -182,6 +194,7 @@ final class VoiceGlossaryCorrector {
         }
     }
 
+    /** 混用大小写的名字可以从字母变化处拆词，匹配时允许词间没有空格。 */
     private static boolean hasMixedCase(String text) {
         boolean upper = false;
         boolean lower = false;
@@ -196,15 +209,18 @@ final class VoiceGlossaryCorrector {
         return upper && lower;
     }
 
+    /** 在原文上圈出这条规则能纠正的位置，等所有规则查完再一起替换。 */
     private static void collectRuleMatches(String rawText, GlossaryRule rule, boolean[] claimed,
         List<MatchSpan> matches) {
         Matcher matcher = rule.getPattern().matcher(rawText);
         while (matcher.find()) {
             int start = matcher.start();
             int end = matcher.end();
+            // 只要有一部分已被优先匹配的词占用，就不能再替换这段文字。
             if (isRangeClaimed(claimed, start, end)) {
                 continue;
             }
+            // 原来的拼写已经正确也要占住位置，免得后面的短词规则再动它。
             for (int i = start; i < end; i++) {
                 claimed[i] = true;
             }

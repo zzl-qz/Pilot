@@ -48,7 +48,9 @@ final class WorkspaceDirectoryDiff {
     static boolean compute(Path leftDir, Path rightDir, List<SessionCompareController.FileDiff> out) {
         Map<String, Path> leftFiles = new TreeMap<>();
         Map<String, Path> rightFiles = new TreeMap<>();
+        // 左边超过 4,000 个文件时，|| 会跳过右边的扫描。此时列出的删除项可能仍在右边。
         boolean truncated = scanFiles(leftDir, leftFiles) || scanFiles(rightDir, rightFiles);
+        // 按相对路径合并两边的文件名，只在一边出现的也要列出。
         TreeSet<String> allPaths = new TreeSet<>(leftFiles.keySet());
         allPaths.addAll(rightFiles.keySet());
 
@@ -57,6 +59,7 @@ final class WorkspaceDirectoryDiff {
         for (String relPath : allPaths) {
             Path leftFile = leftFiles.get(relPath);
             Path rightFile = rightFiles.get(relPath);
+            // 同名文件先比较实际内容，完全一样的不用生成差异。
             if (leftFile != null && rightFile != null && sameFileContent(leftFile, rightFile)) {
                 continue;
             }
@@ -64,6 +67,7 @@ final class WorkspaceDirectoryDiff {
                 return true;
             }
             SessionCompareController.FileDiff raw = buildFileDiff(relPath, leftFile, rightFile, gitBudget);
+            // 一个文件再大也不能用超过整次比较剩下的展示空间。
             int limit = Math.min(MAX_FILE_PATCH_CHARS, remainingChars);
             String bounded = trimPatch(raw.patch(), limit);
             if (raw.patch().length() > limit) {
@@ -76,6 +80,7 @@ final class WorkspaceDirectoryDiff {
         return truncated;
     }
 
+    /** 以左边为原版，右边多出的算新增，少了的算删除。 */
     private static SessionCompareController.FileDiff buildFileDiff(String relPath, Path leftFile, Path rightFile,
         int[] gitBudget) {
         String status = "M";
@@ -91,6 +96,7 @@ final class WorkspaceDirectoryDiff {
         } else {
             String leftText = readTextIfSmall(leftFile);
             String rightText = readTextIfSmall(rightFile);
+            // 遇到二进制或过大的文件，保留修改标记，不猜测增删行数。
             if (leftText == null || rightText == null) {
                 return new SessionCompareController.FileDiff(relPath, "M", 0, 0, "");
             }
@@ -100,6 +106,7 @@ final class WorkspaceDirectoryDiff {
         return new SessionCompareController.FileDiff(relPath, status, counts[0], counts[1], patch);
     }
 
+    /** 有原生库就直接生成差异，Git 不可用或调用次数用完后改用内置实现。 */
     private static String computeModifiedPatch(String relPath, Path leftFile, Path rightFile, String leftText,
         String rightText, int[] gitBudget) {
         if (PilotNativeLibrary.isAvailable()) {
@@ -110,13 +117,14 @@ final class WorkspaceDirectoryDiff {
         return patch != null ? patch : UnifiedDiff.create(relPath, leftText, rightText);
     }
 
-    // 跨平台执行 git diff --no-index；退出码 1 表示文件存在差异（正常），其他异常回退内置 diff
+    // 两个目录不必属于同一个 Git 仓库，拿两份文件就能比较。
     private static String runGitNoIndexDiff(Path leftFile, Path rightFile, String relPath) {
         ProcessBuilder builder = new ProcessBuilder(List.of("git", "-c", "core.quotePath=false", "diff", "--no-index",
             "--no-color", "--no-ext-diff", "--unified=3", "--", leftFile.toString(), rightFile.toString()));
         try {
             ProcessSupport.CapturedOutput output = ProcessSupport.captureUtf8(builder, GIT_DIFF_TIMEOUT,
                 MAX_GIT_OUTPUT_BYTES);
+            // git diff 返回 1 只是说明文件有差异，仍然可以读取输出。
             return output.exitCode() == 0 || output.exitCode() == 1 ? normalizeGitDiffHeaders(output.output(), relPath)
                 : null;
         } catch (IOException | TimeoutException e) {
@@ -129,6 +137,7 @@ final class WorkspaceDirectoryDiff {
         }
     }
 
+    /** 把 Git 输出的两条本机路径统一换成工作区里的相对路径。 */
     static String normalizeGitDiffHeaders(String raw, String relPath) {
         if (raw == null || raw.isBlank()) {
             return "";
@@ -136,6 +145,7 @@ final class WorkspaceDirectoryDiff {
         StringBuilder out = new StringBuilder(raw.length());
         boolean inHunk = false;
         for (String line : raw.replace("\r\n", "\n").split("\n", -1)) {
+            // 只改第一段差异正文之前的文件头，代码里的相似内容要原样保留。
             if (!inHunk && line.startsWith("warning: ")) continue;
             if (!inHunk && line.startsWith("diff --git ")) {
                 out.append("diff --git a/").append(relPath).append(" b/").append(relPath).append('\n');
@@ -151,6 +161,7 @@ final class WorkspaceDirectoryDiff {
         return out.toString().stripTrailing();
     }
 
+    /** 按相对路径收集普通文件，达到扫描上限时通知页面结果可能不全。 */
     private static boolean scanFiles(Path root, Map<String, Path> files) {
         boolean[] truncated = new boolean[] {false};
         try {
@@ -158,6 +169,7 @@ final class WorkspaceDirectoryDiff {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                     Path name = dir.getFileName();
+                    // 跳过链接和不参与比较的目录，避免读到工作区外的内容。
                     if (!dir.equals(root)
                         && (Files.isSymbolicLink(dir) || (name != null && IGNORED_DIRS.contains(name.toString())))) {
                         return FileVisitResult.SKIP_SUBTREE;
@@ -168,6 +180,7 @@ final class WorkspaceDirectoryDiff {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     Path name = file.getFileName();
+                    // 工作树里的 .git 也可能是指向仓库的普通文件，要单独排除。
                     if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
                         || (name != null && ".git".equals(name.toString()))) {
                         return FileVisitResult.CONTINUE;
@@ -176,6 +189,7 @@ final class WorkspaceDirectoryDiff {
                         truncated[0] = true;
                         return FileVisitResult.TERMINATE;
                     }
+                    // 用统一的斜杠当键，便于匹配两边的同名文件。
                     files.put(root.relativize(file).toString().replace('\\', '/'), file);
                     return FileVisitResult.CONTINUE;
                 }
@@ -192,6 +206,7 @@ final class WorkspaceDirectoryDiff {
         return truncated[0];
     }
 
+    /** 大小相同还得逐字节比，读取失败也不能直接判成相同。 */
     private static boolean sameFileContent(Path left, Path right) {
         try {
             return Files.size(left) == Files.size(right) && Files.mismatch(left, right) == -1L;
@@ -201,6 +216,7 @@ final class WorkspaceDirectoryDiff {
         }
     }
 
+    /** 只有小文本文件才展开逐行差异，大文件和二进制文件只显示状态。 */
     private static String readTextIfSmall(Path file) {
         try {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_FILE_BYTES) {
@@ -214,6 +230,7 @@ final class WorkspaceDirectoryDiff {
         }
     }
 
+    /** 优先在一行结束处截断，让用户看得出后面还有内容。 */
     static String trimPatch(String patch, int limit) {
         if (patch == null || patch.isEmpty()) {
             return "";

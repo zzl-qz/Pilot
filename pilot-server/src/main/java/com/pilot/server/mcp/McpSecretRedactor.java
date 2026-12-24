@@ -78,6 +78,7 @@ public final class McpSecretRedactor {
         return displayCommand(config, scrubCommand(config.command()), scrubArgs(config.args()), scrubUrl(config.url()));
     }
 
+    /** 远程连接显示地址，本地连接显示命令和参数，都只用遮盖后的值。 */
     static String displayCommand(McpServerConfig config, String scrubbedCommand, List<String> scrubbedArgs,
         String scrubbedUrl) {
         if (config.isRemote()) {
@@ -96,10 +97,12 @@ public final class McpSecretRedactor {
         return SecretScrubber.scrub(command);
     }
 
+    /** 地址里除了查询参数，主机名前和井号后面也可能带有凭据。 */
     static String scrubUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.isEmpty()) {
             return "";
         }
+        // 先盖住用户名和密码，再把片段单独切出来，避免一起当成查询串处理。
         String result = URL_USERINFO.matcher(rawUrl).replaceAll("$1" + MASK_LIT + "@");
         int hashIndex = result.indexOf('#');
         String beforeFragment = hashIndex >= 0 ? result.substring(0, hashIndex) : result;
@@ -110,6 +113,7 @@ public final class McpSecretRedactor {
             String query = beforeFragment.substring(queryIndex + 1);
             beforeFragment = base + "?" + scrubQuery(query);
         }
+        // 拼回各段后再扫一遍，照顾不按常见字段名传递的密钥。
         String combined = fragment.isEmpty() ? beforeFragment : beforeFragment + SecretScrubber.scrub(fragment);
         return SecretScrubber.scrub(combined);
     }
@@ -118,6 +122,7 @@ public final class McpSecretRedactor {
         return clientSecret == null || clientSecret.isEmpty() ? "" : MASK;
     }
 
+    /** 参数名和值可能分占两项，遮住值时仍要保留它在列表里的位置。 */
     static List<String> scrubArgs(List<String> args) {
         if (args == null || args.isEmpty()) {
             return List.of();
@@ -130,12 +135,14 @@ public final class McpSecretRedactor {
                 expectSecretValue = false;
                 continue;
             }
+            // 上一个选项如果需要密钥，这里只处理紧跟的那一项。
             boolean wasExpectingSecret = expectSecretValue;
             expectSecretValue = false;
             if (wasExpectingSecret && !arg.isBlank() && !arg.startsWith("--")) {
                 result.add(MASK);
                 continue;
             }
+            // 单独出现的敏感选项保留名字，等到下一轮再遮值。
             if (isStandaloneSensitiveFlag(arg)) {
                 result.add(arg);
                 expectSecretValue = true;
@@ -150,17 +157,20 @@ public final class McpSecretRedactor {
         return McpSecretRestorer.sameRemoteOrigin(existingUrl, incomingUrl);
     }
 
+    /** 识别常见密钥名，也要认得加过前缀的自定义请求头。 */
     static boolean isSensitiveKeyName(String rawKey) {
         if (rawKey == null || rawKey.isBlank()) {
             return false;
         }
         String normalized = rawKey.strip().toLowerCase(Locale.ROOT);
+        // 例如 X-Api-Key 和 Api-Key 应该按同一种字段处理。
         if (normalized.startsWith("x-") || normalized.startsWith("x_")) {
             normalized = normalized.substring(2);
         }
         if (SENSITIVE_KEYS.contains(normalized)) {
             return true;
         }
+        // 自定义名字可能在前面加了业务标识，再看一次末尾。
         for (String suffix : SENSITIVE_SUFFIXES) {
             if (normalized.endsWith(suffix)) {
                 return true;
@@ -188,6 +198,7 @@ public final class McpSecretRedactor {
         return text.replace(secret, MASK);
     }
 
+    /** 保留参数名、顺序和空项，编辑页面才能把没改过的密钥对应回去。 */
     private static String scrubQuery(String query) {
         if (query.isEmpty()) {
             return "";
@@ -197,6 +208,7 @@ public final class McpSecretRedactor {
         for (int i = 0; i < parts.length; i++) {
             if (i > 0) out.append('&');
             String part = parts[i];
+            // 只在第一个等号处分开，密钥本身也可能带等号。
             int eq = part.indexOf('=');
             if (eq <= 0) {
                 out.append(SecretScrubber.scrub(part));
@@ -208,11 +220,13 @@ public final class McpSecretRedactor {
                 out.append(key).append('=').append(MASK);
                 continue;
             }
+            // 普通参数也可能装着一段带凭据的内容。
             out.append(key).append('=').append(SecretScrubber.scrub(value));
         }
         return out.toString();
     }
 
+    /** 判断下一个参数是不是密钥，避免把普通端口号一起遮住。 */
     private static boolean isStandaloneSensitiveFlag(String arg) {
         if (!arg.startsWith("-") || arg.contains("=")) {
             return false;
@@ -227,6 +241,7 @@ public final class McpSecretRedactor {
         return false;
     }
 
+    /** 先辨认地址和请求头，再处理普通的键值参数。 */
     private static String scrubSingleArg(String arg) {
         if (arg.isEmpty()) return arg;
         if (arg.contains("://")) return scrubUrlArg(arg);
@@ -239,6 +254,7 @@ public final class McpSecretRedactor {
         return SecretScrubber.scrub(arg);
     }
 
+    /** 区分直接传 URL 和把 URL 写在某个选项的等号后面。 */
     private static String scrubUrlArg(String arg) {
         int eq = arg.indexOf('=');
         if (eq <= 0 || eq >= arg.indexOf("://")) return scrubUrl(arg);
@@ -248,6 +264,7 @@ public final class McpSecretRedactor {
         return left + "=" + scrubUrl(right);
     }
 
+    /** 冒号前得是敏感字段名，路径里的冒号不能按请求头处理。 */
     private static String scrubHeaderArg(String arg, int eq, int colon) {
         if (colon <= 1 || (eq >= 0 && colon >= eq)) return null;
         String left = arg.substring(0, colon);
@@ -259,6 +276,7 @@ public final class McpSecretRedactor {
         return left + ": " + MASK;
     }
 
+    /** 外层参数名即便普通，里面也可能又包了一层授权头。 */
     private static String scrubKeyValueArg(String arg, int eq) {
         String left = arg.substring(0, eq);
         String right = arg.substring(eq + 1);

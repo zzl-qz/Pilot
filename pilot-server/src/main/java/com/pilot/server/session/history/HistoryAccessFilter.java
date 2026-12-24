@@ -32,6 +32,7 @@ public class HistoryAccessFilter extends OncePerRequestFilter {
         this.history = Checks.isNotNull(history, "history 不能为空");
     }
 
+    /** 恢复期间让客户端稍后再试，避免页面读到一半新一半旧的历史。 */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws IOException, ServletException {
@@ -41,6 +42,7 @@ public class HistoryAccessFilter extends OncePerRequestFilter {
             return;
         }
         String sessionId = extractSessionId(path);
+        // 读许可要覆盖后面整个请求，不能检查完就立刻还回去。
         try (DataMaintenance.Scope scope = history.tryRead(sessionId)) {
             if (scope == null) {
                 response.setHeader("Retry-After", "2");

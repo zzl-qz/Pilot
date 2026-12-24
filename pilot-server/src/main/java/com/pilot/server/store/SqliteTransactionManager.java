@@ -54,11 +54,13 @@ class SqliteTransactionManager {
 
     /** 在共享事务内执行工作；内层调用复用外层事务，外层遇 SQLITE_BUSY 自动退避重试 */
     <T> T execute(ConnectionOpener opener, Supplier<T> work) {
+        // 已经在事务里的调用共用外层连接，不能另开事务先把自己的部分提交。
         TransactionScope existing = currentScope.get();
         if (existing != null) return executeNested(existing, work);
 
         RuntimeException lastRuntime = null;
         SQLException lastSql = null;
+        // 遇到数据库占用需要重试时，从整个事务开头重来。
         for (int attempt = 1; attempt <= WRITE_RETRY_ATTEMPTS; attempt++) {
             try {
                 return runTransactionAttempt(opener, work);
@@ -74,6 +76,7 @@ class SqliteTransactionManager {
         throw new IllegalStateException("历史事务失败", lastSql);
     }
 
+    /** 内层出错要留下必须回滚的标记，即使外层接住异常也不能提交一半修改。 */
     private <T> T executeNested(TransactionScope existing, Supplier<T> work) {
         try {
             return work.get();
@@ -83,6 +86,7 @@ class SqliteTransactionManager {
         }
     }
 
+    /** 一开始就向 SQLite 申请写权限，遇到其他写入者时能在执行任务前重试。 */
     private <T> T runTransactionAttempt(ConnectionOpener opener, Supplier<T> work) throws SQLException {
         try (Connection connection = opener.open(); Statement statement = connection.createStatement()) {
             statement.execute("BEGIN IMMEDIATE");
@@ -90,11 +94,13 @@ class SqliteTransactionManager {
         }
     }
 
+    /** 当前线程里的多次存储操作共用一笔事务，只有最外层决定是否提交。 */
     private <T> T executeInScope(Connection connection, Statement statement, Supplier<T> work) throws SQLException {
         TransactionScope scope = new TransactionScope(connection);
         currentScope.set(scope);
         try {
             T result = work.get();
+            // 内层可能已经出错而调用方接住了异常，提交前再检查能否整体成功。
             Checks.isTrue(!scope.isRollbackOnly(), () -> new IllegalStateException("事务已标记回滚，不能提交部分历史修改"));
             statement.execute("COMMIT");
             return result;
@@ -102,6 +108,7 @@ class SqliteTransactionManager {
             rollbackQuietly(statement, failure);
             throw failure;
         } finally {
+            // 线程可能继续服务下一个请求，不能带着已经结束的事务。
             currentScope.remove();
         }
     }
@@ -137,15 +144,18 @@ class SqliteTransactionManager {
         }
     }
 
+    /** 内层拿到的是借用的连接，关闭或提交都留给最外层。 */
     private static Connection wrapTransactionConnection(TransactionScope scope) {
         return (Connection)Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class},
             (proxy, method, args) -> switch (method.getName()) {
                 case "close", "commit" -> null;
                 case "setAutoCommit" -> {
+                    // 打开自动提交会提前提交已有改动，共享事务里必须阻止。
                     Checks.isTrue(!Boolean.TRUE.equals(args[0]), () -> new SQLException("不能在共享事务中开启自动提交"));
                     yield null;
                 }
                 case "rollback" -> {
+                    // 内层要求回滚时先记下来，由外层统一撤销本次操作。
                     scope.setRollbackOnly(true);
                     yield null;
                 }

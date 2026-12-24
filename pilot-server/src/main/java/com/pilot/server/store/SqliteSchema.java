@@ -198,16 +198,19 @@ final class SqliteSchema {
         statement.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(session_id UNINDEXED, sequence UNINDEXED, text, tokenize='trigram')");
 
+        // 同一消息块已有更新版本或已撤回时，后到的旧内容不能再进搜索结果。
         String blockIsLatest = "NOT EXISTS ("
             + "SELECT 1 FROM events prev WHERE prev.session_id = new.session_id AND prev.type = 'assistant.block' "
             + "AND json_valid(prev.payload) = 1 "
             + "AND json_extract(prev.payload,'$.blockId') = json_extract(new.payload,'$.blockId') "
             + "AND prev.rowid != new.rowid AND (" + "COALESCE(json_extract(prev.payload,'$.aborted'), 0) = 1 "
             + "OR COALESCE(json_extract(prev.payload,'$.revision'), 0) >= COALESCE(json_extract(new.payload,'$.revision'), 0)))";
+        // 用户输入可以直接索引，助手只索引已经完整写出的最新文本。
         String indexedCondition = "json_valid(new.payload) = 1 AND (" + "new.type IN ('run.started','run.steered') "
             + "OR (new.type = 'assistant.block' AND json_extract(new.payload,'$.kind') = 'text' "
             + "AND json_extract(new.payload,'$.settled') = 1 AND COALESCE(json_extract(new.payload,'$.aborted'), 0) = 0 "
             + "AND " + blockIsLatest + "))";
+        // 新版本或撤回事件到达时，旧版本留下的搜索记录也要清掉。
         String pruneSupersededBlock = "DELETE FROM message_search WHERE new.type = 'assistant.block' "
             + "AND json_valid(new.payload) = 1 AND rowid IN ("
             + "SELECT prev.rowid FROM events prev WHERE prev.session_id = new.session_id "
@@ -216,6 +219,7 @@ final class SqliteSchema {
             + "AND prev.rowid != new.rowid AND (" + "COALESCE(json_extract(new.payload,'$.aborted'), 0) = 1 "
             + "OR COALESCE(json_extract(prev.payload,'$.revision'), 0) < COALESCE(json_extract(new.payload,'$.revision'), 0))); ";
 
+        // 旧数据库可能还沿用之前的筛选方式，先移除旧触发器再统一建立。
         statement.execute("DROP TRIGGER IF EXISTS message_search_insert");
         statement.execute("DROP TRIGGER IF EXISTS message_search_delete");
         statement.execute("DROP TRIGGER IF EXISTS message_search_update");
@@ -225,6 +229,7 @@ final class SqliteSchema {
             + "SELECT new.rowid,new.session_id,new.sequence,"
             + "COALESCE(json_extract(new.payload,'$.input'),json_extract(new.payload,'$.text'),'') " + "WHERE "
             + indexedCondition + "; END");
+        // 回退历史删掉事件时，书签、搜索结果和显示用的消息块也要同步删除。
         statement.execute("CREATE TRIGGER message_search_delete AFTER DELETE ON events BEGIN "
             + "DELETE FROM message_search WHERE rowid=old.rowid; "
             + "DELETE FROM message_bookmarks WHERE session_id=old.session_id AND sequence=old.sequence; "

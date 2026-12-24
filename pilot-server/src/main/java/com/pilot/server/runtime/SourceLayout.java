@@ -115,6 +115,7 @@ public final class SourceLayout {
         return findPath(start, levels, path -> matches.test(path) ? path : null);
     }
 
+    /** 从启动目录逐层往上找，先用最近的匹配，超过指定层数就停。 */
     private static Path findPath(Path start, int levels, Function<Path, Path> locate) {
         Path current = Checks.isNotNull(start, "start 不能为空").toAbsolutePath().normalize();
         for (int i = 0; i < levels && current != null; i++, current = current.getParent()) {

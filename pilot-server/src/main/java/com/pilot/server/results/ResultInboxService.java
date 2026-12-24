@@ -108,6 +108,7 @@ public class ResultInboxService {
             .orElseThrow(() -> new IllegalArgumentException("结果不存在或不在最近结果窗口，请打开原对话查看"));
     }
 
+    /** 只标记用户看到的那个版本，任务重新运行后要先刷新再处理新结果。 */
     public Item mark(String id, String revision, String action) {
         Item item = get(id);
         Checks.isTrue(item.revision().equals(revision), () -> new IllegalStateException("结果已更新，请刷新后操作"));
@@ -115,6 +116,7 @@ public class ResultInboxService {
         return get(id);
     }
 
+    /** 结果详情同时展示验收要求、验证进度和未完成项，旧任务缺记录时标为未知。 */
     public Detail detail(String id) {
         Item item = get(id);
         TaskControlService.TaskContract task = resolveDetailTask(item);
@@ -124,6 +126,7 @@ public class ResultInboxService {
             task == null || task.execution() == null ? "" : task.execution().gap());
     }
 
+    /** 优先查本次运行保存的详情，借用会话当前的任务前还要确认它属于这项计划。 */
     private TaskControlService.TaskContract resolveDetailTask(Item item) {
         TaskControlService.TaskContract task = item.runId() == null ? null : tasks.result(item.runId());
         if (task != null || item.scheduleId() == null) return task;
@@ -137,7 +140,9 @@ public class ResultInboxService {
         return research(tasks.load(sessionId));
     }
 
+    /** 合并计划任务和普通会话，同一个计划产生的运行不能再列一条聊天结果。 */
     private Page page(int limit, Instant since) {
+        // 页面多取一条来判断是否还有结果，全量投递时不能再加一，否则整数会溢出。
         List<EventEnvelope> endings = repository.endings(limit == Integer.MAX_VALUE ? limit : limit + 1, since);
         Map<String, EventEnvelope> byRun = new HashMap<>();
         endings.forEach(e -> byRun.put(e.runId(), e));
@@ -153,6 +158,7 @@ public class ResultInboxService {
 
         Map<String, Session> sessionIndex = new HashMap<>();
         sessions.list().forEach(session -> sessionIndex.put(session.id(), session));
+        // 普通会话按运行编号查已读记录，计划按计划编号查，离线通知无需读取这些标记。
         List<String> receiptIds = new ArrayList<>(byRun.keySet());
         jobs.forEach(job -> receiptIds.add(job.id()));
         Map<String, ResultInboxRepository.Receipt> receipts = limit == Integer.MAX_VALUE ? Map.of()
@@ -161,6 +167,7 @@ public class ResultInboxService {
         Set<String> scheduledSessions = new HashSet<>();
         List<Item> items = new ArrayList<>();
         for (ScheduledTask job : jobs) {
+            // 先记下计划占用的会话，计划还没结束时也不能把它的中间结果当普通聊天列出来。
             scheduledSessions.add(job.sessionId());
             if (!WireEnum.in(job.state(), ScheduleState.COMPLETED, ScheduleState.NEEDS_ATTENTION)
                 || !sessionIndex.containsKey(job.sessionId())) {
@@ -181,14 +188,17 @@ public class ResultInboxService {
             items.add(buildChatItem(end, session, receipts));
         }
 
+        // 先把两类结果混在一起按时间排序，再截取最近的一页。
         items.sort(Comparator.comparing(Item::at).reversed().thenComparing(Item::id));
         return new Page(items.stream().filter(item -> !item.at().isBefore(since)).limit(limit).toList(),
             endings.size() > limit || items.size() > limit);
     }
 
+    /** 用计划编号收取结果，重试或运行结束事件变化后算新版本。 */
     private Item buildScheduleItem(ScheduledTask job, Map<String, EventEnvelope> byRun,
         Map<String, EventEnvelope> scheduledEnds, Map<String, ResultInboxRepository.Receipt> receipts) {
         EventEnvelope end = byRun.get(job.runId());
+        // 最近一页可能没包含这次运行，再查专门为计划任务取出的结束记录。
         if (end == null && job.runId() != null) {
             end = scheduledEnds.get(job.runId());
         }
@@ -196,6 +206,7 @@ public class ResultInboxService {
         String revision =
             job.state() + ":" + job.runId() + ":" + job.attempts() + ":" + (end == null ? 0 : end.sequence());
         ResultInboxRepository.Receipt receipt = receipt(receipts, job.id(), revision);
+        // 时间优先用计划结束时间，没结束事件时还有计划执行时间可以显示。
         Instant at = job.endedAt() != null ? job.endedAt() : end == null ? job.runAt() : end.timestamp();
         return new Item(job.id(), revision, job.sessionId(), job.name(), Source.SCHEDULE.name(), job.state(),
             scheduleSummary(job, end), at, job.runId(), job.id(), receipt.isSeen(), receipt.isHandled(),
@@ -203,16 +214,19 @@ public class ResultInboxService {
             completed == null ? List.of() : completed.openSteps(), job.workspace());
     }
 
+    /** 普通会话要分清已经交付、等待复查和必须介入三种状态。 */
     private Item buildChatItem(EventEnvelope end, Session session, Map<String, ResultInboxRepository.Receipt> receipts) {
         RunCompleted completed = end.payload() instanceof RunCompleted c ? c : null;
         RunEnded ended = end.payload() instanceof RunEnded e ? e : null;
         TaskControlService.TaskContract resultTask = tasks.result(end.runId());
+        // 即使收到完成事件，验证失败或还有未完步骤也不能直接显示完成。
         ChatState state = completed != null
             ? (verificationNeedsAttention(resultTask, completed) ? ChatState.NEEDS_ATTENTION
                 : completed.openSteps().isEmpty() ? ChatState.COMPLETED : ChatState.AWAITING_REVIEW)
             : ended != null ? ChatState.AWAITING_REVIEW : ChatState.NEEDS_ATTENTION;
         String summary = completed != null ? completed.summary()
             : ended != null ? ended.summary() : ((RunFailed)end.payload()).message();
+        // 结果更新后事件序号会变，旧的已读状态就不再适用。
         String revision = end.sessionId() + ":" + end.sequence();
         ResultInboxRepository.Receipt receipt = receipt(receipts, end.runId(), revision);
         List<String> changedFiles =
@@ -225,6 +239,7 @@ public class ResultInboxService {
             null);
     }
 
+    /** 只展示成功记录下来的调研证据，失败的调用不能当成调研结论。 */
     private List<Research> research(TaskControlService.TaskContract task) {
         if (task == null || task.execution() == null) return List.of();
         List<Research> result = new ArrayList<>();
@@ -238,6 +253,7 @@ public class ResultInboxService {
         return List.copyOf(result);
     }
 
+    /** 旧调研结果可能只有一段文字，解析不了时留下原文供查看。 */
     private Research parseResearch(TaskControlService.Evidence evidenceItem) {
         try {
             JsonNode json = mapper.readTree(evidenceItem.result());
@@ -258,6 +274,7 @@ public class ResultInboxService {
         return values;
     }
 
+    /** 检查失败或已经过期需要提醒，没做检查则要看这次改的是什么。 */
     private static boolean verificationNeedsAttention(TaskControlService.TaskContract task, RunCompleted completed) {
         if (task == null || task.execution() == null) {
             return false;
@@ -275,6 +292,7 @@ public class ResultInboxService {
             || execution.evidence().stream().anyMatch(e -> EvidenceStatus.RUNNING.is(e.status()) && e.check() != null);
     }
 
+    /** 需要介入时同时展示计划的报错和最近一次运行的摘要。 */
     private static String scheduleSummary(ScheduledTask job, EventEnvelope end) {
         String result = end == null ? ""
             : end.payload() instanceof RunCompleted c ? c.summary() : end.payload() instanceof RunEnded e ? e.summary()

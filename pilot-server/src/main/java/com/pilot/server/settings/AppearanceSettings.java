@@ -116,6 +116,7 @@ public class AppearanceSettings {
         Optional<StoredBackgroundFile> customFile = resolveCustomBackgroundFile();
         String mode = normalizeOrDefault(store.find(KEY_MODE).orElse("none"), ALLOWED_MODES, "none");
         String presetId = store.find(KEY_PRESET).orElse("");
+        // 内置图片下架或自定义文件被删时，页面退回到无背景模式。
         if ("preset".equals(mode) && !PRESET_ACCENTS.containsKey(presetId)) {
             mode = "none";
             presetId = "";
@@ -123,6 +124,7 @@ public class AppearanceSettings {
         if ("custom".equals(mode) && customFile.isEmpty()) {
             mode = "none";
         }
+        // 范围、透明度和模糊度独立读取，图片失效不影响这些设置。
         String scope = normalizeOrDefault(store.find(KEY_SCOPE).orElse("thread"), ALLOWED_SCOPES, "thread");
         int opacity = parseBoundedInt(KEY_OPACITY, OPACITY_BOUNDS);
         int blur = parseBoundedInt(KEY_BLUR, BLUR_BOUNDS);
@@ -142,8 +144,10 @@ public class AppearanceSettings {
     public synchronized BackgroundSnapshot saveCustomBackground(UploadPayload payload) {
         String rawAccent = payload == null ? null : payload.recommendedAccent();
         String safeAccent = rawAccent == null ? "" : validateAccentOrEmpty(rawAccent);
+        // 先检查颜色再写图片，避免颜色填错了却已经替换掉原图。
         WrittenImage written = storage.writeValidatedImage(payload);
 
+        // 文件写成功后才切换成自定义模式，并清掉之前的内置图片选择。
         Map<String, String> updates = new HashMap<>();
         updates.put(KEY_MODE, "custom");
         updates.put(KEY_PRESET, "");
@@ -179,8 +183,10 @@ public class AppearanceSettings {
         return storage.resolveStoredFile(fileName, mimeType, version);
     }
 
+    /** 把本次传入的选项和原值合起来检查，允许只调一项。 */
     private Map<String, String> collectSettingUpdates(BackgroundUpdate update, BackgroundSnapshot current) {
         String nextMode = resolveUpdatedMode(update.mode(), current.mode());
+        // 内置图片编号是否需要保留，取决于这次选完之后的背景模式。
         String nextPreset = resolveUpdatedPreset(update.presetId(), nextMode, current.presetId());
         int nextOpacity = resolveUpdatedRange(update.opacity(), current.opacity(), OPACITY_BOUNDS);
         int nextBlur = resolveUpdatedRange(update.blur(), current.blur(), BLUR_BOUNDS);
@@ -191,12 +197,14 @@ public class AppearanceSettings {
         updates.put(KEY_SCOPE, resolveAllowedChoice(update.scope(), current.scope(), ALLOWED_SCOPES, "范围"));
         updates.put(KEY_OPACITY, Integer.toString(nextOpacity));
         updates.put(KEY_BLUR, Integer.toString(nextBlur));
+        // 没传推荐颜色就不改，传空字符串才是清除。
         if (update.recommendedAccent() != null) {
             updates.put(KEY_CUSTOM_ACCENT, validateAccentOrEmpty(update.recommendedAccent()));
         }
         return updates;
     }
 
+    /** 自定义图片的信息以实际文件为准，文件缺失时不返回旧名字和版本。 */
     private BackgroundSnapshot buildSnapshot(ResolvedFields fields, StoredBackgroundFile customFile) {
         boolean hasCustom = customFile != null;
         String customName = hasCustom ? store.find(KEY_CUSTOM_NAME).orElse("") : "";
@@ -207,6 +215,7 @@ public class AppearanceSettings {
             fields.getBlur(), hasCustom, customName, customMime, customVersion, accent);
     }
 
+    /** 内置背景用预设色，自定义图片只有文件还在时才沿用保存的颜色。 */
     private String resolveEffectiveAccent(String mode, String presetId, boolean hasCustom) {
         if ("preset".equals(mode)) {
             return PRESET_ACCENTS.getOrDefault(presetId, "");
@@ -217,6 +226,7 @@ public class AppearanceSettings {
         return "";
     }
 
+    /** 切到自定义背景前还要确认图片仍在，磁盘上的文件可能已被移走。 */
     private String resolveUpdatedMode(String rawMode, String currentMode) {
         String nextMode = resolveAllowedChoice(rawMode, currentMode, ALLOWED_MODES, "背景模式");
         Checks.isTrue(!"custom".equals(nextMode) || resolveCustomBackgroundFile().isPresent(),
@@ -224,6 +234,7 @@ public class AppearanceSettings {
         return nextMode;
     }
 
+    /** 切出内置背景时清掉图片编号，留在内置模式才检查它是否有效。 */
     private String resolveUpdatedPreset(String rawPreset, String nextMode, String currentPreset) {
         if (!"preset".equals(nextMode)) {
             return "";
@@ -234,6 +245,7 @@ public class AppearanceSettings {
         return candidate;
     }
 
+    /** 没传就沿用原选项，明确提交了不支持的值要给用户报错。 */
     private static String resolveAllowedChoice(String raw, String fallback, Set<String> allowed, String label) {
         if (raw == null) {
             return fallback;
@@ -243,6 +255,7 @@ public class AppearanceSettings {
         return normalized;
     }
 
+    /** 用户输入超出滑块范围时直接提示，不能悄悄改成另一个数。 */
     private static int resolveUpdatedRange(Integer candidate, int fallback, Bounds bounds) {
         if (candidate == null) {
             return fallback;
@@ -252,6 +265,7 @@ public class AppearanceSettings {
         return candidate;
     }
 
+    /** 空字符串表示不指定强调色，其他颜色只能从可选项里挑。 */
     private static String validateAccentOrEmpty(String rawAccent) {
         String normalized = rawAccent.strip().toLowerCase(Locale.ROOT);
         if (normalized.isEmpty()) {
@@ -261,6 +275,7 @@ public class AppearanceSettings {
         return normalized;
     }
 
+    /** 读取旧配置时把越界值拉回有效范围，连数字都读不出才用默认值。 */
     private int parseBoundedInt(String key, Bounds bounds) {
         String raw = store.find(key).orElse("");
         if (raw.isBlank()) {

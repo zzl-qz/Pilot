@@ -89,6 +89,7 @@ class DiscoveredModelClient implements ModelClient {
         return target.capacity();
     }
 
+    /** 服务拒绝过原生工具后，要等新一轮验证通过才能重新启用。 */
     @Override
     public synchronized Set<NativeCapability> nativeCapabilities() {
         ModelCapabilityDiscovery.Report current = runtime.capabilityReport(target);
@@ -100,6 +101,7 @@ class DiscoveredModelClient implements ModelClient {
         return rejected ? Set.of() : runtime.nativeCapabilities(target);
     }
 
+    /** 分清被拒的是整个协议还是某项工具，前者要换协议，后者可以继续用原协议。 */
     @Override
     public synchronized boolean disableRejectedNativeTools(Throwable failure) {
         if (!(failure instanceof NativeToolRejectedException refusal)) {
@@ -108,6 +110,7 @@ class DiscoveredModelClient implements ModelClient {
         String currentProtocol = applied instanceof AnthropicMessagesModelClient ? ModelProtocols.ANTHROPIC_MESSAGES
             : applied instanceof OpenAiResponsesModelClient ? ModelProtocols.OPENAI_RESPONSES
                 : ModelProtocols.CHAT_COMPLETIONS;
+        // 记住已被拒绝的协议，避免下一次又切回同一个。
         if (refusal.protocolRejected()) {
             if (!rejectedProtocols.add(currentProtocol)) {
                 return false;
@@ -123,6 +126,7 @@ class DiscoveredModelClient implements ModelClient {
             }
             fallbackProtocol = currentProtocol;
         }
+        // 留下被拒时的报告，之后才能辨认哪些结果是重新验证得来的。
         rejected = true;
         runtime.rejectNative(target, fallbackProtocol, refusal.protocolRejected());
         rejectedReport = runtime.capabilityReport(target);
@@ -177,6 +181,7 @@ class DiscoveredModelClient implements ModelClient {
         boolean responsesProtocol) {
         String raw = options == null || options.reasoningEffort() == null ? ""
             : options.reasoningEffort().strip().toLowerCase(Locale.ROOT);
+        // 明确关掉推理时就不传强度，不能再用自动值补回来。
         if ("off".equals(raw) || "none".equals(raw)) {
             return "";
         }
@@ -188,18 +193,22 @@ class DiscoveredModelClient implements ModelClient {
         if ("off".equals(thinkingMode) || "none".equals(thinkingMode)) {
             return "";
         }
+        // 自动模式只给指定模型系列的 Responses 请求补默认强度。
         String normalized = normalizeModelName(model);
         boolean reasoningFamily = OPENAI_REASONING_FAMILY.matcher(normalized).matches();
         return responsesProtocol && reasoningFamily ? "medium" : "";
     }
 
+    /** 根据最新的能力和参数决定能否复用上次的客户端。 */
     private synchronized ModelClient client() {
         Set<NativeCapability> capabilities = nativeCapabilities();
         ModelCapabilityDiscovery.Report report = runtime.capabilityReport(target);
         ModelRuntimeSettings.Options runtimeOptions = runtime.options(target);
+        // 服务端明确拒绝过的能力优先按回退方案处理。
         String protocol = rejected ? fallbackProtocol : runtime.protocol(target, runtimeOptions, report, capabilities);
         ModelParameterState parameters = runtime.parameters(target, protocol);
         String plan = protocol + ":" + capabilities;
+        // 协议一样也要看参数对象是否已经换过，避免沿用旧设置。
         if (applied != null && plan.equals(appliedPlan) && parameters == appliedParameters) {
             return applied;
         }
@@ -209,6 +218,7 @@ class DiscoveredModelClient implements ModelClient {
         return applied;
     }
 
+    /** 把同一套模型设置换成各家接口实际接受的地址、思考参数和工具声明。 */
     private ModelClient buildClient(String protocol, ModelRuntimeSettings.Options runtimeOptions,
         Set<NativeCapability> capabilities, ModelParameterState parameters) {
         URI endpoint = URI.create(target.endpoint());
@@ -253,6 +263,7 @@ class DiscoveredModelClient implements ModelClient {
             .withParameterState(parameters).withReasoningEffort(requested);
     }
 
+    /** 比对模型系列前去掉提供商前缀，兼容带斜杠的模型名。 */
     private static String normalizeModelName(String model) {
         String normalized = model == null ? "" : model.strip().toLowerCase(Locale.ROOT);
         int slash = normalized.lastIndexOf('/');

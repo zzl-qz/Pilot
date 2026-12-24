@@ -40,6 +40,7 @@ class RestorePaths {
         this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
     }
 
+    /** 用目录边界比对路径，避免把同名前缀的兄弟目录也迁走。 */
     static String suffix(String source, String root) {
         if (root.isBlank() || source.isBlank()) {
             return null;
@@ -51,6 +52,7 @@ class RestorePaths {
             : normalized.startsWith(child) ? normalized.substring(child.length()) : null;
     }
 
+    /** 找到对应的旧目录后只换前缀，里面的子目录结构照旧。 */
     String relocate(String value) throws IOException {
         for (var entry : mappings) {
             String relative = suffix(value, entry.getKey());
@@ -62,6 +64,7 @@ class RestorePaths {
         return value;
     }
 
+    /** 还原时除了工作区字段，事件、消息和计划任务里也可能留着旧路径。 */
     void database(Connection connection, String defaultWorkspace) throws IOException, SQLException {
         backfillDefaultWorkspace(connection, defaultWorkspace);
         for (String table : List.of("sessions", "run_checkpoints")) {
@@ -81,6 +84,7 @@ class RestorePaths {
         }
     }
 
+    /** 旧会话没填目录表示沿用默认值，默认位置变了就得把新位置写进去。 */
     private void backfillDefaultWorkspace(Connection connection, String defaultWorkspace)
         throws IOException, SQLException {
         String relocated = relocate(defaultWorkspace);
@@ -92,6 +96,7 @@ class RestorePaths {
         }
     }
 
+    /** 只重写确实发生变化的 JSON 文件，没用到旧路径的保持原样。 */
     private void rewriteDirectoryJsonFiles(Path folder) throws IOException {
         if (!Files.isDirectory(folder)) return;
         List<Path> jsonFiles;
@@ -106,6 +111,7 @@ class RestorePaths {
         }
     }
 
+    /** 只替换附件说明中匹配到的路径，保留消息的其余文字。 */
     private String rewriteNote(String value) throws IOException {
         var match = ATTACHMENT_NOTE.matcher(value);
         StringBuilder updated = new StringBuilder();
@@ -115,6 +121,7 @@ class RestorePaths {
         return match.appendTail(updated).toString();
     }
 
+    /** 数组里每个对象都可能带路径，改到一个也不能提前返回。 */
     private boolean rewriteJson(JsonNode node) throws IOException {
         if (node instanceof ObjectNode object) return rewriteObject(object);
         if (!node.isArray()) return false;
@@ -125,6 +132,7 @@ class RestorePaths {
         return changed;
     }
 
+    /** 遍历每个字段和嵌套对象，前面已有改动也不能跳过后面的路径。 */
     private boolean rewriteObject(ObjectNode object) throws IOException {
         boolean changed = false;
         for (String field : object.propertyNames()) {
@@ -138,6 +146,7 @@ class RestorePaths {
         return changed;
     }
 
+    /** 只替换约定的路径字段和正文中能识别的引用，其他文字即便相似也保留。 */
     private boolean rewriteTextField(ObjectNode object, String field, String value) throws IOException {
         String replacement = PATH_FIELDS.contains(field) ? relocate(value)
             : field.equals("content") || field.equals("input") ? rewriteNote(value) : value;
@@ -151,6 +160,7 @@ class RestorePaths {
         return node != null && rewriteJson(node) ? mapper.writeValueAsString(node) : text;
     }
 
+    /** 老备份可能缺少某张表，存在时才按行更新变动过的字段。 */
     private static void rewriteColumn(Connection connection, String table, String column, Rewrite rewrite)
         throws IOException, SQLException {
         if (!tableExists(connection, table)) return;
@@ -164,6 +174,7 @@ class RestorePaths {
         }
     }
 
+    /** 旧备份可能缺少后来新增的表，改写记录前要先查表是否存在。 */
     private static boolean tableExists(Connection connection, String table) throws SQLException {
         try (var statement =
             connection.prepareStatement("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'")) {

@@ -89,6 +89,7 @@ final class SqliteSchemaMigrator {
         }
     }
 
+    /** 一次迁移和它对应的版本号一起提交，中途失败下次仍从原版本开始。 */
     private static void applySingleMigration(Statement statement, Migration migration) throws SQLException {
         statement.execute("BEGIN IMMEDIATE");
         try {

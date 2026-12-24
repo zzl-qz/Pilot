@@ -86,6 +86,7 @@ public class TaskDiagnosticsService {
         this.snapshots = snapshots;
     }
 
+    /** 优先按最近一次启动事件查验证结果，历史不全时再从检查点找运行编号。 */
     public DiagnosticsController.ValidationView validationView(Session session) {
         Checks.isNotNull(session, "session 不能为空");
         String sessionId = session.id();
@@ -98,6 +99,7 @@ public class TaskDiagnosticsService {
         return new DiagnosticsController.ValidationView(report, report.recent());
     }
 
+    /** 重试、用量和最近的工具结果都取自同一次运行，别把上一轮的状态混进来。 */
     public Diagnostics diagnose(String sessionId) {
         Session session = sessions.find(sessionId).orElse(null);
         List<EventEnvelope> events = sessions.events(sessionId);
@@ -138,6 +140,7 @@ public class TaskDiagnosticsService {
             storageHealth(), usage == null ? null : usage.details());
     }
 
+    /** 已结束的命令算到结束时间，仍在执行的命令算到现在。 */
     private List<CommandView> buildCommands(String sessionId) {
         CommandTaskManager manager = commandTasks.getIfAvailable();
         if (manager == null) {
@@ -151,6 +154,7 @@ public class TaskDiagnosticsService {
             .toList();
     }
 
+    /** 只展示出问题的存储区域，具体原因先去掉敏感信息。 */
     private String storageHealth() {
         StorageHealthService.Snapshot snapshot = storageHealthService.snapshot();
         if (snapshot.healthy()) {
@@ -160,6 +164,7 @@ public class TaskDiagnosticsService {
             .map(issue -> issue.area() + "（" + Redaction.text(issue.reason()) + "）").collect(Collectors.joining("；"));
     }
 
+    /** 区分从没记录检查点、已经释放和仍由某个实例持有。 */
     private String leaseState(RunCheckpoint checkpoint) {
         if (checkpoint == null) {
             return "无";
@@ -170,6 +175,7 @@ public class TaskDiagnosticsService {
         return "持有者 " + checkpoint.owner() + "，到期 " + checkpoint.leaseExpiresAt();
     }
 
+    /** 旧检查点可能没有心跳时间，此时无法判断等了多久，不能从 1970 年开始算。 */
     private static Long elapsed(RunCheckpoint checkpoint) {
         if (checkpoint.heartbeatAt() == null || checkpoint.heartbeatAt().toEpochMilli() == 0) {
             return null;
@@ -186,6 +192,7 @@ public class TaskDiagnosticsService {
         return null;
     }
 
+    /** 从最近的启动事件认出这一轮，其他迟到的消息不能把当前运行改回去。 */
     private static String latestRunId(List<EventEnvelope> events) {
         for (int index = events.size() - 1; index >= 0; index--) {
             EventEnvelope event = events.get(index);
@@ -196,6 +203,7 @@ public class TaskDiagnosticsService {
         return null;
     }
 
+    /** 重试之后如果已经有工具、回复或结束消息，就不再显示仍在重试。 */
     private static RunRetrying currentRetry(List<EventEnvelope> events) {
         for (int index = events.size() - 1; index >= 0; index--) {
             SessionEvent event = events.get(index).payload();
@@ -211,10 +219,12 @@ public class TaskDiagnosticsService {
         return null;
     }
 
+    /** 有验证记录就按当时检查的文件重算，没记录再看这轮有没有需要验证的改动。 */
     private ValidationLedger.Report evaluateValidation(String sessionId, Session session, List<EventEnvelope> events,
         String runId, RunCheckpoint checkpoint) {
         List<ValidationEvidence> recentEvidence = validations.recent(sessionId);
         if (!recentEvidence.isEmpty()) {
+            // 用当前文件内容和最近一次验证时比较，避免把旧版本的通过结论沿用到现在。
             ValidationEvidence latestEvidence = recentEvidence.getLast();
             String currentCandidate =
                 WorkspaceFingerprint.of(SessionLookup.workspaceOf(session), latestEvidence.files());
@@ -223,6 +233,7 @@ public class TaskDiagnosticsService {
         if (!hasAnyRun(events, checkpoint)) {
             return validations.report(sessionId, "", true);
         }
+        // 已经跑过但没改到需要验证的代码，要和从未跑过区分开。
         String effectiveRunId = runId != null ? runId : lastRunEventId(events);
         List<String> changedFiles = latestRunChangedFiles(events, effectiveRunId);
         if (!VerificationCheck.touchesVerifiableCode(changedFiles)) {
@@ -232,6 +243,7 @@ public class TaskDiagnosticsService {
         return validations.report(sessionId, currentCandidate, true);
     }
 
+    /** 有些会话只留下检查点或结束事件，也能证明任务启动过。 */
     private static boolean hasAnyRun(List<EventEnvelope> events, RunCheckpoint checkpoint) {
         if (checkpoint != null) {
             return true;
@@ -246,6 +258,7 @@ public class TaskDiagnosticsService {
         return false;
     }
 
+    /** 缺启动记录时，最近的结束、失败或取消事件也能指明是哪一次运行。 */
     private static String lastRunEventId(List<EventEnvelope> events) {
         for (int index = events.size() - 1; index >= 0; index--) {
             EventEnvelope event = events.get(index);
@@ -259,6 +272,7 @@ public class TaskDiagnosticsService {
         return null;
     }
 
+    /** 从指定运行的结束事件收集改动文件，缺少结束信息才去找快照。 */
     private List<String> latestRunChangedFiles(List<EventEnvelope> events, String effectiveRunId) {
         LinkedHashSet<String> files = new LinkedHashSet<>();
         boolean sawTerminalWithChanges = false;
@@ -268,6 +282,7 @@ public class TaskDiagnosticsService {
                 continue;
             }
             SessionEvent payload = event.payload();
+            // 即使文件列表为空，也要记下已收到结束事件。
             if (payload instanceof RunCompleted completed) {
                 files.addAll(completed.changedFiles());
                 sawTerminalWithChanges = true;
@@ -276,6 +291,7 @@ public class TaskDiagnosticsService {
                 sawTerminalWithChanges = true;
             }
         }
+        // 运行中断时可能来不及写结束事件，尝试从同一次运行的快照找文件。
         if (sawTerminalWithChanges || snapshots == null || effectiveRunId == null) return List.copyOf(files);
         RunSnapshotService.SnapshotMeta meta = snapshots.meta(effectiveRunId);
         if (meta == null) return List.copyOf(files);

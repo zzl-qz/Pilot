@@ -53,11 +53,13 @@ public class MobileRequestFilter extends OncePerRequestFilter {
         this.limits = Checks.isNotNull(limits, "limits 不能为空");
     }
 
+    /** 手机写请求可能在断线后重发，用持久编号找回之前的结果。 */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws ServletException, IOException {
         String id = request.getHeader("X-Pilot-Request-Id");
         if (id == null || "GET".equals(request.getMethod())) {
+            // 普通请求还能照常走，手机写操作缺少编号时不能放行。
             if (isMissingMobileWriteId(request, id)) {
                 failure(response, 400, "写操作必须提供持久请求标识", true);
                 return;
@@ -70,6 +72,7 @@ public class MobileRequestFilter extends OncePerRequestFilter {
             return;
         }
 
+        // 比上限多读一个字节，刚好到上限和超限就能区分开。
         long budget = resolveBodyBudget(request);
         byte[] body = request.getInputStream().readNBytes((int)Math.min(budget + 1, Integer.MAX_VALUE));
         if (body.length > budget) {
@@ -77,10 +80,12 @@ public class MobileRequestFilter extends OncePerRequestFilter {
             return;
         }
 
+        // 先对本次内容做标记，再把查旧回执和执行新操作放进同一把锁。
         String fingerprint = buildFingerprint(request, body);
         receipts.withRequestLock(id, () -> handleWithReceipt(request, response, chain, id, body, fingerprint));
     }
 
+    /** 有回执先看能不能重放，确实没执行过才把请求交给业务处理。 */
     private void handleWithReceipt(HttpServletRequest request, HttpServletResponse response, FilterChain chain,
         String id, byte[] body, String fingerprint) throws IOException, ServletException {
         try {
@@ -96,6 +101,7 @@ public class MobileRequestFilter extends OncePerRequestFilter {
         }
     }
 
+    /** 编号一样还要核对内容，上次执行结果不明时让用户先查记录。 */
     private void replaySaved(HttpServletResponse response, MobileReceiptStore.Receipt saved, String fingerprint)
         throws IOException {
         if (!saved.fingerprint().equals(fingerprint)) {
@@ -112,6 +118,7 @@ public class MobileRequestFilter extends OncePerRequestFilter {
         response.getOutputStream().write(Base64.getDecoder().decode(saved.body()));
     }
 
+    /** 先留执行中的记录，再写实际结果，最后才把响应发给手机。 */
     private void executeAndRecord(HttpServletRequest request, HttpServletResponse response, FilterChain chain,
         String id, byte[] body, String fingerprint) throws IOException, ServletException {
         long expires = receipts.validateNew(id);
@@ -133,6 +140,7 @@ public class MobileRequestFilter extends OncePerRequestFilter {
         cached.copyBodyToResponse();
     }
 
+    /** 普通消息请求按附件上传限额读取，带设备编号的手机请求另有限制。 */
     private long resolveBodyBudget(HttpServletRequest request) {
         if (AttachmentBodyLimitFilter.isMessageRequest(request) && request.getHeader("X-Pilot-Device-Id") == null) {
             return limits.maxRequestBytes();
@@ -168,8 +176,10 @@ public class MobileRequestFilter extends OncePerRequestFilter {
             this.bytes = bytes;
         }
 
+        /** 过滤器已经读过原始请求，把缓存的字节交给后面的接口再读一次。 */
         @Override
         public ServletInputStream getInputStream() {
+            // 每次都从头读，不能把上个读取者停下的位置传给下一个。
             ByteArrayInputStream input = new ByteArrayInputStream(bytes);
             return new ServletInputStream() {
                 @Override
@@ -182,6 +192,7 @@ public class MobileRequestFilter extends OncePerRequestFilter {
                     return input.read(buffer, offset, length);
                 }
 
+                // 数据全在内存里，读完最后一个字节就算结束。
                 @Override
                 public boolean isFinished() {
                     return input.available() == 0;
