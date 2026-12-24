@@ -91,13 +91,7 @@ final class McpTrustCoordinator {
         }
         List<String> drifted = new ArrayList<>();
         for (Map.Entry<String, McpTrustStore.ToolPin> pinned : record.tools().entrySet()) {
-            McpToolInfo current = null;
-            for (McpToolInfo info : declared) {
-                if (info.name().equals(pinned.getKey())) {
-                    current = info;
-                    break;
-                }
-            }
+            McpToolInfo current = findToolByName(declared, pinned.getKey());
             if (current != null && !McpTrustStore.hash(current).equals(pinned.getValue().hash())) {
                 drifted.add(pinned.getKey());
             }
@@ -105,6 +99,13 @@ final class McpTrustCoordinator {
         if (!drifted.isEmpty()) {
             notes.put(clientKey, "工具定义与受信任版本不一致：" + String.join("、", drifted));
         }
+    }
+
+    private static McpToolInfo findToolByName(List<McpToolInfo> declared, String name) {
+        for (McpToolInfo info : declared) {
+            if (info.name().equals(name)) return info;
+        }
+        return null;
     }
 
     /**

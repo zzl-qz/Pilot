@@ -101,22 +101,23 @@ class McpHttpTransport implements AutoCloseable {
         connected = false;
         String sid = sessionId;
         sessionId = null;
-        if (sid != null && !sid.isBlank()) {
-            try {
-                HttpRequest deleteReq = baseRequest(baseUri, Duration.ofSeconds(3))
-                        .header("Mcp-Session-Id", sid)
-                        .DELETE()
-                        .build();
-                try (var ignored = BoundedHttp.open(http, deleteReq, Duration.ofSeconds(3), BoundedHttp.ERROR_BYTES)) {
-                    // 仅需完成受限 DELETE 通知，响应体直接丢弃关闭
-                }
-            } catch (IOException | InterruptedException | RuntimeException ignored) {
-                if (ignored instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-        }
+        sendSessionDelete(sid);
         http.close();
+    }
+
+    private void sendSessionDelete(String sid) {
+        if (sid == null || sid.isBlank()) return;
+        HttpRequest deleteReq = baseRequest(baseUri, Duration.ofSeconds(3))
+                .header("Mcp-Session-Id", sid)
+                .DELETE()
+                .build();
+        try (var ignored = BoundedHttp.open(http, deleteReq, Duration.ofSeconds(3), BoundedHttp.ERROR_BYTES)) {
+            // 仅需完成受限 DELETE 通知，响应体直接丢弃关闭
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException ignored) {
+            // 关闭通知尽力即可，忽略网络与关闭期异常
+        }
     }
 
     private synchronized void initializeExpiredSession(long id, Map<String, Object> params, long deadline,
@@ -298,11 +299,9 @@ class McpHttpTransport implements AutoCloseable {
         if (sentSessionId != null && !sentSessionId.isBlank()) {
             req.header("Mcp-Session-Id", sentSessionId);
         }
-        if (includeEventId) {
-            String sentEventId = lastEventId;
-            if (sentEventId != null && !sentEventId.isBlank()) {
-                req.header("Last-Event-ID", sentEventId);
-            }
+        String sentEventId = includeEventId ? lastEventId : null;
+        if (sentEventId != null && !sentEventId.isBlank()) {
+            req.header("Last-Event-ID", sentEventId);
         }
         return new PreparedRequest(req.build(), sentSessionId, oauthUsed);
     }

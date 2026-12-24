@@ -167,13 +167,16 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         int col = findSymbolColumnZeroBased(defFile, primary.startLine(), primary.name());
         try {
             JsonNode refs = client.references(defFile, langId, Math.max(0, primary.startLine() - 1), col, false);
-            if (refs != null && refs.isArray()) {
-                for (JsonNode ref : refs) {
-                    recordLspLocation(ref, linesByFile);
-                }
-            }
+            recordLspLocations(refs, linesByFile);
         } catch (IOException e) {
             log.debug("热 LSP references 查询失败，回退本地索引: {}", e.getMessage());
+        }
+    }
+
+    private void recordLspLocations(JsonNode refs, Map<String, Set<Integer>> linesByFile) {
+        if (refs == null || !refs.isArray()) return;
+        for (JsonNode ref : refs) {
+            recordLspLocation(ref, linesByFile);
         }
     }
 
@@ -210,27 +213,31 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
     }
 
     private Set<Integer> findCodeLinesInFile(String relativePath, Set<String> targetNames) {
-        Set<Integer> matched = new TreeSet<>();
         try {
             Path file = pathValidator.resolve(relativePath);
-            if (!Files.isRegularFile(file) || Files.size(file) > MAX_CALL_SITE_FILE_BYTES) {
-                return matched;
-            }
+            if (!Files.isRegularFile(file) || Files.size(file) > MAX_CALL_SITE_FILE_BYTES) return new TreeSet<>();
             List<String> lines = readDecodedLines(file);
             List<String> masked = CodeIndex.stripCommentsAndStrings(lines, FileNames.extension(file));
-            for (int i = 0; i < masked.size() && matched.size() < MAX_CALL_SITES_PER_FILE; i++) {
-                String codeLine = masked.get(i);
-                for (String name : targetNames) {
-                    if (containsIdentifier(codeLine, name)) {
-                        matched.add(i + 1);
-                        break;
-                    }
-                }
-            }
+            return collectMatchedLineNumbers(masked, targetNames);
         } catch (IOException | RuntimeException e) {
             log.debug("扫描调用点行号失败 {}: {}", relativePath, e.getMessage());
+            return new TreeSet<>();
+        }
+    }
+
+    private static Set<Integer> collectMatchedLineNumbers(List<String> masked, Set<String> targetNames) {
+        Set<Integer> matched = new TreeSet<>();
+        for (int i = 0; i < masked.size() && matched.size() < MAX_CALL_SITES_PER_FILE; i++) {
+            if (containsAnyIdentifier(masked.get(i), targetNames)) matched.add(i + 1);
         }
         return matched;
+    }
+
+    private static boolean containsAnyIdentifier(String codeLine, Set<String> targetNames) {
+        for (String name : targetNames) {
+            if (containsIdentifier(codeLine, name)) return true;
+        }
+        return false;
     }
 
     private String formatReport(ImpactReport report, Map<String, Set<Integer>> callSites, List<String> changedScope) {
@@ -280,17 +287,19 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
             return;
         }
         for (String path : paths) {
-            Set<Integer> lines = callSites.get(path);
             output.append("  - ").append(path);
-            if (lines != null && !lines.isEmpty()) {
-                List<String> formatted = new ArrayList<>(lines.size());
-                for (Integer ln : lines) {
-                    formatted.add("L" + ln);
-                }
-                output.append(" (").append(String.join(", ", formatted)).append(')');
-            }
+            appendCallSiteLines(output, callSites.get(path));
             output.append('\n');
         }
+    }
+
+    private static void appendCallSiteLines(StringBuilder output, Set<Integer> lines) {
+        if (lines == null || lines.isEmpty()) return;
+        List<String> formatted = new ArrayList<>(lines.size());
+        for (Integer ln : lines) {
+            formatted.add("L" + ln);
+        }
+        output.append(" (").append(String.join(", ", formatted)).append(')');
     }
 
     private static void appendPathSection(StringBuilder output, String heading, List<String> paths) {

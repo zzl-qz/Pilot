@@ -131,13 +131,14 @@ class SwarmSessionBoard {
         List<SwarmTask> released = new ArrayList<>();
         for (Map.Entry<String, SwarmTask> entry : tasks.entrySet()) {
             SwarmTask task = entry.getValue();
-            if (SwarmBoardService.STATUS_CLAIMED.equals(task.getStatus())
-                    && worker.equalsIgnoreCase(task.getOwner())) {
-                SwarmTask reopened = new SwarmTask(task.getId(), task.getTitle(), "",
-                        SwarmBoardService.STATUS_OPEN, reason, task.getOwnedPaths(), Instant.now());
-                entry.setValue(reopened);
-                released.add(reopened);
+            if (!SwarmBoardService.STATUS_CLAIMED.equals(task.getStatus())
+                    || !worker.equalsIgnoreCase(task.getOwner())) {
+                continue;
             }
+            SwarmTask reopened = new SwarmTask(task.getId(), task.getTitle(), "",
+                    SwarmBoardService.STATUS_OPEN, reason, task.getOwnedPaths(), Instant.now());
+            entry.setValue(reopened);
+            released.add(reopened);
         }
         return List.copyOf(released);
     }

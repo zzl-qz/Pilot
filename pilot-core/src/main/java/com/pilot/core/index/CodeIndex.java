@@ -59,14 +59,8 @@ public class CodeIndex implements AutoCloseable {
     public int refreshWorkspace(Duration cooldown) throws IOException {
         synchronized (refreshLock) {
             boolean positiveCooldown = cooldown != null && !cooldown.isZero() && !cooldown.isNegative();
-            boolean inCooldown = positiveCooldown && lastRefreshNanos != 0L
-                    && (System.nanoTime() - lastRefreshNanos) < cooldown.toNanos();
-            if (inCooldown) {
-                int delta = tryDrainWatcherInCooldownLocked();
-                if (delta >= 0) {
-                    return delta;
-                }
-            }
+            int cachedDelta = tryRefreshInCooldownLocked(positiveCooldown, cooldown);
+            if (cachedDelta >= 0) return cachedDelta;
 
             // 仅在未关闭且启用冷却复用的长生命周期索引上挂载原生监听，避免短命索引残留句柄
             if (!closed && positiveCooldown && nativeWatcher == null) {
@@ -86,6 +80,14 @@ public class CodeIndex implements AutoCloseable {
             lastRefreshNanos = System.nanoTime();
             return visitor.reindexedCount;
         }
+    }
+
+    private int tryRefreshInCooldownLocked(boolean positiveCooldown, Duration cooldown) {
+        if (!positiveCooldown || lastRefreshNanos == 0L
+                || (System.nanoTime() - lastRefreshNanos) >= cooldown.toNanos()) {
+            return -1;
+        }
+        return tryDrainWatcherInCooldownLocked();
     }
 
     /**
@@ -132,11 +134,13 @@ public class CodeIndex implements AutoCloseable {
             }
             if (!Files.exists(candidate)) {
                 updated += store.removeSubtree(normalized);
-            } else if (!Files.isRegularFile(candidate) || sensitiveGuard.checkFile(normalized, candidate).blocked()) {
-                if (store.removeSnapshot(normalized)) {
-                    updated++;
-                }
-            } else if (isRealPathInsideWorkspace(candidate)) {
+                continue;
+            }
+            if (!Files.isRegularFile(candidate) || sensitiveGuard.checkFile(normalized, candidate).blocked()) {
+                updated += store.removeSnapshot(normalized) ? 1 : 0;
+                continue;
+            }
+            if (isRealPathInsideWorkspace(candidate)) {
                 updated += indexRegularFile(candidate, normalized, false);
             }
         }
@@ -243,14 +247,11 @@ public class CodeIndex implements AutoCloseable {
         public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
             boolean isEligible = attributes.isRegularFile()
                     && attributes.size() <= CodeIndexDiskReader.MAX_INDEXABLE_BYTES && findExtractor(file) != null;
-            if (isEligible && isRealPathInsideWorkspace(file)) {
-                String relativePath = toRelativePath(file);
-                if (sensitiveGuard.checkFile(relativePath, file).blocked()) {
-                    return FileVisitResult.CONTINUE;
-                }
-                seenPaths.add(relativePath);
-                reindexedCount += indexRegularFile(file, relativePath, true);
-            }
+            if (!isEligible || !isRealPathInsideWorkspace(file)) return FileVisitResult.CONTINUE;
+            String relativePath = toRelativePath(file);
+            if (sensitiveGuard.checkFile(relativePath, file).blocked()) return FileVisitResult.CONTINUE;
+            seenPaths.add(relativePath);
+            reindexedCount += indexRegularFile(file, relativePath, true);
             return FileVisitResult.CONTINUE;
         }
 

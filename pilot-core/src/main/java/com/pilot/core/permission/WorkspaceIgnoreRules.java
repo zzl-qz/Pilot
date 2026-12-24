@@ -64,41 +64,39 @@ final class WorkspaceIgnoreRules {
     static List<Rule> load(Path root) {
         List<Rule> rules = new ArrayList<>();
         for (String fileName : SensitiveFileGuard.IGNORE_FILE_NAMES) {
-            Path ignoreFile = root.resolve(fileName);
-            if (!Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) {
-                continue;
-            }
-            try {
-                if (Files.size(ignoreFile) > MAX_IGNORE_FILE_BYTES) {
-                    log.warn("忽略规则文件过大，已跳过：{}", ignoreFile);
-                    continue;
-                }
-                String content = Files.readString(ignoreFile, StandardCharsets.UTF_8);
-                for (String rawLine : content.lines().toList()) {
-                    Rule parsed = parseRule(rawLine, fileName);
-                    if (parsed != null) {
-                        rules.add(parsed);
-                    }
-                }
-            } catch (IOException ioError) {
-                log.warn("读取工作区忽略规则文件失败：{}", ignoreFile, ioError);
-            }
+            loadRulesFromFile(root.resolve(fileName), fileName, rules);
         }
         return List.copyOf(rules);
+    }
+
+    private static void loadRulesFromFile(Path ignoreFile, String fileName, List<Rule> rules) {
+        if (!Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) return;
+        String content = readIgnoreContent(ignoreFile);
+        if (content == null) return;
+        for (String rawLine : content.lines().toList()) {
+            Rule parsed = parseRule(rawLine, fileName);
+            if (parsed != null) rules.add(parsed);
+        }
+    }
+
+    private static String readIgnoreContent(Path ignoreFile) {
+        try {
+            if (Files.size(ignoreFile) > MAX_IGNORE_FILE_BYTES) {
+                log.warn("忽略规则文件过大，已跳过：{}", ignoreFile);
+                return null;
+            }
+            return Files.readString(ignoreFile, StandardCharsets.UTF_8);
+        } catch (IOException ioError) {
+            log.warn("读取工作区忽略规则文件失败：{}", ignoreFile, ioError);
+            return null;
+        }
     }
 
     /**
      * 将调用方传入的路径文本归一化为工作区内的正斜杠相对路径
      */
     static String normalizeRelativeCandidate(Path root, String rawPath) {
-        String text = rawPath.strip().replace('\\', '/');
-        if (root != null) {
-            String rootStr = root.toString().replace('\\', '/');
-            if (text.length() > rootStr.length() && text.regionMatches(true, 0, rootStr, 0, rootStr.length())
-                    && text.charAt(rootStr.length()) == '/') {
-                text = text.substring(rootStr.length() + 1);
-            }
-        }
+        String text = stripRootPrefix(root, rawPath.strip().replace('\\', '/'));
         while (text.startsWith("./")) {
             text = text.substring(2);
         }
@@ -108,18 +106,12 @@ final class WorkspaceIgnoreRules {
         while (text.endsWith("/")) {
             text = text.substring(0, text.length() - 1);
         }
-        if (text.isEmpty() || ".".equals(text)) {
-            return "";
-        }
+        if (text.isEmpty() || ".".equals(text)) return "";
         Deque<String> segments = new ArrayDeque<>();
         for (String segment : text.split("/")) {
-            if (segment.isEmpty() || ".".equals(segment)) {
-                continue;
-            }
+            if (segment.isEmpty() || ".".equals(segment)) continue;
             if ("..".equals(segment)) {
-                if (!segments.isEmpty()) {
-                    segments.removeLast();
-                }
+                segments.pollLast();
                 continue;
             }
             segments.addLast(segment);
@@ -127,44 +119,47 @@ final class WorkspaceIgnoreRules {
         return String.join("/", segments);
     }
 
+    private static String stripRootPrefix(Path root, String text) {
+        if (root == null) return text;
+        String rootStr = root.toString().replace('\\', '/');
+        if (text.length() > rootStr.length() && text.regionMatches(true, 0, rootStr, 0, rootStr.length())
+                && text.charAt(rootStr.length()) == '/') {
+            return text.substring(rootStr.length() + 1);
+        }
+        return text;
+    }
+
     /**
      * 按 gitignore 语义匹配相对路径：任一祖先目录被忽略时，其下文件与子目录同样禁止访问
      */
     static Decision matchRelative(List<Rule> rules, String relativePath, boolean directory) {
-        if (relativePath == null || relativePath.isEmpty()) {
-            return Decision.ALLOW;
-        }
+        if (relativePath == null || relativePath.isEmpty()) return Decision.ALLOW;
         String[] segments = relativePath.split("/");
-        if (segments.length > 1) {
-            StringBuilder prefix = new StringBuilder();
-            for (int i = 0; i < segments.length - 1; i++) {
-                if (i > 0) {
-                    prefix.append('/');
-                }
-                prefix.append(segments[i]);
-                Decision ancestorDecision = evaluateSingle(rules, prefix.toString(), segments[i], true);
-                if (ancestorDecision.blocked()) {
-                    return ancestorDecision;
-                }
-            }
-        }
+        Decision ancestorDecision = matchAncestorDirectories(rules, segments);
+        if (ancestorDecision.blocked()) return ancestorDecision;
         String basename = segments[segments.length - 1];
         return evaluateSingle(rules, relativePath, basename, directory);
+    }
+
+    private static Decision matchAncestorDirectories(List<Rule> rules, String[] segments) {
+        if (segments.length <= 1) return Decision.ALLOW;
+        StringBuilder prefix = new StringBuilder();
+        for (int i = 0; i < segments.length - 1; i++) {
+            if (i > 0) prefix.append('/');
+            prefix.append(segments[i]);
+            Decision decision = evaluateSingle(rules, prefix.toString(), segments[i], true);
+            if (decision.blocked()) return decision;
+        }
+        return Decision.ALLOW;
     }
 
     private static Decision evaluateSingle(List<Rule> rules, String relativePath, String basename, boolean directory) {
         boolean ignored = false;
         String matchedSource = "";
         for (Rule rule : rules) {
-            if (rule.matches(relativePath, basename, directory)) {
-                if (rule.isNegated()) {
-                    ignored = false;
-                    matchedSource = "";
-                } else {
-                    ignored = true;
-                    matchedSource = rule.getSource();
-                }
-            }
+            if (!rule.matches(relativePath, basename, directory)) continue;
+            ignored = !rule.isNegated();
+            matchedSource = ignored ? rule.getSource() : "";
         }
         return ignored ? Decision.ignored(matchedSource) : Decision.ALLOW;
     }

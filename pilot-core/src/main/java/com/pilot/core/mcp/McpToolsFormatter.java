@@ -153,15 +153,7 @@ final class McpToolsFormatter {
     }
 
     static String renderResourceList(String server, List<JsonNode> resources, String query) {
-        List<JsonNode> matched = resources;
-        if (query != null) {
-            String needle = query.toLowerCase(Locale.ROOT);
-            matched = resources.stream()
-                    .filter(item -> item.path("uri").asString("").toLowerCase(Locale.ROOT).contains(needle)
-                            || item.path("name").asString("").toLowerCase(Locale.ROOT).contains(needle)
-                            || item.path("description").asString("").toLowerCase(Locale.ROOT).contains(needle))
-                    .toList();
-        }
+        List<JsonNode> matched = filterResources(resources, query);
         if (matched.isEmpty()) {
             return "服务器 " + server + " 没有匹配的资源。";
         }
@@ -254,28 +246,36 @@ final class McpToolsFormatter {
         return stale ? "未启动（未信任：此前批准过的配置已发生变化，使用前需重新批准）" : "未启动（未信任；首次使用会请求你批准）";
     }
 
+    private static List<JsonNode> filterResources(List<JsonNode> resources, String query) {
+        if (query == null) return resources;
+        String needle = query.toLowerCase(Locale.ROOT);
+        return resources.stream()
+                .filter(item -> item.path("uri").asString("").toLowerCase(Locale.ROOT).contains(needle)
+                        || item.path("name").asString("").toLowerCase(Locale.ROOT).contains(needle)
+                        || item.path("description").asString("").toLowerCase(Locale.ROOT).contains(needle))
+                .toList();
+    }
+
     // 权限标签优先级：静态本地策略 > 动态信任钉住 > 服务器自报
     private static String permissionLabel(McpManager manager, Path workspace, String server, McpToolInfo info) {
         McpPermissionPolicy policy = manager.permissionPolicy(workspace, server);
-        if (policy.getRequireApprovalTools().contains(info.name())) {
-            return " [本地策略要求明确批准]";
-        }
-        if (policy.readOnly(info)) {
-            return " [本地策略只读]";
-        }
-        McpTrustStore store = manager.trustStore();
-        McpServerConfig config = manager.servers(workspace).get(server);
-        if (store != null && config != null) {
-            var record = store.record(workspace, server);
-            if (record.isPresent() && record.get().configHash().equals(McpTrustStore.hash(config))) {
-                McpTrustStore.ToolPin pin = record.get().tools().get(info.name());
-                if (pin != null && pin.hash().equals(McpTrustStore.hash(info))) {
-                    return pin.allowed() ? " [本地信任：始终允许]"
-                            : info.readOnlyHint() ? " [已信任并钉住：声明只读]" : " [已信任并钉住]";
-                }
-            }
-        }
+        if (policy.getRequireApprovalTools().contains(info.name())) return " [本地策略要求明确批准]";
+        if (policy.readOnly(info)) return " [本地策略只读]";
+        String pinLabel = pinnedTrustLabel(
+                manager.trustStore(), manager.servers(workspace).get(server), workspace, server, info);
+        if (pinLabel != null) return pinLabel;
         return info.readOnlyHint() ? " [服务器声明只读；未获本地信任]" : "";
+    }
+
+    private static String pinnedTrustLabel(McpTrustStore store, McpServerConfig config, Path workspace,
+            String server, McpToolInfo info) {
+        if (store == null || config == null) return null;
+        McpTrustStore.ServerTrust record = store.record(workspace, server).orElse(null);
+        if (record == null || !record.configHash().equals(McpTrustStore.hash(config))) return null;
+        McpTrustStore.ToolPin pin = record.tools().get(info.name());
+        if (pin == null || !pin.hash().equals(McpTrustStore.hash(info))) return null;
+        if (pin.allowed()) return " [本地信任：始终允许]";
+        return info.readOnlyHint() ? " [已信任并钉住：声明只读]" : " [已信任并钉住]";
     }
 
     private static String externalText(String value, int limit, String fence) {

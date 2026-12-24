@@ -90,11 +90,14 @@ final class ScopePatternMatcher {
         }
 
         for (String a : first) {
-            for (String b : second) {
-                if (patternsMayOverlap(a, b)) {
-                    return true;
-                }
-            }
+            if (overlapsAny(a, second)) return true;
+        }
+        return false;
+    }
+
+    private static boolean overlapsAny(String candidate, List<String> patterns) {
+        for (String pattern : patterns) {
+            if (patternsMayOverlap(candidate, pattern)) return true;
         }
         return false;
     }
@@ -173,31 +176,35 @@ final class ScopePatternMatcher {
         StringBuilder regex = new StringBuilder("^");
         int index = 0;
         while (index < glob.length()) {
-            char current = glob.charAt(index);
-            if (current == '*') {
-                boolean doublestar = index + 1 < glob.length() && glob.charAt(index + 1) == '*';
-                if (doublestar) {
-                    index += 2;
-                    if (index < glob.length() && glob.charAt(index) == '/') {
-                        // "**/" 允许匹配零层目录：a/**/b 可同时匹配 a/b
-                        regex.append("(?:.*/)?");
-                        index++;
-                    } else {
-                        regex.append(".*");
-                    }
-                    continue;
-                }
-                regex.append("[^/]*");
-            } else if (current == '?') {
-                regex.append("[^/]");
-            } else {
-                if ("\\.[]{}()+-^$|".indexOf(current) >= 0) {
-                    regex.append('\\');
-                }
-                regex.append(current);
-            }
-            index++;
+            index = appendGlobToken(glob, index, regex);
         }
         return Pattern.compile(regex.append('$').toString());
+    }
+
+    private static int appendGlobToken(String glob, int index, StringBuilder regex) {
+        char current = glob.charAt(index);
+        if (current == '*') return appendWildcard(glob, index, regex);
+        if (current == '?') {
+            regex.append("[^/]");
+            return index + 1;
+        }
+        if ("\\.[]{}()+-^$|".indexOf(current) >= 0) regex.append('\\');
+        regex.append(current);
+        return index + 1;
+    }
+
+    private static int appendWildcard(String glob, int index, StringBuilder regex) {
+        if (index + 1 >= glob.length() || glob.charAt(index + 1) != '*') {
+            regex.append("[^/]*");
+            return index + 1;
+        }
+        int next = index + 2;
+        if (next < glob.length() && glob.charAt(next) == '/') {
+            // "**/" 允许匹配零层目录：a/**/b 可同时匹配 a/b
+            regex.append("(?:.*/)?");
+            return next + 1;
+        }
+        regex.append(".*");
+        return next;
     }
 }

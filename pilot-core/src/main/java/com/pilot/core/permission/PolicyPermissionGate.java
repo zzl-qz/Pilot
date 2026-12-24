@@ -144,14 +144,10 @@ public class PolicyPermissionGate implements PermissionGate {
         if (NON_DESTRUCTIVE_CONFIRM_TOOLS.contains(normalized)) {
             return false;
         }
-        if ("browser".equals(normalized)) {
-            if (args == null || args.isEmpty()) {
-                return false;
-            }
-            String action = String.valueOf(args.getOrDefault("action", "")).strip().toLowerCase(Locale.ROOT);
-            return "upload".equals(action) || "download".equals(action)
-                    || Boolean.TRUE.equals(args.get("allowProfileClear"));
-        }
-        return true;
+        if (!"browser".equals(normalized)) return true;
+        if (args == null || args.isEmpty()) return false;
+        String action = String.valueOf(args.getOrDefault("action", "")).strip().toLowerCase(Locale.ROOT);
+        return "upload".equals(action) || "download".equals(action)
+                || Boolean.TRUE.equals(args.get("allowProfileClear"));
     }
 }

@@ -226,18 +226,13 @@ final class JvmRouteExtractor {
         int pos = 0;
         while (pos < inside.length()) {
             int idx = inside.indexOf(key, pos);
-            if (idx < 0) {
-                return "";
-            }
+            if (idx < 0) return "";
             boolean leftBoundary = idx == 0 || !RouteExtractor.isIdentChar(inside.charAt(idx - 1));
             int afterKey = idx + key.length();
-            if (leftBoundary && afterKey < inside.length()) {
-                int eq = RouteExtractor.skipSpaces(inside, afterKey);
-                if (eq < inside.length() && inside.charAt(eq) == '=') {
-                    return readArgValue(inside, eq + 1);
-                }
-            }
             pos = afterKey;
+            if (!leftBoundary || afterKey >= inside.length()) continue;
+            int eq = RouteExtractor.skipSpaces(inside, afterKey);
+            if (eq < inside.length() && inside.charAt(eq) == '=') return readArgValue(inside, eq + 1);
         }
         return "";
     }
@@ -255,15 +250,20 @@ final class JvmRouteExtractor {
         int braceDepth = 0;
         while (end < inside.length()) {
             char c = inside.charAt(end);
+            if (inQuote && c == '\\' && end + 1 < inside.length()) {
+                end += 2;
+                continue;
+            }
+            if (inQuote && c == '"') {
+                inQuote = false;
+                end++;
+                continue;
+            }
             if (inQuote) {
-                if (c == '\\' && end + 1 < inside.length()) {
-                    end += 2;
-                    continue;
-                }
-                if (c == '"') {
-                    inQuote = false;
-                }
-            } else if (c == '"') {
+                end++;
+                continue;
+            }
+            if (c == '"') {
                 inQuote = true;
             } else if (c == '{') {
                 braceDepth++;
@@ -294,28 +294,18 @@ final class JvmRouteExtractor {
             return resolved;
         }
         int dot = cleaned.lastIndexOf('.');
-        if (dot > 0 && dot + 1 < cleaned.length()) {
-            String suffixResolved = constants.get(cleaned.substring(dot + 1));
-            if (suffixResolved != null) {
-                return suffixResolved;
-            }
-            if (isConstantPathRef(cleaned)) {
-                return cleaned;
-            }
-        }
-        return "";
+        if (dot <= 0 || dot + 1 >= cleaned.length()) return "";
+        String suffixResolved = constants.get(cleaned.substring(dot + 1));
+        if (suffixResolved != null) return suffixResolved;
+        return isConstantPathRef(cleaned) ? cleaned : "";
     }
 
     private static String stripArrayBraces(String expr) {
         String cleaned = expr == null ? "" : expr.strip();
-        if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
-            cleaned = cleaned.substring(1, cleaned.length() - 1).strip();
-            int comma = RouteExtractor.findTopLevelComma(cleaned);
-            if (comma >= 0) {
-                cleaned = cleaned.substring(0, comma).strip();
-            }
-        }
-        return cleaned;
+        if (!cleaned.startsWith("{") || !cleaned.endsWith("}")) return cleaned;
+        cleaned = cleaned.substring(1, cleaned.length() - 1).strip();
+        int comma = RouteExtractor.findTopLevelComma(cleaned);
+        return comma >= 0 ? cleaned.substring(0, comma).strip() : cleaned;
     }
 
     private static String evaluateSimpleConcat(String expr, Map<String, String> constants) {
@@ -410,14 +400,15 @@ final class JvmRouteExtractor {
         boolean inQuote = false;
         for (int i = openIdx; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (inQuote) {
-                if (c == '\\' && i + 1 < text.length()) {
-                    i++;
-                } else if (c == '"') {
-                    inQuote = false;
-                }
+            if (inQuote && c == '\\' && i + 1 < text.length()) {
+                i++;
                 continue;
             }
+            if (inQuote && c == '"') {
+                inQuote = false;
+                continue;
+            }
+            if (inQuote) continue;
             if (c == '"') {
                 inQuote = true;
             } else if (c == '(') {

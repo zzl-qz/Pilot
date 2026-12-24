@@ -72,13 +72,11 @@ public class LocalCodeChecker {
      */
     public StructuredResult diagnoseStructured(String relative) {
         long startedNanos = System.nanoTime();
-        Path target = null;
-        if (relative != null && !relative.isBlank()) {
-            target = parser.resolveWithinWorkspace(relative);
-            if (target == null) {
-                return new StructuredResult(List.of(), "", false, false, -1, elapsedMillis(startedNanos),
-                        "ERROR: 路径超出工作区范围: " + relative);
-            }
+        boolean hasRelative = relative != null && !relative.isBlank();
+        Path target = hasRelative ? parser.resolveWithinWorkspace(relative) : null;
+        if (hasRelative && target == null) {
+            return new StructuredResult(List.of(), "", false, false, -1, elapsedMillis(startedNanos),
+                    "ERROR: 路径超出工作区范围: " + relative);
         }
         CheckPlan plan = planResolver.resolvePlan(target);
         if (plan == null) {
@@ -119,19 +117,22 @@ public class LocalCodeChecker {
         if (file == null || !Files.isRegularFile(file)) {
             return "";
         }
+        List<String> source = readLinesOrEmpty(file);
+        if (source.isEmpty()) return "";
         List<String> lines = new ArrayList<>();
-        try {
-            List<String> source = Files.readAllLines(file);
-            for (int index = 0; index < source.size() && lines.size() < MAX_LINES; index++) {
-                Matcher match = OUTLINE.matcher(source.get(index));
-                if (match.find()) {
-                    lines.add(relative + ":" + (index + 1) + ": " + match.group(1));
-                }
-            }
-        } catch (IOException e) {
-            return "";
+        for (int index = 0; index < source.size() && lines.size() < MAX_LINES; index++) {
+            Matcher match = OUTLINE.matcher(source.get(index));
+            if (match.find()) lines.add(relative + ":" + (index + 1) + ": " + match.group(1));
         }
         return String.join("\n", lines);
+    }
+
+    private static List<String> readLinesOrEmpty(Path file) {
+        try {
+            return Files.readAllLines(file);
+        } catch (IOException e) {
+            return List.of();
+        }
     }
 
     /**
@@ -269,20 +270,13 @@ public class LocalCodeChecker {
     }
 
     private String emptyParsedSummary(CheckPlan plan, ProcessOutcome outcome, String output) {
-        if (plan.getKind() == Kind.MAVEN && output.contains("[ERROR]")) {
-            String fallback = parser.extractMavenSummaryError(output);
-            if (!fallback.isEmpty()) {
-                return fallback;
-            }
-        }
-        if (outcome.getExitCode() != 0) {
-            String summary = parser.summarizeFailureOutput(output);
-            if (!summary.isEmpty()) {
-                return "ERROR: " + plan.getLabel() + " 检查失败：\n" + summary;
-            }
-            return "ERROR: " + plan.getLabel() + " 检查失败（退出码 " + outcome.getExitCode() + "）";
-        }
-        return "";
+        String mavenFallback = plan.getKind() == Kind.MAVEN && output.contains("[ERROR]")
+                ? parser.extractMavenSummaryError(output) : "";
+        if (!mavenFallback.isEmpty()) return mavenFallback;
+        if (outcome.getExitCode() == 0) return "";
+        String summary = parser.summarizeFailureOutput(output);
+        if (!summary.isEmpty()) return "ERROR: " + plan.getLabel() + " 检查失败：\n" + summary;
+        return "ERROR: " + plan.getLabel() + " 检查失败（退出码 " + outcome.getExitCode() + "）";
     }
 
     private ProcessOutcome executePlan(CheckPlan plan) {
@@ -290,16 +284,15 @@ public class LocalCodeChecker {
     }
 
     private ProcessOutcome executePlanMillis(CheckPlan plan, long timeoutMillis) {
-        if (customRunner) {
-            String output = runner.apply(plan.getWorkingDir(), plan.getCommand());
-            if (LocalCodeCheckerProcess.TIMEOUT_SENTINEL.equals(output)) {
-                return new ProcessOutcome(-1, "", true);
-            }
-            String safe = output == null ? "" : output;
-            int exitCode = safe.stripLeading().startsWith("ERROR:") ? -1 : 0;
-            return new ProcessOutcome(exitCode, safe, false);
+        if (!customRunner) {
+            return LocalCodeCheckerProcess.runProcessOutcomeMillis(
+                    plan.getWorkingDir(), plan.getCommand(), timeoutMillis);
         }
-        return LocalCodeCheckerProcess.runProcessOutcomeMillis(plan.getWorkingDir(), plan.getCommand(), timeoutMillis);
+        String output = runner.apply(plan.getWorkingDir(), plan.getCommand());
+        if (LocalCodeCheckerProcess.TIMEOUT_SENTINEL.equals(output)) return new ProcessOutcome(-1, "", true);
+        String safe = output == null ? "" : output;
+        int exitCode = safe.stripLeading().startsWith("ERROR:") ? -1 : 0;
+        return new ProcessOutcome(exitCode, safe, false);
     }
 
     private static String prependNotice(String notice, String body) {

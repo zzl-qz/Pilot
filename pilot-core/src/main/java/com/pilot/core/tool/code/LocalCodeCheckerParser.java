@@ -15,6 +15,7 @@ import com.pilot.core.tool.code.LocalCodeChecker.DiagnosticEntry;
 import com.pilot.core.tool.code.LocalCodeChecker.Kind;
 import com.pilot.core.tool.code.LocalCodeChecker.Severity;
 import com.pilot.core.util.HostOs;
+import lombok.Getter;
 
 /**
  * 跨语言诊断输出解析与路径规范化器：解析 Maven/tsc/pyright/ruff/node/py_compile/cargo 输出并统一映射到工作区相对路径
@@ -35,6 +36,17 @@ class LocalCodeCheckerParser {
     private static final Pattern PYTHON_COMPILE_SORRY = Pattern.compile(
             "^Sorry:\\s*(.+?)\\s*\\(([^(),]+),\\s*line\\s+(\\d+)\\)$"); // py_compile Sorry 单行摘要
 
+    @Getter
+    private static class NodeErrorDetail {
+        private final int column; // 错误列号（1-based，无则 0）
+        private final String message; // 错误消息文本（未匹配为空串）
+
+        private NodeErrorDetail(int column, String message) {
+            this.column = column;
+            this.message = message;
+        }
+    }
+
     private final Path workspace; // 工作区根目录
     private final Path realWorkspace; // 解析符号链接后的工作区真实目录
 
@@ -44,12 +56,9 @@ class LocalCodeCheckerParser {
     }
 
     List<DiagnosticEntry> parseDiagnostics(String output, Path workingDir, Kind kind) {
-        if (kind == Kind.JAVASCRIPT) {
-            List<DiagnosticEntry> jsEntries = parseNodeCheckDiagnostics(output, workingDir);
-            if (!jsEntries.isEmpty()) {
-                return jsEntries;
-            }
-        }
+        List<DiagnosticEntry> jsEntries = kind == Kind.JAVASCRIPT
+                ? parseNodeCheckDiagnostics(output, workingDir) : List.of();
+        if (!jsEntries.isEmpty()) return jsEntries;
         List<DiagnosticEntry> entries = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         List<String> rawLines = output.lines().toList();
@@ -169,22 +178,23 @@ class LocalCodeCheckerParser {
                 continue;
             }
             Matcher fileLoc = PYTHON_COMPILE_FILE_LINE.matcher(line);
-            if (!fileLoc.matches()) {
-                continue;
-            }
-            String message = "SyntaxError";
-            int lookahead = Math.min(rawLines.size(), i + 6);
-            for (int j = i + 1; j < lookahead; j++) {
-                String next = rawLines.get(j).strip();
-                if (next.contains("Error:") || next.contains("SyntaxError") || next.contains("IndentationError")) {
-                    message = next;
-                    break;
-                }
-            }
+            if (!fileLoc.matches()) continue;
+            String message = findPythonErrorMessage(rawLines, i);
             entries.add(new DiagnosticEntry(normalizeDiagnosticPath(fileLoc.group(1), workingDir, Kind.PYTHON),
                     parsePositiveInt(fileLoc.group(2)), 0, Severity.ERROR, message));
         }
         return entries;
+    }
+
+    private static String findPythonErrorMessage(List<String> rawLines, int fileLineIndex) {
+        int lookahead = Math.min(rawLines.size(), fileLineIndex + 6);
+        for (int j = fileLineIndex + 1; j < lookahead; j++) {
+            String next = rawLines.get(j).strip();
+            if (next.contains("Error:") || next.contains("SyntaxError") || next.contains("IndentationError")) {
+                return next;
+            }
+        }
+        return "SyntaxError";
     }
 
     private List<DiagnosticEntry> parseNodeCheckDiagnostics(String output, Path workingDir) {
@@ -192,37 +202,36 @@ class LocalCodeCheckerParser {
         List<DiagnosticEntry> entries = new ArrayList<>();
         for (int i = 0; i < rawLines.size(); i++) {
             Matcher loc = NODE_CHECK_LOCATION.matcher(rawLines.get(i).strip());
-            if (!loc.matches()) {
-                continue;
-            }
+            if (!loc.matches()) continue;
             String rawPath = loc.group(1).strip();
             if (rawPath.startsWith("node:") || rawPath.startsWith("http://") || rawPath.startsWith("https://")) {
                 continue;
             }
             int line = parsePositiveInt(loc.group(2));
-            int col = 0;
-            String message = "";
-            int lookaheadEnd = Math.min(rawLines.size(), i + 8);
-            for (int j = i + 1; j < lookaheadEnd; j++) {
-                String candidate = rawLines.get(j);
-                String trimmed = candidate.strip();
-                if (col == 0 && !trimmed.isEmpty() && trimmed.chars().allMatch(c -> c == '^')) {
-                    col = candidate.indexOf('^') + 1;
-                    continue;
-                }
-                Matcher err = NODE_CHECK_ERROR.matcher(trimmed);
-                if (err.matches()) {
-                    message = err.group(1).strip();
-                    break;
-                }
-            }
-            if (!message.isEmpty()) {
+            NodeErrorDetail detail = findNodeErrorDetail(rawLines, i);
+            if (!detail.getMessage().isEmpty()) {
                 entries.add(new DiagnosticEntry(normalizeDiagnosticPath(rawPath, workingDir, Kind.JAVASCRIPT), line,
-                        col, Severity.ERROR, message));
+                        detail.getColumn(), Severity.ERROR, detail.getMessage()));
                 break;
             }
         }
         return entries;
+    }
+
+    private static NodeErrorDetail findNodeErrorDetail(List<String> rawLines, int locIndex) {
+        int col = 0;
+        int lookaheadEnd = Math.min(rawLines.size(), locIndex + 8);
+        for (int j = locIndex + 1; j < lookaheadEnd; j++) {
+            String candidate = rawLines.get(j);
+            String trimmed = candidate.strip();
+            if (col == 0 && !trimmed.isEmpty() && trimmed.chars().allMatch(c -> c == '^')) {
+                col = candidate.indexOf('^') + 1;
+                continue;
+            }
+            Matcher err = NODE_CHECK_ERROR.matcher(trimmed);
+            if (err.matches()) return new NodeErrorDetail(col, err.group(1).strip());
+        }
+        return new NodeErrorDetail(col, "");
     }
 
     private DiagnosticEntry parseSingleLine(String line, Path workingDir, Kind kind) {
@@ -249,17 +258,13 @@ class LocalCodeCheckerParser {
                     severity, level + ": " + pyright.group(5).strip());
         }
         Matcher std = STANDARD_LINE.matcher(line);
-        if (std.matches()) {
-            String rawPath = std.group(1).strip();
-            if (rawPath.startsWith("http://") || rawPath.startsWith("https://") || rawPath.startsWith("[")) {
-                return null;
-            }
-            String path = normalizeDiagnosticPath(rawPath, workingDir, kind);
-            String message = std.group(4).strip();
-            return new DiagnosticEntry(path, parsePositiveInt(std.group(2)), parsePositiveInt(std.group(3)),
-                    classifySeverity(kind, message), message);
-        }
-        return null;
+        if (!std.matches()) return null;
+        String rawPath = std.group(1).strip();
+        if (rawPath.startsWith("http://") || rawPath.startsWith("https://") || rawPath.startsWith("[")) return null;
+        String path = normalizeDiagnosticPath(rawPath, workingDir, kind);
+        String message = std.group(4).strip();
+        return new DiagnosticEntry(path, parsePositiveInt(std.group(2)), parsePositiveInt(std.group(3)),
+                classifySeverity(kind, message), message);
     }
 
     private static int parsePositiveInt(String text) {
@@ -282,20 +287,15 @@ class LocalCodeCheckerParser {
                 || lower.startsWith("help:")) {
             return Severity.INFO;
         }
-        if (kind == Kind.PYTHON) {
-            if (lower.contains("syntaxerror") || lower.startsWith("error:")) {
-                return Severity.ERROR;
-            }
-            Matcher ruff = RUFF_CODE.matcher(message);
-            if (ruff.matches()) {
-                String code = ruff.group(1);
-                boolean blocking = code.startsWith("E9") || code.equals("F821") || code.equals("F822")
-                        || code.equals("F823") || code.equals("F831") || code.startsWith("F63")
-                        || code.startsWith("F70") || code.startsWith("PLE");
-                return blocking ? Severity.ERROR : Severity.WARNING;
-            }
-        }
-        return Severity.ERROR;
+        if (kind != Kind.PYTHON) return Severity.ERROR;
+        if (lower.contains("syntaxerror") || lower.startsWith("error:")) return Severity.ERROR;
+        Matcher ruff = RUFF_CODE.matcher(message);
+        if (!ruff.matches()) return Severity.ERROR;
+        String code = ruff.group(1);
+        boolean blocking = code.startsWith("E9") || code.equals("F821") || code.equals("F822")
+                || code.equals("F823") || code.equals("F831") || code.startsWith("F63")
+                || code.startsWith("F70") || code.startsWith("PLE");
+        return blocking ? Severity.ERROR : Severity.WARNING;
     }
 
     private String normalizeDiagnosticPath(String rawPath, Path workingDir, Kind kind) {
@@ -311,23 +311,21 @@ class LocalCodeCheckerParser {
             Path parsed = Path.of(cleaned);
             Path resolved = parsed.isAbsolute() ? parsed.normalize() : workingDir.resolve(parsed).normalize();
             // Cargo workspace 成员 crate 输出相对 workspace 根路径，若 workingDir 下不存在则回退按 Cargo workspace root 解析
-            if (!parsed.isAbsolute() && kind == Kind.RUST && !Files.exists(resolved)) {
-                Path cargoRoot = findCargoWorkspaceRoot(workingDir);
-                if (cargoRoot != null) {
-                    Path fromCargoRoot = cargoRoot.resolve(parsed).normalize();
-                    if (Files.exists(fromCargoRoot) || mapToWorkspacePath(fromCargoRoot) != null) {
-                        resolved = fromCargoRoot;
-                    }
-                }
-            }
+            resolved = resolveCargoFallback(parsed, resolved, workingDir, kind);
             Path mapped = mapToWorkspacePath(resolved);
-            if (mapped != null) {
-                return toRelativeSlash(mapped);
-            }
+            if (mapped != null) return toRelativeSlash(mapped);
         } catch (RuntimeException ignored) {
             // 保持原始规范化文本
         }
         return cleaned.replace('\\', '/');
+    }
+
+    private Path resolveCargoFallback(Path parsed, Path resolved, Path workingDir, Kind kind) {
+        if (parsed.isAbsolute() || kind != Kind.RUST || Files.exists(resolved)) return resolved;
+        Path cargoRoot = findCargoWorkspaceRoot(workingDir);
+        if (cargoRoot == null) return resolved;
+        Path fromCargoRoot = cargoRoot.resolve(parsed).normalize();
+        return (Files.exists(fromCargoRoot) || mapToWorkspacePath(fromCargoRoot) != null) ? fromCargoRoot : resolved;
     }
 
     private Path findCargoWorkspaceRoot(Path startDir) {

@@ -155,13 +155,9 @@ public class LspManager implements AutoCloseable {
         if (existing != null && existing.isAlive()) {
             return existing;
         }
-        if (!projectRoot.equals(workspace)) {
-            LspClient rootClient = clients.get(instanceKey(langKey, workspace));
-            if (rootClient != null && rootClient.isAlive()) {
-                return rootClient;
-            }
-        }
-        return null;
+        if (projectRoot.equals(workspace)) return null;
+        LspClient rootClient = clients.get(instanceKey(langKey, workspace));
+        return (rootClient != null && rootClient.isAlive()) ? rootClient : null;
     }
 
     /**
@@ -186,10 +182,7 @@ public class LspManager implements AutoCloseable {
         }
         try {
             if (Files.notExists(file)) {
-                if (client.isDocumentOpen(file)) {
-                    client.didClose(file);
-                }
-                client.didChangeWatchedFiles(file, LspClient.FILE_DELETED);
+                notifyFileDeleted(client, file);
                 return;
             }
             if (client.isDocumentOpen(file)) {
@@ -200,6 +193,11 @@ public class LspManager implements AutoCloseable {
         } catch (IOException error) {
             log.debug("通知 LSP 文件变更失败 {}: {}", file, error.getMessage());
         }
+    }
+
+    private static void notifyFileDeleted(LspClient client, Path file) throws IOException {
+        if (client.isDocumentOpen(file)) client.didClose(file);
+        client.didChangeWatchedFiles(file, LspClient.FILE_DELETED);
     }
 
     /**
@@ -361,14 +359,7 @@ public class LspManager implements AutoCloseable {
                 return;
             }
             LspClient started = clientFor(spec);
-            if (started != null && started.isAlive() && !closed.get() && Files.isRegularFile(file)
-                && !spec.languageId().isEmpty()) {
-                try {
-                    started.diagnostics(file, spec.languageId(), WARMUP_DIAG_TIMEOUT);
-                } catch (IOException | RuntimeException syncError) {
-                    log.debug("LSP 后台预热初始化诊断同步失败 {}: {}", file, syncError.getMessage());
-                }
-            }
+            syncWarmUpDiagnostics(started, file, spec.languageId());
         } catch (IOException | RuntimeException failure) {
             if (!closed.get()) {
                 warmUpBlockedUntilMs.putIfAbsent(key, clockMillis.getAsLong() + startupFailureCooldownMs);
@@ -377,13 +368,26 @@ public class LspManager implements AutoCloseable {
         } finally {
             warmUpThreads.remove(key, Thread.currentThread());
             warmingInstances.remove(key);
-            if (closed.get()) {
-                LspClient leaked = clients.remove(key);
-                if (leaked != null) {
-                    leaked.close();
-                }
-            }
+            cleanupLeakedClientIfClosed(key);
         }
+    }
+
+    private void syncWarmUpDiagnostics(LspClient started, Path file, String languageId) {
+        if (started == null || !started.isAlive() || closed.get() || !Files.isRegularFile(file)
+            || languageId.isEmpty()) {
+            return;
+        }
+        try {
+            started.diagnostics(file, languageId, WARMUP_DIAG_TIMEOUT);
+        } catch (IOException | RuntimeException syncError) {
+            log.debug("LSP 后台预热初始化诊断同步失败 {}: {}", file, syncError.getMessage());
+        }
+    }
+
+    private void cleanupLeakedClientIfClosed(String key) {
+        if (!closed.get()) return;
+        LspClient leaked = clients.remove(key);
+        if (leaked != null) leaked.close();
     }
 
     private void recordCrash(String key, boolean requireRapidWindow) {

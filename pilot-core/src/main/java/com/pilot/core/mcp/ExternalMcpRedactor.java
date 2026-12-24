@@ -92,12 +92,9 @@ final class ExternalMcpRedactor {
 
     private static String scrubSingleArg(String arg) {
         int equalsIndex = arg.indexOf('=');
-        if (equalsIndex > 0 && equalsIndex < arg.length() - 1) {
-            String key = arg.substring(0, equalsIndex).replaceFirst("^-+", "").toLowerCase(Locale.ROOT);
-            if (SENSITIVE_FLAGS.contains(key)) {
-                return arg.substring(0, equalsIndex + 1) + REDACTED_VALUE;
-            }
-        }
+        if (equalsIndex <= 0 || equalsIndex >= arg.length() - 1) return SecretScrubber.scrub(arg);
+        String key = arg.substring(0, equalsIndex).replaceFirst("^-+", "").toLowerCase(Locale.ROOT);
+        if (SENSITIVE_FLAGS.contains(key)) return arg.substring(0, equalsIndex + 1) + REDACTED_VALUE;
         return SecretScrubber.scrub(arg);
     }
 }

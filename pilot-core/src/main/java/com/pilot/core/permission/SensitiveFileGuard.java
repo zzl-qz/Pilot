@@ -202,61 +202,39 @@ public final class SensitiveFileGuard {
 
         private Decision check(String rawPath, Path candidate, boolean directory) {
             // 1. 内置硬敏感规则永远优先且不可被忽略文件否定规则覆盖
-            if (hitsBuiltin(rawPath, candidate, directory)) {
-                return Decision.sensitive();
-            }
-            if (rules.isEmpty()) {
-                return Decision.ALLOW;
-            }
+            if (hitsBuiltin(rawPath, candidate, directory)) return Decision.sensitive();
+            if (rules.isEmpty()) return Decision.ALLOW;
 
             // 2. 同时校验候选路径与符号链接解析后的真实路径，防止链接绕过
-            if (candidate != null) {
-                Decision direct = WorkspaceIgnoreRules.matchRelative(rules, relativeOf(candidate), directory);
-                if (direct.blocked()) {
-                    return direct;
-                }
-                Path real = resolveRealPath(candidate);
-                if (real != null && !real.equals(candidate)) {
-                    Decision realDecision = WorkspaceIgnoreRules.matchRelative(rules, relativeOf(real), directory);
-                    if (realDecision.blocked()) {
-                        return realDecision;
-                    }
-                }
-            }
+            Decision candidateDecision = checkCandidatePath(candidate, directory);
+            if (candidateDecision.blocked()) return candidateDecision;
 
             // 3. 兜底按调用方提供的相对路径文本匹配
-            if (rawPath != null && !rawPath.isBlank()) {
-                String rel = WorkspaceIgnoreRules.normalizeRelativeCandidate(root, rawPath);
-                if (!rel.isEmpty()) {
-                    return WorkspaceIgnoreRules.matchRelative(rules, rel, directory);
-                }
-            }
-            return Decision.ALLOW;
+            if (rawPath == null || rawPath.isBlank()) return Decision.ALLOW;
+            String rel = WorkspaceIgnoreRules.normalizeRelativeCandidate(root, rawPath);
+            return rel.isEmpty() ? Decision.ALLOW : WorkspaceIgnoreRules.matchRelative(rules, rel, directory);
+        }
+
+        private Decision checkCandidatePath(Path candidate, boolean directory) {
+            if (candidate == null) return Decision.ALLOW;
+            Decision direct = WorkspaceIgnoreRules.matchRelative(rules, relativeOf(candidate), directory);
+            if (direct.blocked()) return direct;
+            Path real = resolveRealPath(candidate);
+            if (real == null || real.equals(candidate)) return Decision.ALLOW;
+            return WorkspaceIgnoreRules.matchRelative(rules, relativeOf(real), directory);
         }
 
         private boolean hitsBuiltin(String rawPath, Path candidate, boolean directory) {
-            if (rawPath != null && !rawPath.isBlank() && matchesBuiltin(rawPath, directory)) {
-                return true;
-            }
-            if (candidate == null) {
-                return false;
-            }
-            if (matchesBuiltin(candidate.toString(), directory)) {
-                return true;
-            }
+            if (rawPath != null && !rawPath.isBlank() && matchesBuiltin(rawPath, directory)) return true;
+            if (candidate == null) return false;
+            if (matchesBuiltin(candidate.toString(), directory)) return true;
             String rel = relativeOf(candidate);
-            if (!rel.isEmpty() && matchesBuiltin(rel, directory)) {
-                return true;
-            }
+            if (!rel.isEmpty() && matchesBuiltin(rel, directory)) return true;
             Path real = resolveRealPath(candidate);
-            if (real != null && !real.equals(candidate)) {
-                if (matchesBuiltin(real.toString(), directory)) {
-                    return true;
-                }
-                String realRel = relativeOf(real);
-                return !realRel.isEmpty() && matchesBuiltin(realRel, directory);
-            }
-            return false;
+            if (real == null || real.equals(candidate)) return false;
+            if (matchesBuiltin(real.toString(), directory)) return true;
+            String realRel = relativeOf(real);
+            return !realRel.isEmpty() && matchesBuiltin(realRel, directory);
         }
 
         private String relativeOf(Path candidate) {

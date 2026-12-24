@@ -192,12 +192,10 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
             baselines.put(key, InlineCodeDiagnosticFormatter.checkJsonBlockingErrors(file, paths.display(file)));
             return;
         }
-        if (lspManager != null && lspManager.runningClientFor(file) != null) {
-            Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
-            if (lspBaseline.isPresent()) {
-                baselines.put(key, lspBaseline.get());
-                return;
-            }
+        Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
+        if (lspBaseline.isPresent()) {
+            baselines.put(key, lspBaseline.get());
+            return;
         }
         if (LocalCodeChecker.isJavaFile(file)) {
             baselines.put(key, InlineCodeDiagnosticFormatter.checkJavaSyntaxBlockingErrors(file, paths.display(file)));
@@ -220,10 +218,7 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
             TargetFile target = nonJsonTargets.get(i);
             LspClient client = lspManager == null ? null : lspManager.runningClientFor(target.path());
             if (client == null) {
-                if (lspManager != null) {
-                    lspManager.warmUpAsync(target.path());
-                }
-                fallbackAfterLspMiss(target, remainingForCli, baselines, accumulator);
+                warmUpAndFallback(target, remainingForCli, baselines, accumulator);
                 continue;
             }
             lspManager.notifyFileChanged(target.path());
@@ -244,6 +239,12 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
             }
             accumulator.record(target, lspResult.get(), baselines, state);
         }
+    }
+
+    private void warmUpAndFallback(TargetFile target, List<TargetFile> remainingForCli,
+            Map<String, List<BlockingError>> baselines, ErrorAccumulator accumulator) {
+        if (lspManager != null) lspManager.warmUpAsync(target.path());
+        fallbackAfterLspMiss(target, remainingForCli, baselines, accumulator);
     }
 
     private void fallbackAfterLspMiss(TargetFile target, List<TargetFile> remainingForCli,

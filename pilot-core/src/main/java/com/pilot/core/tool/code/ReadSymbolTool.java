@@ -88,22 +88,14 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
     }
 
     private List<String> collectRequestedSymbols(Args args) {
-        if (args == null) {
-            return List.of();
-        }
+        if (args == null) return List.of();
         Set<String> names = new LinkedHashSet<>();
-        if (!Texts.isBlank(args.symbol())) {
-            names.add(args.symbol().strip());
-        }
-        if (args.symbols() != null) {
-            for (String item : args.symbols()) {
-                if (!Texts.isBlank(item)) {
-                    names.add(item.strip());
-                    if (names.size() >= MAX_BATCH_SYMBOLS) {
-                        break;
-                    }
-                }
-            }
+        if (!Texts.isBlank(args.symbol())) names.add(args.symbol().strip());
+        if (args.symbols() == null) return List.copyOf(names);
+        for (String item : args.symbols()) {
+            if (Texts.isBlank(item)) continue;
+            names.add(item.strip());
+            if (names.size() >= MAX_BATCH_SYMBOLS) break;
         }
         return List.copyOf(names);
     }
@@ -145,14 +137,15 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
 
     private List<SymbolEntry> locateAll(String symbol, String preferredPath) throws IOException {
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(pathValidator.root());
-        if (!Texts.isBlank(preferredPath) && refreshSingleFile(preferredPath)) {
-            List<SymbolEntry> fast = codeGraph.locateDefinitions(
-                    symbol, preferredPath, rel -> isVisible(rel, sensitiveGuard));
-            if (!fast.isEmpty()) {
-                return fast;
-            }
-        }
+        List<SymbolEntry> fast = tryFastLocate(symbol, preferredPath, sensitiveGuard);
+        if (!fast.isEmpty()) return fast;
         codeIndex.refreshWorkspace(REFRESH_COOLDOWN);
+        return codeGraph.locateDefinitions(symbol, preferredPath, rel -> isVisible(rel, sensitiveGuard));
+    }
+
+    private List<SymbolEntry> tryFastLocate(String symbol, String preferredPath,
+                                            SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        if (Texts.isBlank(preferredPath) || !refreshSingleFile(preferredPath)) return List.of();
         return codeGraph.locateDefinitions(symbol, preferredPath, rel -> isVisible(rel, sensitiveGuard));
     }
 

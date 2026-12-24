@@ -239,13 +239,8 @@ public class McpToolsTool implements Tool {
 
     private List<McpToolInfo> resolveTools(String server, Checked guard) {
         McpClient live = manager.currentRunningClient(workspace, server, guard == null ? null : guard.getSelection());
-        if (live != null) {
-            long revision = live.catalogRevision();
-            CachedTools cached = toolListCache.get(server);
-            if (cached != null && cached.getClient() == live && cached.getRevision() == revision) {
-                return cached.getTools();
-            }
-        }
+        List<McpToolInfo> cached = cachedToolsFor(server, live);
+        if (cached != null) return cached;
         List<McpToolInfo> fetched = guard == null ? manager.tools(workspace, server)
                 : manager.tools(workspace, server, guard.getSelection(), guard.isAllowStart());
         McpClient current = manager.currentRunningClient(workspace, server, null);
@@ -256,6 +251,15 @@ public class McpToolsTool implements Tool {
             toolListCache.remove(server);
         }
         return fetched;
+    }
+
+    private List<McpToolInfo> cachedToolsFor(String server, McpClient live) {
+        if (live == null) return null;
+        CachedTools cached = toolListCache.get(server);
+        if (cached != null && cached.getClient() == live && cached.getRevision() == live.catalogRevision()) {
+            return cached.getTools();
+        }
+        return null;
     }
 
     private void notifyDiscoveredNativeTools(String server, List<McpToolInfo> tools) {
@@ -292,27 +296,30 @@ public class McpToolsTool implements Tool {
             List<McpToolInfo> tools = manager.knownTools(workspace, srv);
             totalTools += tools.size();
             notifyDiscoveredNativeTools(srv, tools);
-            String lowerServer = srv.toLowerCase(Locale.ROOT);
-            for (McpToolInfo info : tools) {
-                String haystack = lowerServer + " " + info.name().toLowerCase(Locale.ROOT) + " "
-                        + info.description().toLowerCase(Locale.ROOT);
-                boolean matched = true;
-                for (String token : tokens) {
-                    if (!token.isEmpty() && !haystack.contains(token)) {
-                        matched = false;
-                        break;
-                    }
-                }
-                if (matched) {
-                    hits.add(new SearchHit(srv, info));
-                }
-            }
+            collectMatchingTools(srv, tools, tokens, hits);
         }
         if (hits.isEmpty()) {
             return "在已运行的 " + runningServers.size() + " 个 MCP 服务器（共 " + totalTools + " 个工具）中未找到匹配「" + query
                     + "」的工具；可换关键词或用 mcp_tools(server=\"...\") 启动其他已配置服务器。";
         }
         return McpToolsFormatter.renderSearchHits(manager, workspace, query, hits, nativeToolRegistrar != null);
+    }
+
+    private static void collectMatchingTools(String server, List<McpToolInfo> tools, String[] tokens,
+            List<SearchHit> hits) {
+        String lowerServer = server.toLowerCase(Locale.ROOT);
+        for (McpToolInfo info : tools) {
+            String haystack = lowerServer + " " + info.name().toLowerCase(Locale.ROOT) + " "
+                    + info.description().toLowerCase(Locale.ROOT);
+            if (matchesAllTokens(haystack, tokens)) hits.add(new SearchHit(server, info));
+        }
+    }
+
+    private static boolean matchesAllTokens(String haystack, String[] tokens) {
+        for (String token : tokens) {
+            if (!token.isEmpty() && !haystack.contains(token)) return false;
+        }
+        return true;
     }
 
     private String handleResources(String server, String uri, String query, Checked guard) {
@@ -328,23 +335,25 @@ public class McpToolsTool implements Tool {
 
     private String handlePrompts(String server, String promptName, String query, Map<String, Object> args,
             Checked guard) {
-        if (promptName != null && !promptName.isBlank()) {
-            Map<String, String> promptArgs = new LinkedHashMap<>();
-            if (args != null && args.get("arguments") instanceof Map<?, ?> rawMap) {
-                rawMap.forEach((k, v) -> {
-                    if (k != null && v != null) {
-                        promptArgs.put(k.toString(), v.toString());
-                    }
-                });
-            }
-            JsonNode result = guard == null ? manager.getPrompt(workspace, server, promptName, promptArgs)
-                    : manager.getPrompt(workspace, server, promptName, promptArgs, guard.getSelection(),
-                            guard.isAllowStart());
-            return McpToolsFormatter.renderPromptContent(server, promptName, result, fence);
+        if (promptName == null || promptName.isBlank()) {
+            List<JsonNode> prompts = guard == null ? manager.prompts(workspace, server)
+                    : manager.prompts(workspace, server, guard.getSelection(), guard.isAllowStart());
+            return McpToolsFormatter.renderPromptList(server, prompts, query);
         }
-        List<JsonNode> prompts = guard == null ? manager.prompts(workspace, server)
-                : manager.prompts(workspace, server, guard.getSelection(), guard.isAllowStart());
-        return McpToolsFormatter.renderPromptList(server, prompts, query);
+        Map<String, String> promptArgs = extractPromptArguments(args);
+        JsonNode result = guard == null ? manager.getPrompt(workspace, server, promptName, promptArgs)
+                : manager.getPrompt(workspace, server, promptName, promptArgs, guard.getSelection(),
+                        guard.isAllowStart());
+        return McpToolsFormatter.renderPromptContent(server, promptName, result, fence);
+    }
+
+    private static Map<String, String> extractPromptArguments(Map<String, Object> args) {
+        Map<String, String> promptArgs = new LinkedHashMap<>();
+        if (args == null || !(args.get("arguments") instanceof Map<?, ?> rawMap)) return promptArgs;
+        rawMap.forEach((k, v) -> {
+            if (k != null && v != null) promptArgs.put(k.toString(), v.toString());
+        });
+        return promptArgs;
     }
 
     @Getter

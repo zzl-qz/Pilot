@@ -40,46 +40,28 @@ class LocalCodeCheckerPlanResolver {
     }
 
     CheckPlan resolvePlan(Path target) {
-        if (target != null) {
-            Path startDir = Files.isDirectory(target) ? target : target.getParent();
-            if (startDir == null || !startDir.startsWith(workspace)) {
-                startDir = workspace;
-            }
-            if (isKnownLanguageFile(target)) {
-                // 明确后缀的源码文件只路由到同语言检查器，缺检查器时直接返回 null，避免误路由到无关构建工具
-                return resolveByFileHint(target, startDir);
-            }
-            CheckPlan upward = findUpwardPlan(startDir, target);
-            if (upward != null) {
-                return upward;
-            }
+        if (target != null && isKnownLanguageFile(target)) {
+            // 明确后缀的源码文件只路由到同语言检查器，缺检查器时直接返回 null，避免误路由到无关构建工具
+            return resolveByFileHint(target, startDirOf(target));
         }
+        CheckPlan upward = target == null ? null : findUpwardPlan(startDirOf(target), target);
+        if (upward != null) return upward;
         CheckPlan rootPlan = detectInDirectory(workspace, target);
-        if (rootPlan != null) {
-            return rootPlan;
-        }
-        return findNestedSubprojectPlan();
+        return rootPlan != null ? rootPlan : findNestedSubprojectPlan();
     }
 
     /**
      * 供写盘后内联诊断复用：仅针对已知源码后缀解析检查计划，并对超大型或带 references 的 TS 工程提前短路
      */
     CheckPlan resolvePlanForFile(Path normalizedFile) {
-        if (normalizedFile == null || !isKnownLanguageFile(normalizedFile)) {
-            return null;
+        if (normalizedFile == null || !isKnownLanguageFile(normalizedFile)) return null;
+        Path startDir = startDirOf(normalizedFile);
+        if (!LocalCodeCheckerTypeScript.isTypeScriptFile(normalizedFile)) {
+            return resolveByFileHint(normalizedFile, startDir);
         }
-        Path startDir = normalizedFile.getParent();
-        if (startDir == null || !startDir.startsWith(workspace)) {
-            startDir = workspace;
-        }
-        if (LocalCodeCheckerTypeScript.isTypeScriptFile(normalizedFile)) {
-            Path tsDir = LocalCodeCheckerJvmSupport.findAncestorWith(workspace, startDir, "tsconfig.json");
-            if (tsDir == null || typeScript.isTooHeavyForInline(tsDir)) {
-                return null;
-            }
-            return typeScript.buildPlan(tsDir, normalizedFile);
-        }
-        return resolveByFileHint(normalizedFile, startDir);
+        Path tsDir = LocalCodeCheckerJvmSupport.findAncestorWith(workspace, startDir, "tsconfig.json");
+        return (tsDir == null || typeScript.isTooHeavyForInline(tsDir))
+                ? null : typeScript.buildPlan(tsDir, normalizedFile);
     }
 
     /**
@@ -89,29 +71,36 @@ class LocalCodeCheckerPlanResolver {
         Path cursor = startDir != null && startDir.startsWith(workspace) ? startDir : workspace;
         String binDirName = windows ? "Scripts" : "bin";
         while (cursor != null && cursor.startsWith(workspace)) {
-            for (String venvName : PYTHON_VENV_DIRS) {
-                Path binDir = cursor.resolve(venvName).resolve(binDirName);
-                if (!Files.isDirectory(binDir)) {
-                    continue;
-                }
-                if (windows) {
-                    for (String suffix : WINDOWS_BIN_SUFFIXES) {
-                        Path candidate = binDir.resolve(binary + suffix);
-                        if (Files.isRegularFile(candidate)) {
-                            return candidate;
-                        }
-                    }
-                } else {
-                    Path candidate = binDir.resolve(binary);
-                    if (Files.isRegularFile(candidate)) {
-                        return candidate;
-                    }
-                }
-            }
-            if (cursor.equals(workspace)) {
-                break;
-            }
+            Path found = findBinaryInVenvs(cursor, binDirName, binary, windows);
+            if (found != null) return found;
+            if (cursor.equals(workspace)) break;
             cursor = cursor.getParent();
+        }
+        return null;
+    }
+
+    private Path startDirOf(Path target) {
+        Path startDir = Files.isDirectory(target) ? target : target.getParent();
+        return (startDir == null || !startDir.startsWith(workspace)) ? workspace : startDir;
+    }
+
+    private static Path findBinaryInVenvs(Path dir, String binDirName, String binary, boolean windows) {
+        for (String venvName : PYTHON_VENV_DIRS) {
+            Path found = findBinaryInDir(dir.resolve(venvName).resolve(binDirName), binary, windows);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static Path findBinaryInDir(Path binDir, String binary, boolean windows) {
+        if (!Files.isDirectory(binDir)) return null;
+        if (!windows) {
+            Path candidate = binDir.resolve(binary);
+            return Files.isRegularFile(candidate) ? candidate : null;
+        }
+        for (String suffix : WINDOWS_BIN_SUFFIXES) {
+            Path candidate = binDir.resolve(binary + suffix);
+            if (Files.isRegularFile(candidate)) return candidate;
         }
         return null;
     }
@@ -203,44 +192,23 @@ class LocalCodeCheckerPlanResolver {
     }
 
     private CheckPlan detectInDirectory(Path dir, Path target) {
-        if (Files.exists(dir.resolve("go.mod"))) {
-            CheckPlan goPlan = buildGoPlan(dir, target);
-            if (goPlan != null) {
-                return goPlan;
-            }
-        }
-        if (Files.exists(dir.resolve("tsconfig.json"))) {
-            CheckPlan tsPlan = typeScript.buildPlan(dir, target);
-            if (tsPlan != null) {
-                return tsPlan;
-            }
-        }
-        if (Files.exists(dir.resolve("pyproject.toml")) || Files.exists(dir.resolve("requirements.txt"))) {
-            CheckPlan pyPlan = buildPythonPlan(dir, target);
-            if (pyPlan != null) {
-                return pyPlan;
-            }
-        }
-        if (Files.exists(dir.resolve("Cargo.toml"))) {
-            CheckPlan rustPlan = buildRustPlan(dir);
-            if (rustPlan != null) {
-                return rustPlan;
-            }
-        }
-        if (Files.exists(dir.resolve("pom.xml"))) {
-            CheckPlan mavenPlan = LocalCodeCheckerJvmSupport.buildMavenPlan(workspace, dir, installed, customRunner);
-            if (mavenPlan != null) {
-                return mavenPlan;
-            }
-        }
-        if (Files.exists(dir.resolve("build.gradle")) || Files.exists(dir.resolve("build.gradle.kts"))) {
-            CheckPlan gradlePlan = LocalCodeCheckerJvmSupport.buildGradlePlan(
-                    workspace, dir, target, installed, customRunner);
-            if (gradlePlan != null) {
-                return gradlePlan;
-            }
-        }
-        return null;
+        CheckPlan plan = Files.exists(dir.resolve("go.mod")) ? buildGoPlan(dir, target) : null;
+        if (plan != null) return plan;
+        plan = Files.exists(dir.resolve("tsconfig.json")) ? typeScript.buildPlan(dir, target) : null;
+        if (plan != null) return plan;
+        plan = hasAnyFile(dir, "pyproject.toml", "requirements.txt") ? buildPythonPlan(dir, target) : null;
+        if (plan != null) return plan;
+        plan = Files.exists(dir.resolve("Cargo.toml")) ? buildRustPlan(dir) : null;
+        if (plan != null) return plan;
+        plan = Files.exists(dir.resolve("pom.xml"))
+                ? LocalCodeCheckerJvmSupport.buildMavenPlan(workspace, dir, installed, customRunner) : null;
+        if (plan != null) return plan;
+        if (!hasAnyFile(dir, "build.gradle", "build.gradle.kts")) return null;
+        return LocalCodeCheckerJvmSupport.buildGradlePlan(workspace, dir, target, installed, customRunner);
+    }
+
+    private static boolean hasAnyFile(Path dir, String first, String second) {
+        return Files.exists(dir.resolve(first)) || Files.exists(dir.resolve(second));
     }
 
     /**
@@ -248,34 +216,29 @@ class LocalCodeCheckerPlanResolver {
      */
     private CheckPlan findNestedSubprojectPlan() {
         List<Path> candidates = new ArrayList<>();
-        try (Stream<Path> level1 = Files.list(workspace)) {
-            for (Path child : level1.filter(Files::isDirectory).sorted().toList()) {
-                String name = child.getFileName().toString();
-                if (SKIPPED_DIRS.contains(name) || name.startsWith(".")) {
-                    continue;
-                }
-                candidates.add(child);
-                try (Stream<Path> level2 = Files.list(child)) {
-                    for (Path grand : level2.filter(Files::isDirectory).sorted().toList()) {
-                        String gName = grand.getFileName().toString();
-                        if (!SKIPPED_DIRS.contains(gName) && !gName.startsWith(".")) {
-                            candidates.add(grand);
-                        }
-                    }
-                } catch (IOException ignored) {
-                    // 忽略无法读取的子目录
-                }
-            }
-        } catch (IOException e) {
-            return null;
+        for (Path child : listVisibleSubdirs(workspace)) {
+            candidates.add(child);
+            candidates.addAll(listVisibleSubdirs(child));
         }
         for (Path dir : candidates) {
             CheckPlan plan = detectInDirectory(dir, null);
-            if (plan != null) {
-                return plan;
-            }
+            if (plan != null) return plan;
         }
         return null;
+    }
+
+    private static List<Path> listVisibleSubdirs(Path parent) {
+        try (Stream<Path> entries = Files.list(parent)) {
+            return entries.filter(Files::isDirectory)
+                    .filter(dir -> {
+                        String name = dir.getFileName().toString();
+                        return !SKIPPED_DIRS.contains(name) && !name.startsWith(".");
+                    })
+                    .sorted()
+                    .toList();
+        } catch (IOException ignored) {
+            return List.of();
+        }
     }
 
     private CheckPlan buildJavaScriptPlan(Path projectDir, Path target) {
@@ -290,22 +253,19 @@ class LocalCodeCheckerPlanResolver {
     }
 
     private CheckPlan buildGoPlan(Path moduleDir, Path target) {
-        if (!installed.test("go")) {
-            return null;
-        }
-        String pkg = "./...";
-        if (target != null && target.startsWith(moduleDir)) {
-            boolean isDir = Files.isDirectory(target);
-            Path rel = isDir ? moduleDir.relativize(target) : moduleDir.relativize(target.getParent());
-            String slash = rel.toString().replace('\\', '/');
-            if (isDir) {
-                pkg = slash.isEmpty() ? "./..." : "./" + slash + "/...";
-            } else {
-                pkg = slash.isEmpty() ? "." : "./" + slash;
-            }
-        }
+        if (!installed.test("go")) return null;
+        String pkg = resolveGoPackage(moduleDir, target);
         List<String> cmd = LocalCodeCheckerProcess.buildPathCommand("go", List.of("vet", pkg), customRunner);
         return new CheckPlan(Kind.GO, "go vet", moduleDir, cmd, LocalCodeCheckerProcess.FAST_TIMEOUT_SECONDS);
+    }
+
+    private static String resolveGoPackage(Path moduleDir, Path target) {
+        if (target == null || !target.startsWith(moduleDir)) return "./...";
+        boolean isDir = Files.isDirectory(target);
+        Path rel = isDir ? moduleDir.relativize(target) : moduleDir.relativize(target.getParent());
+        String slash = rel.toString().replace('\\', '/');
+        if (isDir) return slash.isEmpty() ? "./..." : "./" + slash + "/...";
+        return slash.isEmpty() ? "." : "./" + slash;
     }
 
     private CheckPlan buildPythonPlan(Path projectDir, Path target) {

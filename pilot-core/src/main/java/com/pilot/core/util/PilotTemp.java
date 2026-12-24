@@ -90,18 +90,20 @@ public final class PilotTemp {
 
         for (Path entry : entries) {
             String name = entry.getFileName().toString();
-            if (CLEANED_PREFIXES.stream().noneMatch(name::startsWith) || !Files.isDirectory(entry)) {
-                continue;
-            }
-            try {
-                if (Files.getLastModifiedTime(entry).toInstant().isBefore(cutoff)) {
-                    FileTrees.deleteBestEffort(entry);
-                    removed++;
-                }
-            } catch (IOException ignored) {
-                // 正被别的命令占用：跳过，下次启动再清
-            }
+            if (CLEANED_PREFIXES.stream().noneMatch(name::startsWith) || !Files.isDirectory(entry)) continue;
+            if (deleteIfOlderThan(entry, cutoff)) removed++;
         }
         return removed;
+    }
+
+    private static boolean deleteIfOlderThan(Path entry, Instant cutoff) {
+        try {
+            if (!Files.getLastModifiedTime(entry).toInstant().isBefore(cutoff)) return false;
+            FileTrees.deleteBestEffort(entry);
+            return true;
+        } catch (IOException ignored) {
+            // 正被别的命令占用：跳过，下次启动再清
+            return false;
+        }
     }
 }

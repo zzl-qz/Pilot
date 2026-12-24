@@ -39,19 +39,15 @@ final class NodeBinaries {
      */
     static Path inDirectory(Path directory, String binary) {
         Path binDir = directory.resolve("node_modules").resolve(".bin");
-        if (!Files.isDirectory(binDir)) {
-            return null;
+        if (!Files.isDirectory(binDir)) return null;
+        if (!HostOs.isWindows()) {
+            Path direct = binDir.resolve(binary);
+            return Files.isRegularFile(direct) ? direct : null;
         }
-        if (HostOs.isWindows()) {
-            for (String suffix : WINDOWS_SUFFIXES) {
-                Path candidate = binDir.resolve(binary + suffix);
-                if (Files.isRegularFile(candidate)) {
-                    return candidate;
-                }
-            }
-            return null;
+        for (String suffix : WINDOWS_SUFFIXES) {
+            Path candidate = binDir.resolve(binary + suffix);
+            if (Files.isRegularFile(candidate)) return candidate;
         }
-        Path direct = binDir.resolve(binary);
-        return Files.isRegularFile(direct) ? direct : null;
+        return null;
     }
 }

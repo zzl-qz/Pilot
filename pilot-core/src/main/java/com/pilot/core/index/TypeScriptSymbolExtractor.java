@@ -63,27 +63,34 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
     private static SymbolEntry matchLineSymbol(String relativePath, List<String> lines, List<String> masked,
             int lineIndex, ScanState state) {
         String rawLine = lines.get(lineIndex);
-        String maskedLine = masked.get(lineIndex);
-        if (MASKED_TEST_PREFIX.matcher(maskedLine).find()) {
-            Matcher testMatcher = TEST_CALL_PATTERN.matcher(rawLine);
-            if (testMatcher.find()) {
-                int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
-                return new SymbolEntry(testMatcher.group(1), SymbolKind.TEST, relativePath, lineIndex + 1, endLine,
-                        rawLine.strip(), "");
-            }
-        }
-        Matcher typeMatcher = TYPE_PATTERN.matcher(maskedLine);
-        if (typeMatcher.find()) {
-            int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
-            SymbolKind kind = mapTypeKind(typeMatcher.group(1));
-            if (kind == SymbolKind.CLASS || kind == SymbolKind.INTERFACE) {
-                state.currentContainer = typeMatcher.group(2);
-                state.currentContainerEndLine = endLine;
-            }
-            return new SymbolEntry(typeMatcher.group(2), kind, relativePath, lineIndex + 1, endLine, rawLine.strip(),
-                    "");
-        }
+        SymbolEntry testEntry = matchTestSymbol(relativePath, rawLine, masked, lineIndex);
+        if (testEntry != null) return testEntry;
+        SymbolEntry typeEntry = matchTypeSymbol(relativePath, rawLine, masked, lineIndex, state);
+        if (typeEntry != null) return typeEntry;
         return matchFunctionSymbol(relativePath, rawLine, masked, lineIndex, state);
+    }
+
+    private static SymbolEntry matchTestSymbol(String relativePath, String rawLine, List<String> masked,
+            int lineIndex) {
+        if (!MASKED_TEST_PREFIX.matcher(masked.get(lineIndex)).find()) return null;
+        Matcher testMatcher = TEST_CALL_PATTERN.matcher(rawLine);
+        if (!testMatcher.find()) return null;
+        int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
+        return new SymbolEntry(testMatcher.group(1), SymbolKind.TEST, relativePath, lineIndex + 1, endLine,
+                rawLine.strip(), "");
+    }
+
+    private static SymbolEntry matchTypeSymbol(String relativePath, String rawLine, List<String> masked,
+            int lineIndex, ScanState state) {
+        Matcher typeMatcher = TYPE_PATTERN.matcher(masked.get(lineIndex));
+        if (!typeMatcher.find()) return null;
+        int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
+        SymbolKind kind = mapTypeKind(typeMatcher.group(1));
+        if (kind == SymbolKind.CLASS || kind == SymbolKind.INTERFACE) {
+            state.currentContainer = typeMatcher.group(2);
+            state.currentContainerEndLine = endLine;
+        }
+        return new SymbolEntry(typeMatcher.group(2), kind, relativePath, lineIndex + 1, endLine, rawLine.strip(), "");
     }
 
     private static SymbolEntry matchFunctionSymbol(String relativePath, String rawLine, List<String> masked,

@@ -194,20 +194,21 @@ class McpStdioTransport {
         pending.values().forEach(future -> future.completeExceptionally(failure));
         writes.keySet().forEach(future -> future.completeExceptionally(failure));
         writer.shutdownNow();
-        if (current != null) {
-            // Process.destroy / OutputStream.close 可能阻塞在写锁上，先经进程句柄终止再后台关闭管道
-            ProcessSupport.terminate(current);
-            Thread cleanup = new Thread(() -> {
-                try {
-                    current.getOutputStream().close();
-                    current.getInputStream().close();
-                    current.getErrorStream().close();
-                } catch (IOException ignored) {
-                    // 已终止的管道无需处理
-                }
-            }, "pilot-mcp-cleanup-" + name);
-            cleanup.setDaemon(true);
-            cleanup.start();
+        if (current == null) return;
+        // Process.destroy / OutputStream.close 可能阻塞在写锁上，先经进程句柄终止再后台关闭管道
+        ProcessSupport.terminate(current);
+        Thread cleanup = new Thread(() -> closeProcessStreams(current), "pilot-mcp-cleanup-" + name);
+        cleanup.setDaemon(true);
+        cleanup.start();
+    }
+
+    private static void closeProcessStreams(Process current) {
+        try {
+            current.getOutputStream().close();
+            current.getInputStream().close();
+            current.getErrorStream().close();
+        } catch (IOException ignored) {
+            // 已终止的管道无需处理
         }
     }
 
@@ -223,17 +224,17 @@ class McpStdioTransport {
                 || command.contains("/") || command.contains("\\")) {
             return command;
         }
-        if ("uvx".equals(lower)) {
-            if (path != null && !path.isBlank()) {
-                return ExecutablePath.executableCandidates(ExecutablePath.directories(path), command, true)
-                        .filter(Files::isRegularFile)
-                        .map(Path::toString)
-                        .findFirst()
-                        .orElse(command);
-            }
-            return command;
-        }
+        if ("uvx".equals(lower)) return resolveUvxCommand(command, path);
         return List.of("npx", "npm", "pnpm", "yarn").contains(lower) ? command + ".cmd" : command;
+    }
+
+    private static String resolveUvxCommand(String command, String path) {
+        if (path == null || path.isBlank()) return command;
+        return ExecutablePath.executableCandidates(ExecutablePath.directories(path), command, true)
+                .filter(Files::isRegularFile)
+                .map(Path::toString)
+                .findFirst()
+                .orElse(command);
     }
 
     private static String resolveCommand(String command) {
@@ -268,65 +269,71 @@ class McpStdioTransport {
         });
         try {
             Checks.isTrue(running(), () -> new McpException("MCP 服务器 " + name + " 未运行"));
-            writer.execute(() -> {
-                if (written.isDone() || closed.get()) {
-                    return;
-                }
-                try {
-                    byte[] line = (mapper.writeValueAsString(message) + "\n").getBytes(StandardCharsets.UTF_8);
-                    Checks.isTrue(line.length <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 请求超过大小上限，尚未发送"));
-                    // 先标记可能已发送再检查关闭，避免关闭方误判未发出而写线程随后继续落管
-                    dispatched.set(true);
-                    if (written.isDone() || closed.get() || System.nanoTime() >= deadline) {
-                        return;
-                    }
-                    stdin.write(line);
-                    stdin.flush();
-                    written.complete(null);
-                } catch (IOException e) {
-                    McpException failure = new McpException("与 MCP 服务器 " + name + " 通信失败：" + e.getMessage());
-                    written.completeExceptionally(failure);
-                    terminate(failure);
-                } catch (RuntimeException e) {
-                    written.completeExceptionally(new McpException("MCP 请求无法发送：" + e.getMessage()));
-                }
-            });
+            writer.execute(() -> writeMessageTask(message, deadline, dispatched, written));
         } catch (RejectedExecutionException | McpException e) {
             written.completeExceptionally(new McpException("MCP 写入队列不可用：" + e.getMessage()));
         }
         return written;
     }
 
+    private void writeMessageTask(Map<String, Object> message, long deadline, AtomicBoolean dispatched,
+            CompletableFuture<Void> written) {
+        if (written.isDone() || closed.get()) return;
+        try {
+            byte[] line = (mapper.writeValueAsString(message) + "\n").getBytes(StandardCharsets.UTF_8);
+            Checks.isTrue(line.length <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 请求超过大小上限，尚未发送"));
+            // 先标记可能已发送再检查关闭，避免关闭方误判未发出而写线程随后继续落管
+            dispatched.set(true);
+            if (written.isDone() || closed.get() || System.nanoTime() >= deadline) return;
+            stdin.write(line);
+            stdin.flush();
+            written.complete(null);
+        } catch (IOException e) {
+            McpException failure = new McpException("与 MCP 服务器 " + name + " 通信失败：" + e.getMessage());
+            written.completeExceptionally(failure);
+            terminate(failure);
+        } catch (RuntimeException e) {
+            written.completeExceptionally(new McpException("MCP 请求无法发送：" + e.getMessage()));
+        }
+    }
+
     private void readLoop(Process owner) {
         try (InputStream reader = new BufferedInputStream(owner.getInputStream())) {
             byte[] line;
             while ((line = McpJson.readFrame(reader, McpJson.MAX_FRAME_BYTES)) != null) {
-                JsonNode node = McpJson.parse(line);
-                if (node == null || node.isMissingNode()) {
-                    continue;
-                }
-                boolean hasMethod = node.has("method");
-                if ("notifications/tools/list_changed".equals(node.path("method").asString("")) && !node.has("id")) {
-                    onToolsListChanged.run();
-                } else if (hasMethod && node.has("id")) {
-                    answerServerRequest(node);
-                } else if (!hasMethod && node.has("id")) {
-                    CompletableFuture<JsonNode> future = pending.get(node.path("id").asLong(-1));
-                    if (future != null) {
-                        boolean valid = "2.0".equals(node.path("jsonrpc").asString(""))
-                                && node.has("result") != node.has("error")
-                                && (!node.has("result") || node.path("result").isObject())
-                                && (!node.has("error") || node.path("error").isObject());
-                        Checks.isTrue(valid, () -> new McpException("MCP 响应结构无效，不能确认调用结果"));
-                        future.complete(node);
-                    }
-                }
+                dispatchFrame(line);
             }
         } catch (IOException | McpException e) {
             terminate(e instanceof McpException me ? me : new McpException("MCP 读取失败：" + e.getMessage()));
         } finally {
             terminate(new McpException("MCP 服务器 " + name + " 已退出或关闭输出"));
         }
+    }
+
+    private void dispatchFrame(byte[] line) {
+        JsonNode node = McpJson.parse(line);
+        if (node == null || node.isMissingNode()) return;
+        boolean hasMethod = node.has("method");
+        if ("notifications/tools/list_changed".equals(node.path("method").asString("")) && !node.has("id")) {
+            onToolsListChanged.run();
+            return;
+        }
+        if (hasMethod && node.has("id")) {
+            answerServerRequest(node);
+            return;
+        }
+        if (!hasMethod && node.has("id")) completePendingResponse(node);
+    }
+
+    private void completePendingResponse(JsonNode node) {
+        CompletableFuture<JsonNode> future = pending.get(node.path("id").asLong(-1));
+        if (future == null) return;
+        boolean valid = "2.0".equals(node.path("jsonrpc").asString(""))
+                && node.has("result") != node.has("error")
+                && (!node.has("result") || node.path("result").isObject())
+                && (!node.has("error") || node.path("error").isObject());
+        Checks.isTrue(valid, () -> new McpException("MCP 响应结构无效，不能确认调用结果"));
+        future.complete(node);
     }
 
     private void answerServerRequest(JsonNode request) {

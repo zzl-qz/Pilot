@@ -139,26 +139,31 @@ public final class Texts {
         char quote = 0;
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
-            } else if (ch == '\'' || ch == '"') {
-                quote = ch;
-            } else if (Character.isWhitespace(ch)) {
-                if (!current.isEmpty()) {
-                    words.add(current.toString());
-                    current.setLength(0);
-                }
-            } else {
-                current.append(ch);
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                continue;
             }
+            if (quote != 0) {
+                current.append(ch);
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+                continue;
+            }
+            if (!Character.isWhitespace(ch)) {
+                current.append(ch);
+                continue;
+            }
+            flushWord(words, current);
         }
-        if (!current.isEmpty()) {
-            words.add(current.toString());
-        }
+        flushWord(words, current);
         return words;
+    }
+
+    private static void flushWord(List<String> words, StringBuilder current) {
+        if (current.isEmpty()) return;
+        words.add(current.toString());
+        current.setLength(0);
     }
 }

@@ -96,65 +96,62 @@ final class RepoMapIdentifierScanner {
         int len = content.length();
         int i = 0;
         while (i < len && ids.size() < MAX_IDENTIFIERS_PER_FILE) {
-            char c = content.charAt(i);
-            if (hashComment && c == '#') {
-                i = skipToEndOfLine(content, i + 1);
-                continue;
-            }
-            if (!hashComment && c == '/' && i + 1 < len) {
-                char next = content.charAt(i + 1);
-                if (next == '/') {
-                    i = skipToEndOfLine(content, i + 2);
-                    continue;
-                }
-                if (next == '*') {
-                    int end = content.indexOf("*/", i + 2);
-                    i = end < 0 ? len : end + 2;
-                    continue;
-                }
-            }
-            if (c == '"') {
-                if (i + 2 < len && content.charAt(i + 1) == '"' && content.charAt(i + 2) == '"') {
-                    i = skipTripleQuoted(content, i + 3, "\"\"\"");
-                } else {
-                    i = skipQuotedLine(content, i + 1, '"');
-                }
-                continue;
-            }
-            if (c == '\'') {
-                if (hashComment && i + 2 < len && content.charAt(i + 1) == '\'' && content.charAt(i + 2) == '\'') {
-                    i = skipTripleQuoted(content, i + 3, "'''");
-                    continue;
-                }
-                if (!rust || isRustCharLiteral(content, i)) {
-                    i = skipQuotedLine(content, i + 1, '\'');
-                    continue;
-                }
-                i++;
-                continue;
-            }
-            if (backtickLiteral && c == '`') {
-                i = skipBacktickLiteral(content, i + 1, !go);
-                continue;
-            }
-            if (isIdentStart(c)) {
-                int start = i;
-                i++;
-                while (i < len && isIdentPart(content.charAt(i))) {
-                    i++;
-                }
-                int tokenLen = i - start;
-                if (tokenLen >= 3 && tokenLen <= 64) {
-                    String token = content.substring(start, i);
-                    if (!STOP_IDENTIFIERS.contains(token.toLowerCase(Locale.ROOT))) {
-                        ids.add(token);
-                    }
-                }
-                continue;
-            }
-            i++;
+            i = advanceScanner(content, i, hashComment, rust, go, backtickLiteral, ids);
         }
         return ids;
+    }
+
+    private static int advanceScanner(String content, int i, boolean hashComment, boolean rust, boolean go,
+                                      boolean backtickLiteral, Set<String> ids) {
+        char c = content.charAt(i);
+        if (hashComment && c == '#') return skipToEndOfLine(content, i + 1);
+        if (!hashComment && c == '/') {
+            int afterComment = skipSlashComment(content, i);
+            if (afterComment >= 0) return afterComment;
+        }
+        if (c == '"') return skipDoubleQuote(content, i);
+        if (c == '\'') return skipSingleQuote(content, i, hashComment, rust);
+        if (backtickLiteral && c == '`') return skipBacktickLiteral(content, i + 1, !go);
+        if (isIdentStart(c)) return readIdentifierToken(content, i, ids);
+        return i + 1;
+    }
+
+    private static int skipSlashComment(String content, int i) {
+        int len = content.length();
+        if (i + 1 >= len) return -1;
+        char next = content.charAt(i + 1);
+        if (next == '/') return skipToEndOfLine(content, i + 2);
+        if (next != '*') return -1;
+        int end = content.indexOf("*/", i + 2);
+        return end < 0 ? len : end + 2;
+    }
+
+    private static int skipDoubleQuote(String content, int i) {
+        if (i + 2 < content.length() && content.charAt(i + 1) == '"' && content.charAt(i + 2) == '"') {
+            return skipTripleQuoted(content, i + 3, "\"\"\"");
+        }
+        return skipQuotedLine(content, i + 1, '"');
+    }
+
+    private static int skipSingleQuote(String content, int i, boolean hashComment, boolean rust) {
+        if (hashComment && i + 2 < content.length() && content.charAt(i + 1) == '\'' && content.charAt(i + 2) == '\'') {
+            return skipTripleQuoted(content, i + 3, "'''");
+        }
+        if (!rust || isRustCharLiteral(content, i)) return skipQuotedLine(content, i + 1, '\'');
+        return i + 1;
+    }
+
+    private static int readIdentifierToken(String content, int start, Set<String> ids) {
+        int len = content.length();
+        int i = start + 1;
+        while (i < len && isIdentPart(content.charAt(i))) {
+            i++;
+        }
+        int tokenLen = i - start;
+        if (tokenLen < 3 || tokenLen > 64) return i;
+        String token = content.substring(start, i);
+        if (!STOP_IDENTIFIERS.contains(token.toLowerCase(Locale.ROOT))) ids.add(token);
+        return i;
     }
 
     private static Set<String> filterNativeIdentifiers(Set<String> raw) {

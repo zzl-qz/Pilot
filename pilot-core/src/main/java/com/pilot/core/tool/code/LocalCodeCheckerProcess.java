@@ -94,12 +94,8 @@ final class LocalCodeCheckerProcess {
     }
 
     static List<String> buildPathCommand(String binary, List<String> args, boolean customRunner) {
-        if (WINDOWS && !customRunner) {
-            Path resolved = resolveOnPath(binary);
-            if (resolved != null) {
-                return buildExecutableCommand(resolved, args);
-            }
-        }
+        Path resolved = WINDOWS && !customRunner ? resolveOnPath(binary) : null;
+        if (resolved != null) return buildExecutableCommand(resolved, args);
         List<String> cmd = new ArrayList<>();
         cmd.add(binary);
         cmd.addAll(args);

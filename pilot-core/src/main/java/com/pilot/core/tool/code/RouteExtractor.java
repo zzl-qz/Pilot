@@ -139,12 +139,9 @@ final class RouteExtractor {
                     || trimmed.contains("Flask(")) {
                 roles.add(ArchRole.ENTRYPOINT);
             }
-            if (trimmed.startsWith("@")) {
-                RouteEndpoint decoratorRoute = parsePythonDecoratorRoute(lines, i, trimmed);
-                if (decoratorRoute != null) {
-                    routes.add(decoratorRoute);
-                }
-            }
+            if (!trimmed.startsWith("@")) continue;
+            RouteEndpoint decoratorRoute = parsePythonDecoratorRoute(lines, i, trimmed);
+            if (decoratorRoute != null) routes.add(decoratorRoute);
         }
         return routes;
     }
@@ -224,28 +221,29 @@ final class RouteExtractor {
 
     private static List<RouteEndpoint> extractRust(String[] lines, EnumSet<ArchRole> roles) {
         List<RouteEndpoint> routes = new ArrayList<>();
-        FileOutline.scanCStyleLines(lines, (i, raw) -> {
-            String trimmed = raw.strip();
-            if (trimmed.contains("fn main(")) {
-                roles.add(ArchRole.ENTRYPOINT);
-            }
-            if (trimmed.startsWith("#[")) {
-                RouteEndpoint attr = parseRustRouteAttribute(lines, i, trimmed);
-                if (attr != null) {
-                    routes.add(attr);
-                    return;
-                }
-            }
-            int routeIdx = trimmed.indexOf(".route(");
-            if (routeIdx >= 0) {
-                String args = trimmed.substring(routeIdx + ".route(".length());
-                String path = extractFirstQuotedLiteral(args);
-                if (path.startsWith("/")) {
-                    routes.add(new RouteEndpoint(i + 1, detectRustAxumVerb(args), path, ""));
-                }
-            }
-        });
+        FileOutline.scanCStyleLines(lines, (i, raw) -> collectRustLine(lines, i, raw.strip(), roles, routes));
         return routes;
+    }
+
+    private static void collectRustLine(String[] lines, int lineIndex, String trimmed, EnumSet<ArchRole> roles,
+                                        List<RouteEndpoint> routes) {
+        if (trimmed.contains("fn main(")) roles.add(ArchRole.ENTRYPOINT);
+        RouteEndpoint attr = trimmed.startsWith("#[") ? parseRustRouteAttribute(lines, lineIndex, trimmed) : null;
+        if (attr != null) {
+            routes.add(attr);
+            return;
+        }
+        RouteEndpoint axum = parseRustAxumRoute(lineIndex, trimmed);
+        if (axum != null) routes.add(axum);
+    }
+
+    private static RouteEndpoint parseRustAxumRoute(int lineIndex, String trimmed) {
+        int routeIdx = trimmed.indexOf(".route(");
+        if (routeIdx < 0) return null;
+        String args = trimmed.substring(routeIdx + ".route(".length());
+        String path = extractFirstQuotedLiteral(args);
+        if (!path.startsWith("/")) return null;
+        return new RouteEndpoint(lineIndex + 1, detectRustAxumVerb(args), path, "");
     }
 
     private static RouteEndpoint parseRustRouteAttribute(String[] lines, int lineIndex, String trimmed) {
@@ -295,20 +293,16 @@ final class RouteExtractor {
         int dot = 0;
         while ((dot = trimmed.indexOf('.', dot)) >= 0) {
             int open = trimmed.indexOf('(', dot + 1);
-            if (open <= dot + 1) {
-                break;
-            }
+            if (open <= dot + 1) break;
             String receiver = extractPrecedingIdent(trimmed, dot);
             String lower = trimmed.substring(dot + 1, open).strip().toLowerCase(Locale.ROOT);
-            if (isRouteMethod(receiver, lower, goMode)) {
-                String argText = trimmed.substring(open + 1);
-                String path = extractFirstQuotedLiteral(argText);
-                if (path.startsWith("/")) {
-                    String verb = HTTP_VERBS.contains(lower) ? lower.toUpperCase(Locale.ROOT) : "ANY";
-                    return new RouteEndpoint(lineNumber, verb, path, extractSecondArgHandler(argText));
-                }
-            }
             dot = open + 1;
+            if (!isRouteMethod(receiver, lower, goMode)) continue;
+            String argText = trimmed.substring(open + 1);
+            String path = extractFirstQuotedLiteral(argText);
+            if (!path.startsWith("/")) continue;
+            String verb = HTTP_VERBS.contains(lower) ? lower.toUpperCase(Locale.ROOT) : "ANY";
+            return new RouteEndpoint(lineNumber, verb, path, extractSecondArgHandler(argText));
         }
         return null;
     }
@@ -396,19 +390,10 @@ final class RouteExtractor {
 
     static int findTopLevelComma(String text) {
         int depth = 0;
-        char quote = 0;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (quote != 0) {
-                if (c == '\\' && i + 1 < text.length()) {
-                    i++;
-                } else if (c == quote) {
-                    quote = 0;
-                }
-                continue;
-            }
             if (c == '"' || c == '\'' || c == '`') {
-                quote = c;
+                i = skipQuotedSegment(text, i + 1, c);
             } else if (c == '(' || c == '{' || c == '[') {
                 depth++;
             } else if ((c == ')' || c == '}' || c == ']') && depth > 0) {
@@ -418,6 +403,18 @@ final class RouteExtractor {
             }
         }
         return -1;
+    }
+
+    private static int skipQuotedSegment(String text, int from, char quote) {
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\' && i + 1 < text.length()) {
+                i++;
+                continue;
+            }
+            if (c == quote) return i;
+        }
+        return text.length();
     }
 
     private static String extractPrecedingIdent(String text, int beforeIdx) {

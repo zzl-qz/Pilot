@@ -189,16 +189,18 @@ final class LspToolFormatter {
             out.append("\n  ").append(title).append("：查询失败（").append(side.getError()).append("）");
             return;
         }
-        List<String> sites = new ArrayList<>();
-        if (side.getCalls() != null && side.getCalls().isArray()) {
-            for (JsonNode call : side.getCalls()) {
-                sites.add(callSite(paths, call.path(field)));
-                if (sites.size() >= MAX_CALL_SITES) {
-                    break;
-                }
-            }
-        }
+        List<String> sites = collectCallSites(paths, side.getCalls(), field);
         out.append("\n  ").append(title).append("：").append(sites.isEmpty() ? "无" : String.join("；", sites));
+    }
+
+    private static List<String> collectCallSites(PathValidator paths, JsonNode calls, String field) {
+        if (calls == null || !calls.isArray()) return List.of();
+        List<String> sites = new ArrayList<>();
+        for (JsonNode call : calls) {
+            sites.add(callSite(paths, call.path(field)));
+            if (sites.size() >= MAX_CALL_SITES) break;
+        }
+        return sites;
     }
 
     private static String callSite(PathValidator paths, JsonNode item) {
@@ -232,26 +234,20 @@ final class LspToolFormatter {
     }
 
     private static String extractHoverText(JsonNode contents) {
-        if (contents == null || contents.isNull()) {
-            return "";
-        }
-        if (contents.isTextual()) {
-            return contents.asText();
-        }
-        if (contents.isArray()) {
-            List<String> parts = new ArrayList<>();
-            for (JsonNode item : contents) {
-                String part = extractHoverText(item).strip();
-                if (!part.isEmpty()) {
-                    parts.add(part);
-                }
-            }
-            return String.join("\n\n", parts);
-        }
-        if (contents.isObject() && contents.has("value")) {
-            return contents.get("value").asText("");
-        }
+        if (contents == null || contents.isNull()) return "";
+        if (contents.isTextual()) return contents.asText();
+        if (contents.isArray()) return extractHoverArray(contents);
+        if (contents.isObject() && contents.has("value")) return contents.get("value").asText("");
         return contents.toString();
+    }
+
+    private static String extractHoverArray(JsonNode contents) {
+        List<String> parts = new ArrayList<>();
+        for (JsonNode item : contents) {
+            String part = extractHoverText(item).strip();
+            if (!part.isEmpty()) parts.add(part);
+        }
+        return String.join("\n\n", parts);
     }
 
     private static void collectSymbols(JsonNode array, int depth, List<String> lines) {

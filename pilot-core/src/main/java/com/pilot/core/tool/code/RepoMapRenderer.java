@@ -72,22 +72,22 @@ final class RepoMapRenderer {
         StringBuilder out = new StringBuilder(
                 Math.min(budget, header.length() + archHeader.length() + body.length() + 160));
         out.append(header).append(archHeader).append(body);
-
-        int omitted = ranked.size() - shownFiles;
-        if (omitted > 0) {
-            String dist = summarizeOmittedDirs(ranked.subList(shownFiles, ranked.size()));
-            String footer = "\n… 其余 " + omitted + " 个源码文件已省略" + (dist.isEmpty() ? "" : "（分布：" + dist + "）")
-                    + "，可传 path/glob 缩小范围或调大 max_chars";
-            if (out.length() + footer.length() <= budget) {
-                out.append(footer);
-            } else {
-                String shortFooter = "\n… 其余 " + omitted + " 个文件已省略";
-                if (out.length() + shortFooter.length() <= budget) {
-                    out.append(shortFooter);
-                }
-            }
-        }
+        appendOmittedFooter(out, ranked, shownFiles, budget);
         return out.toString();
+    }
+
+    private static void appendOmittedFooter(StringBuilder out, List<RankedFile> ranked, int shownFiles, int budget) {
+        int omitted = ranked.size() - shownFiles;
+        if (omitted <= 0) return;
+        String dist = summarizeOmittedDirs(ranked.subList(shownFiles, ranked.size()));
+        String footer = "\n… 其余 " + omitted + " 个源码文件已省略" + (dist.isEmpty() ? "" : "（分布：" + dist + "）")
+                + "，可传 path/glob 缩小范围或调大 max_chars";
+        if (out.length() + footer.length() <= budget) {
+            out.append(footer);
+            return;
+        }
+        String shortFooter = "\n… 其余 " + omitted + " 个文件已省略";
+        if (out.length() + shortFooter.length() <= budget) out.append(shortFooter);
     }
 
     /**
@@ -114,20 +114,15 @@ final class RepoMapRenderer {
     static List<String> topSymbolNames(List<FileOutline.Symbol> symbols, int limit) {
         LinkedHashSet<String> names = new LinkedHashSet<>();
         for (FileOutline.Symbol sym : symbols) {
-            if (sym.getName() != null && !sym.getName().isBlank()) {
-                names.add(sym.getName());
-                if (names.size() >= limit) {
-                    break;
-                }
-            }
+            if (sym.getName() == null || sym.getName().isBlank()) continue;
+            names.add(sym.getName());
+            if (names.size() >= limit) break;
         }
         return List.copyOf(names);
     }
 
     private static String renderEmbeddedHeader(ArchSnapshot snapshot, int sectionBudget) {
-        if (!snapshot.hasSignals() || sectionBudget < 160) {
-            return "";
-        }
+        if (!snapshot.hasSignals() || sectionBudget < 160) return "";
         StringBuilder out = new StringBuilder(Math.min(sectionBudget, 900));
         if (!snapshot.getModules().isEmpty()) {
             appendWithinBudget(out, "\n[模块] " + String.join(", ", snapshot.getModules()), sectionBudget);
@@ -138,16 +133,19 @@ final class RepoMapRenderer {
         if (!snapshot.getRoutes().isEmpty()) {
             appendCompactLines(out, "\n[路由]", formatRoutes(snapshot.getRoutes()), 8, sectionBudget);
         }
-        if (!snapshot.getFrontendEntries().isEmpty()) {
-            List<FrontendEntry> selected = roundRobinByModule(
-                    snapshot.getFrontendEntries(), FrontendEntry::getDisplayPath, snapshot.getModules(), 6);
-            List<String> frontItems = new ArrayList<>(selected.size());
-            for (FrontendEntry entry : selected) {
-                frontItems.add(entry.getDisplayPath());
-            }
-            appendInlineList(out, "\n[前端] ", frontItems, 6, sectionBudget);
-        }
+        appendEmbeddedFrontend(out, snapshot, sectionBudget);
         return out.toString();
+    }
+
+    private static void appendEmbeddedFrontend(StringBuilder out, ArchSnapshot snapshot, int sectionBudget) {
+        if (snapshot.getFrontendEntries().isEmpty()) return;
+        List<FrontendEntry> selected = roundRobinByModule(
+                snapshot.getFrontendEntries(), FrontendEntry::getDisplayPath, snapshot.getModules(), 6);
+        List<String> frontItems = new ArrayList<>(selected.size());
+        for (FrontendEntry entry : selected) {
+            frontItems.add(entry.getDisplayPath());
+        }
+        appendInlineList(out, "\n[前端] ", frontItems, 6, sectionBudget);
     }
 
     private static String formatFileBlock(RankedFile file, int maxSymbols) {
@@ -261,21 +259,20 @@ final class RepoMapRenderer {
         }
         List<T> out = new ArrayList<>(Math.min(items.size(), limit));
         for (int round = 0; out.size() < limit; round++) {
-            boolean progressed = false;
-            for (List<T> bucket : buckets.values()) {
-                if (round < bucket.size()) {
-                    out.add(bucket.get(round));
-                    progressed = true;
-                    if (out.size() >= limit) {
-                        break;
-                    }
-                }
-            }
-            if (!progressed) {
-                break;
-            }
+            if (!collectRoundRobinSlice(buckets.values(), round, out, limit)) break;
         }
         return out;
+    }
+
+    private static <T> boolean collectRoundRobinSlice(Iterable<List<T>> buckets, int round, List<T> out, int limit) {
+        boolean progressed = false;
+        for (List<T> bucket : buckets) {
+            if (round >= bucket.size()) continue;
+            out.add(bucket.get(round));
+            progressed = true;
+            if (out.size() >= limit) break;
+        }
+        return progressed;
     }
 
     private static String owningModule(String displayPath, List<String> modules) {

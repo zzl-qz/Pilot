@@ -130,19 +130,8 @@ class LiveOutputCache {
             updateReasoningClock(state, preview.kind() == AssistantBlockKind.REASONING, hasText, event.timestamp());
         }
 
-        BlockBuffer buffer = state.blocks.get(preview.blockId());
-        if (buffer == null) {
-            long overhead = BLOCK_OVERHEAD_BYTES + MAX_BYTES_PER_CHAR * preview.blockId().length();
-            if (!state.blocksComplete || overhead > availableBytes(state)) {
-                state.blocksComplete = false;
-                return stamp(event, state);
-            }
-            buffer = new BlockBuffer(preview.blockId(), preview.ordinal(), preview.kind(), preview.phase(), overhead);
-            state.blocks.put(preview.blockId(), buffer);
-            state.blockBytes += overhead;
-            blockBytes += overhead;
-        }
-        if (preview.revision() <= buffer.revision) {
+        BlockBuffer buffer = resolveOrCreateBuffer(state, preview);
+        if (buffer == null || preview.revision() <= buffer.revision) {
             return stamp(event, state);
         }
 
@@ -174,6 +163,22 @@ class LiveOutputCache {
             }
         }
         return stamp(event, state);
+    }
+
+    private BlockBuffer resolveOrCreateBuffer(State state, AssistantBlockPreview preview) {
+        BlockBuffer existing = state.blocks.get(preview.blockId());
+        if (existing != null) return existing;
+        long overhead = BLOCK_OVERHEAD_BYTES + MAX_BYTES_PER_CHAR * preview.blockId().length();
+        if (!state.blocksComplete || overhead > availableBytes(state)) {
+            state.blocksComplete = false;
+            return null;
+        }
+        BlockBuffer created = new BlockBuffer(
+                preview.blockId(), preview.ordinal(), preview.kind(), preview.phase(), overhead);
+        state.blocks.put(preview.blockId(), created);
+        state.blockBytes += overhead;
+        blockBytes += overhead;
+        return created;
     }
 
     private long availableBytes(State state) {

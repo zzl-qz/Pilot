@@ -186,28 +186,16 @@ public class PermissionRules {
             return false;
         }
         if (!allowRules) {
-            for (Rule rule : rules) {
-                if (ruleMatchesAnyTarget(rule, call, false)) {
-                    return true;
-                }
-            }
-            return false;
+            return rules.stream().anyMatch(rule -> ruleMatchesAnyTarget(rule, call, false));
         }
 
         // 1. allow 规则下，裸工具规则直接放行；浏览器工具交由站点与动作匹配器判定
         for (Rule rule : rules) {
-            if (PermissionRuleMatcher.toolMatches(rule, call) && rule.specifier().isEmpty()) {
-                return true;
-            }
+            if (PermissionRuleMatcher.toolMatches(rule, call) && rule.specifier().isEmpty()) return true;
         }
         if (ToolNames.BROWSER.equalsIgnoreCase(call.name())) {
-            for (Rule rule : rules) {
-                if (PermissionRuleMatcher.toolMatches(rule, call)
-                        && PermissionRuleMatcher.browserMatches(rule.specifier(), call)) {
-                    return true;
-                }
-            }
-            return false;
+            return rules.stream().anyMatch(rule -> PermissionRuleMatcher.toolMatches(rule, call)
+                    && PermissionRuleMatcher.browserMatches(rule.specifier(), call));
         }
 
         // 2. 多目标工具（apply_patch / move_file / 双下划线多义 MCP）必须所有逻辑目标均命中至少一条 allow 规则
@@ -286,13 +274,10 @@ public class PermissionRules {
             }
         }
         // 非 mcp_call 的通用规则（如 *(**/.env)）仍需检查原生 MCP 工具入参中的敏感路径
-        if (!allowRule && !"mcp_call".equalsIgnoreCase(rule.tool())) {
-            Map<String, Object> args = call.args() == null ? Map.of() : call.args();
-            for (List<String> group : PermissionTargetExtractor.genericArgTargetGroups(args)) {
-                if (PermissionRuleMatcher.groupMatchesSpecifier(specifier, group, false, false)) {
-                    return true;
-                }
-            }
+        if (allowRule || "mcp_call".equalsIgnoreCase(rule.tool())) return false;
+        Map<String, Object> args = call.args() == null ? Map.of() : call.args();
+        for (List<String> group : PermissionTargetExtractor.genericArgTargetGroups(args)) {
+            if (PermissionRuleMatcher.groupMatchesSpecifier(specifier, group, false, false)) return true;
         }
         return false;
     }

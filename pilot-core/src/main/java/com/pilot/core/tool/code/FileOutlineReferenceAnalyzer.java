@@ -183,19 +183,21 @@ final class FileOutlineReferenceAnalyzer {
             } catch (RuntimeException e) {
                 continue;
             }
-            if (!isUnderAnyRoot(file, rootsToScan) || !paths.allows(file) || sensitiveGuard.isFileBlocked(file)) {
-                continue;
-            }
-            try {
-                BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class,
-                        LinkOption.NOFOLLOW_LINKS);
-                if (!attrs.isRegularFile() || attrs.size() > FileOutline.MAX_SCAN_FILE_BYTES) {
-                    continue;
-                }
-            } catch (IOException e) {
+            if (!isUnderAnyRoot(file, rootsToScan) || !paths.allows(file) || sensitiveGuard.isFileBlocked(file)
+                    || !isScannableRegularFile(file)) {
                 continue;
             }
             scanReferencesInFile(paths, cache, file, symbol, wordPattern, null, definitions, refFiles, scannedFiles);
+        }
+    }
+
+    private static boolean isScannableRegularFile(Path file) {
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            return attrs.isRegularFile() && attrs.size() <= FileOutline.MAX_SCAN_FILE_BYTES;
+        } catch (IOException e) {
+            return false;
         }
     }
 
@@ -227,12 +229,11 @@ final class FileOutlineReferenceAnalyzer {
         boolean hasExactDef = false;
         Set<Integer> defLines = new HashSet<>();
         for (Symbol extracted : parsed.getSymbols()) {
-            if (matchesExactSymbolName(extracted.getName(), symbol)) {
-                definitions.add(new DefinitionHit(display, extracted.getLine(), extracted.getKind(),
-                        extracted.getLabel()));
-                defLines.add(extracted.getLine());
-                hasExactDef = true;
-            }
+            if (!matchesExactSymbolName(extracted.getName(), symbol)) continue;
+            definitions.add(new DefinitionHit(display, extracted.getLine(), extracted.getKind(),
+                    extracted.getLabel()));
+            defLines.add(extracted.getLine());
+            hasExactDef = true;
         }
         if (!hasExactDef && RepoMapBuilder.canSkipReferenceScan(parsed, symbol)) {
             return;

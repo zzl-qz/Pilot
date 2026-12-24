@@ -121,27 +121,23 @@ class LocalCodeCheckerTypeScript {
             }
             JsonNode root = LocalCodeCheckerSyntax.lenientJsonc().readTree(Files.readString(tsconfig));
             JsonNode references = root == null ? null : root.path("references");
-            if (references == null || !references.isArray() || references.isEmpty()) {
-                return List.of();
-            }
-            List<Path> existing = new ArrayList<>();
-            for (JsonNode ref : references) {
-                String rawPath = ref.path("path").asString("").strip();
-                if (rawPath.isEmpty()) {
-                    continue;
-                }
-                Path candidate = projectDir.resolve(rawPath).normalize();
-                if (Files.isDirectory(candidate)) {
-                    candidate = candidate.resolve("tsconfig.json");
-                }
-                if (Files.isRegularFile(candidate) && candidate.startsWith(projectDir)) {
-                    existing.add(candidate);
-                }
-            }
-            return existing;
+            if (references == null || !references.isArray() || references.isEmpty()) return List.of();
+            return collectExistingReferences(projectDir, references);
         } catch (IOException | RuntimeException ignored) {
             return List.of();
         }
+    }
+
+    private static List<Path> collectExistingReferences(Path projectDir, JsonNode references) {
+        List<Path> existing = new ArrayList<>();
+        for (JsonNode ref : references) {
+            String rawPath = ref.path("path").asString("").strip();
+            if (rawPath.isEmpty()) continue;
+            Path candidate = projectDir.resolve(rawPath).normalize();
+            if (Files.isDirectory(candidate)) candidate = candidate.resolve("tsconfig.json");
+            if (Files.isRegularFile(candidate) && candidate.startsWith(projectDir)) existing.add(candidate);
+        }
+        return existing;
     }
 
     private static Path selectReferencedTsConfig(Path projectDir, List<Path> refs, Path target) {
@@ -211,12 +207,9 @@ class LocalCodeCheckerTypeScript {
                 return true;
             }
             int globIdx = raw.indexOf('*');
-            if (globIdx >= 0) {
-                String prefix = raw.substring(0, globIdx);
-                if (prefix.isEmpty() || cleanTarget.startsWith(prefix)) {
-                    return true;
-                }
-            }
+            if (globIdx < 0) continue;
+            String prefix = raw.substring(0, globIdx);
+            if (prefix.isEmpty() || cleanTarget.startsWith(prefix)) return true;
         }
         return false;
     }
@@ -227,11 +220,10 @@ class LocalCodeCheckerTypeScript {
             Files.walkFileTree(projectDir, Set.of(), INLINE_TS_MAX_SCAN_DEPTH, new SimpleFileVisitor<Path>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (!dir.equals(projectDir) && dir.getFileName() != null) {
-                        String name = dir.getFileName().toString();
-                        if (LocalCodeCheckerPlanResolver.SKIPPED_DIRS.contains(name) || name.startsWith(".")) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
+                    if (dir.equals(projectDir) || dir.getFileName() == null) return FileVisitResult.CONTINUE;
+                    String name = dir.getFileName().toString();
+                    if (LocalCodeCheckerPlanResolver.SKIPPED_DIRS.contains(name) || name.startsWith(".")) {
+                        return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
                 }

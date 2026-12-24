@@ -42,13 +42,12 @@ public class GoSymbolExtractor implements LanguageSymbolExtractor {
                 continue;
             }
             Matcher fnMatch = FUNC_PATTERN.matcher(maskedLine);
-            if (fnMatch.find()) {
-                String receiver = extractReceiverType(fnMatch.group(1));
-                String name = fnMatch.group(2);
-                int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, i);
-                SymbolKind kind = resolveFuncKind(name, receiver);
-                symbols.add(new SymbolEntry(name, kind, relativePath, i + 1, endLine, rawTrimmed, receiver));
-            }
+            if (!fnMatch.find()) continue;
+            String receiver = extractReceiverType(fnMatch.group(1));
+            String name = fnMatch.group(2);
+            int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, i);
+            SymbolKind kind = resolveFuncKind(name, receiver);
+            symbols.add(new SymbolEntry(name, kind, relativePath, i + 1, endLine, rawTrimmed, receiver));
         }
         return symbols;
     }

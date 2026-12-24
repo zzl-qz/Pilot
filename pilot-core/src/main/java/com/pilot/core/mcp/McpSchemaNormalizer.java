@@ -75,11 +75,8 @@ final class McpSchemaNormalizer {
         Map<String, JsonNode> defs = new LinkedHashMap<>();
         for (String key : List.of("$defs", "definitions")) {
             JsonNode container = root.get(key);
-            if (container != null && container.isObject()) {
-                for (String name : container.propertyNames()) {
-                    defs.put(name, container.get(name));
-                }
-            }
+            if (container == null || !container.isObject()) continue;
+            container.propertyNames().forEach(name -> defs.put(name, container.get(name)));
         }
         return defs;
     }
@@ -257,51 +254,57 @@ final class McpSchemaNormalizer {
     private static Map<String, Object> trimPropertiesToBudget(Map<String, Object> schema) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("type", schema.getOrDefault("type", "object"));
-        Set<String> requiredSet = new LinkedHashSet<>();
-        if (schema.get("required") instanceof List<?> reqList) {
-            for (Object item : reqList) {
-                if (item != null) {
-                    requiredSet.add(item.toString());
-                }
-            }
-        }
+        Set<String> requiredSet = collectRequiredNames(schema.get("required"));
         Map<String, Object> keptProps = new LinkedHashMap<>();
         if (schema.get("properties") instanceof Map<?, ?> rawProps) {
-            Map<String, Object> sourceProps = (Map<String, Object>) rawProps;
-            List<String> orderedKeys = new ArrayList<>();
-            for (String req : requiredSet) {
-                if (sourceProps.containsKey(req)) {
-                    orderedKeys.add(req);
-                }
-            }
-            for (String key : sourceProps.keySet()) {
-                if (!requiredSet.contains(key)) {
-                    orderedKeys.add(key);
-                }
-            }
-            for (String key : orderedKeys) {
-                keptProps.put(key, sourceProps.get(key));
-                result.put("properties", keptProps);
-                List<String> keptRequired = requiredSet.stream().filter(keptProps::containsKey).toList();
-                if (!keptRequired.isEmpty()) {
-                    result.put("required", keptRequired);
-                } else {
-                    result.remove("required");
-                }
-                if (utf8Size(result) > MAX_SCHEMA_BYTES) {
-                    keptProps.remove(key);
-                    break;
-                }
-            }
+            fitPropertiesToBudget(result, (Map<String, Object>) rawProps, requiredSet, keptProps);
         }
         result.put("properties", keptProps);
-        List<String> finalRequired = requiredSet.stream().filter(keptProps::containsKey).toList();
-        if (!finalRequired.isEmpty()) {
-            result.put("required", finalRequired);
+        syncRequiredField(result, requiredSet, keptProps);
+        return utf8Size(result) <= MAX_SCHEMA_BYTES ? result : Map.of("type", "object", "properties", Map.of());
+    }
+
+    private static Set<String> collectRequiredNames(Object rawRequired) {
+        if (!(rawRequired instanceof List<?> reqList)) return Set.of();
+        Set<String> requiredSet = new LinkedHashSet<>();
+        for (Object item : reqList) {
+            if (item != null) requiredSet.add(item.toString());
+        }
+        return requiredSet;
+    }
+
+    private static void fitPropertiesToBudget(Map<String, Object> result, Map<String, Object> sourceProps,
+            Set<String> requiredSet, Map<String, Object> keptProps) {
+        for (String key : orderedPropertyKeys(sourceProps, requiredSet)) {
+            keptProps.put(key, sourceProps.get(key));
+            result.put("properties", keptProps);
+            syncRequiredField(result, requiredSet, keptProps);
+            if (utf8Size(result) > MAX_SCHEMA_BYTES) {
+                keptProps.remove(key);
+                break;
+            }
+        }
+    }
+
+    private static List<String> orderedPropertyKeys(Map<String, Object> sourceProps, Set<String> requiredSet) {
+        List<String> orderedKeys = new ArrayList<>();
+        for (String req : requiredSet) {
+            if (sourceProps.containsKey(req)) orderedKeys.add(req);
+        }
+        for (String key : sourceProps.keySet()) {
+            if (!requiredSet.contains(key)) orderedKeys.add(key);
+        }
+        return orderedKeys;
+    }
+
+    private static void syncRequiredField(Map<String, Object> result, Set<String> requiredSet,
+            Map<String, Object> keptProps) {
+        List<String> keptRequired = requiredSet.stream().filter(keptProps::containsKey).toList();
+        if (!keptRequired.isEmpty()) {
+            result.put("required", keptRequired);
         } else {
             result.remove("required");
         }
-        return utf8Size(result) <= MAX_SCHEMA_BYTES ? result : Map.of("type", "object", "properties", Map.of());
     }
 
     private static int utf8Size(Map<String, Object> map) {

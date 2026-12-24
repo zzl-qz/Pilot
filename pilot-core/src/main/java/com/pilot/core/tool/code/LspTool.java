@@ -95,12 +95,8 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         }
 
         // 2. 后台预热期间优先返回 <30ms 本地结构索引兜底，不阻塞等待重型语言服务器冷启动
-        if (manager.runningClientFor(file) == null && manager.isWarming(file)) {
-            String fallback = structuralFallback(normalized, rawPath, file, args);
-            if (fallback != null) {
-                return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + fallback;
-            }
-        }
+        String warmingFallback = tryWarmingFallback(normalized, rawPath, file, args);
+        if (warmingFallback != null) return warmingFallback;
 
         // 3. 按动作派发真实 LSP 语义查询，并在 IO 异常时降级到本地结构索引
         try {
@@ -217,49 +213,53 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         return out.toString();
     }
 
+    private String tryWarmingFallback(String normalized, String rawPath, Path file, Args args) {
+        if (manager.runningClientFor(file) != null || !manager.isWarming(file)) return null;
+        String fallback = structuralFallback(normalized, rawPath, file, args);
+        return fallback == null ? null : "（LSP 正在后台预热，已返回即时结构索引结果）\n" + fallback;
+    }
+
     /**
      * workspace/symbol 查询：可用 path 指定语言；不给 path 时复用任一已热启动的服务器
      */
     private String workspaceSymbols(Args args) {
         String query = args == null || args.query() == null ? "" : args.query().strip();
         String rawPath = args == null ? null : args.path();
-        LspClient client;
-        String languageKey;
-        if (rawPath != null && !rawPath.isBlank()) {
-            Path file;
-            try {
-                file = paths.resolve(rawPath);
-            } catch (RuntimeException e) {
-                return "ERROR: " + e.getMessage();
-            }
-            LspManager.ServerSpec spec = manager.detectForFile(file);
-            if (spec.command().isEmpty()) {
-                return "ERROR: " + spec.installHint();
-            }
-            if (manager.runningClientFor(file) == null && manager.isWarming(file) && !query.isEmpty()) {
-                return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + structural.search(query, "", "", "");
-            }
-            try {
-                client = manager.clientFor(spec);
-            } catch (IOException e) {
-                if (!query.isEmpty()) {
-                    return "（LSP 启动失败，已自动回退本地结构索引：" + e.getMessage() + "）\n" + structural.search(query, "", "", "");
-                }
-                return "ERROR: LSP 启动失败（" + spec.languageKey() + "）：" + e.getMessage();
-            }
-            languageKey = spec.languageKey();
-        } else {
-            client = manager.anyRunningClient();
-            languageKey = "当前已运行的语言服务器";
+        if (rawPath != null && !rawPath.isBlank()) return workspaceSymbolsForPath(rawPath, query);
+        return queryWorkspaceSymbols(manager.anyRunningClient(), "当前已运行的语言服务器", query);
+    }
+
+    private String workspaceSymbolsForPath(String rawPath, String query) {
+        Path file;
+        try {
+            file = paths.resolve(rawPath);
+        } catch (RuntimeException e) {
+            return "ERROR: " + e.getMessage();
         }
+        LspManager.ServerSpec spec = manager.detectForFile(file);
+        if (spec.command().isEmpty()) return "ERROR: " + spec.installHint();
+        if (manager.runningClientFor(file) == null && manager.isWarming(file) && !query.isEmpty()) {
+            return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + structural.search(query, "", "", "");
+        }
+        LspClient client;
+        try {
+            client = manager.clientFor(spec);
+        } catch (IOException e) {
+            if (!query.isEmpty()) {
+                return "（LSP 启动失败，已自动回退本地结构索引：" + e.getMessage() + "）\n" + structural.search(query, "", "", "");
+            }
+            return "ERROR: LSP 启动失败（" + spec.languageKey() + "）：" + e.getMessage();
+        }
+        return queryWorkspaceSymbols(client, spec.languageKey(), query);
+    }
+
+    private String queryWorkspaceSymbols(LspClient client, String languageKey, String query) {
         if (client == null) {
             return "ERROR: workspace_symbols 需要 path 指定语言，或先对其他文件执行一次 LSP 查询以启动服务器；"
                 + "也可改用 code_symbol / search_text。";
         }
         String missing = unsupported(client, languageKey, "workspaceSymbolProvider", "workspace/symbol");
-        if (missing != null) {
-            return missing;
-        }
+        if (missing != null) return missing;
         try {
             return formatWorkspaceSymbols(paths, query, client.workspaceSymbols(query));
         } catch (IOException e) {

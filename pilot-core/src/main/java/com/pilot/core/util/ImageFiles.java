@@ -140,26 +140,24 @@ public final class ImageFiles {
         int hard = hardLimitBytes > 0 ? Math.max(target, hardLimitBytes) : Math.max(target, DEFAULT_HARD_LIMIT_BYTES);
 
         // 优先走原生 SIMD 编解码器；像素炸弹与损坏图直接 fail-closed 防 ImageIO OOM
-        NativeImageCodec nativeCodec = NativeCodecHolder.INSTANCE;
-        if (nativeCodec != null && !ImageHeaders.hasTiffMagic(rawBytes)) {
-            Optional<Normalization> nativeNorm = nativeCodec.normalizeImage(rawBytes, maxDim, target, hard);
-            if (nativeNorm.isPresent()) {
-                Normalization result = nativeNorm.get();
-                if (result.ok()) {
-                    return result;
-                }
-                // 仅对无法被像素解码的最小合成 WebP 头允许走后续 Java 头校验透传
-                if (!ImageHeaders.hasWebpMagic(rawBytes)) {
-                    return result;
-                }
-            }
-        }
+        Normalization nativeResult = tryNormalizeNative(rawBytes, maxDim, target, hard);
+        if (nativeResult != null) return nativeResult;
 
         Inspection info = inspect(rawBytes);
         if (!info.valid()) {
             return Normalization.fail(info.reason());
         }
         return ImageTranscoder.normalizeDecoded(rawBytes, info, maxDim, target, hard);
+    }
+
+    private static Normalization tryNormalizeNative(byte[] rawBytes, int maxDim, int target, int hard) {
+        NativeImageCodec nativeCodec = NativeCodecHolder.INSTANCE;
+        if (nativeCodec == null || ImageHeaders.hasTiffMagic(rawBytes)) return null;
+        Normalization result = nativeCodec.normalizeImage(rawBytes, maxDim, target, hard).orElse(null);
+        if (result == null) return null;
+        if (result.ok()) return result;
+        // 仅对无法被像素解码的最小合成 WebP 头允许走后续 Java 头校验透传
+        return ImageHeaders.hasWebpMagic(rawBytes) ? null : result;
     }
 
     /**

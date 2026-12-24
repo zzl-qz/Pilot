@@ -112,16 +112,13 @@ public class SessionService implements AutoCloseable {
 
     /** 归档或取消归档，状态实际变化后触发开停通知 */
     public boolean setArchived(String sessionId, boolean archived) {
-        if (!repository.setArchived(sessionId, archived)) {
-            return false;
-        }
-        Optional<Session> session = repository.find(sessionId);
-        if (session.isPresent()) {
-            if (archived) {
-                activityListener.stopped(session.get());
-            } else {
-                activityListener.started(session.get());
-            }
+        if (!repository.setArchived(sessionId, archived)) return false;
+        Session session = repository.find(sessionId).orElse(null);
+        if (session == null) return true;
+        if (archived) {
+            activityListener.stopped(session);
+        } else {
+            activityListener.started(session);
         }
         return true;
     }
@@ -243,15 +240,7 @@ public class SessionService implements AutoCloseable {
 
             // 2. 推演目标状态，首条消息触发自动命名、去空白与恢复可见
             SessionStatus status = SessionStatusTransitions.next(current.status(), event);
-            if (event.type() == EventType.RUN_STARTED) {
-                if (shouldAutoRename(current)) {
-                    repository.autoRename(sessionId, SessionTitles.from(((RunStarted) event).input()));
-                }
-                repository.markNotBlank(sessionId);
-                if (current.archived()) {
-                    repository.setArchived(sessionId, false);
-                }
-            }
+            applyRunStartedSideEffects(sessionId, current, event);
 
             // 3. 落库并发布给实时订阅者
             EventEnvelope envelope = repository.append(sessionId, runId, clock.instant(), event, status);
@@ -410,6 +399,17 @@ public class SessionService implements AutoCloseable {
             return 0L;
         }
         return repository.latestSequence(sessionId);
+    }
+
+    private void applyRunStartedSideEffects(String sessionId, Session current, SessionEvent event) {
+        if (event.type() != EventType.RUN_STARTED) return;
+        if (shouldAutoRename(current)) {
+            repository.autoRename(sessionId, SessionTitles.from(((RunStarted) event).input()));
+        }
+        repository.markNotBlank(sessionId);
+        if (current.archived()) {
+            repository.setArchived(sessionId, false);
+        }
     }
 
     private static boolean shouldAutoRename(Session current) {

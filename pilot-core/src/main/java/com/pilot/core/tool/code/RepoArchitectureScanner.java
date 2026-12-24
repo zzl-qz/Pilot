@@ -175,25 +175,29 @@ final class RepoArchitectureScanner {
      */
     static List<String> discoverFrontendHtmlEntries(List<Path> rootsToScan, List<String> modules, PathValidator paths,
                                                     SensitiveFileGuard.WorkspaceGuard guard) {
-        TreeSet<String> found = new TreeSet<>();
         if (modules != null && modules.size() >= 2 && rootsToScan.size() == 1
                 && Files.isDirectory(rootsToScan.getFirst())) {
-            Path root = rootsToScan.getFirst();
-            int perModLimit = Math.max(2, (MAX_FRONTEND * 2) / modules.size());
-            for (String mod : modules) {
-                Path modDir = root.resolve(mod).normalize();
-                if (modDir.startsWith(root) && Files.isDirectory(modDir) && !guard.isDirectoryBlocked(modDir)) {
-                    TreeSet<String> modFound = new TreeSet<>();
-                    walkHtmlEntries(modDir, 0, paths, guard, modFound, perModLimit);
-                    found.addAll(modFound);
-                }
-            }
-            return List.copyOf(found);
+            return discoverModuleFrontendHtmlEntries(rootsToScan.getFirst(), modules, paths, guard);
         }
+        TreeSet<String> found = new TreeSet<>();
         for (Path base : rootsToScan) {
             if (Files.isDirectory(base) && !guard.isDirectoryBlocked(base)) {
                 walkHtmlEntries(base, 0, paths, guard, found, MAX_FRONTEND * 2);
             }
+        }
+        return List.copyOf(found);
+    }
+
+    private static List<String> discoverModuleFrontendHtmlEntries(Path root, List<String> modules, PathValidator paths,
+                                                                  SensitiveFileGuard.WorkspaceGuard guard) {
+        TreeSet<String> found = new TreeSet<>();
+        int perModLimit = Math.max(2, (MAX_FRONTEND * 2) / modules.size());
+        for (String mod : modules) {
+            Path modDir = root.resolve(mod).normalize();
+            if (!modDir.startsWith(root) || !Files.isDirectory(modDir) || guard.isDirectoryBlocked(modDir)) continue;
+            TreeSet<String> modFound = new TreeSet<>();
+            walkHtmlEntries(modDir, 0, paths, guard, modFound, perModLimit);
+            found.addAll(modFound);
         }
         return List.copyOf(found);
     }
@@ -203,24 +207,18 @@ final class RepoArchitectureScanner {
      */
     static void walkSortedDirectory(Path base, Path dir, int depth, WalkOptions opts,
                                     BiConsumer<Path, BasicFileAttributes> fileVisitor) {
-        if (depth > opts.getMaxDepth() || opts.getCapped().get() || opts.reachedLimit()) {
-            return;
-        }
+        if (depth > opts.getMaxDepth() || opts.getCapped().get() || opts.reachedLimit()) return;
         for (Path child : listSortedChildren(dir)) {
-            if (opts.reachedLimit()) {
-                return;
-            }
+            if (opts.reachedLimit()) return;
             BasicFileAttributes attrs = readNoFollowAttributes(child);
-            if (attrs == null || attrs.isSymbolicLink() || attrs.isOther()) {
+            if (attrs == null || attrs.isSymbolicLink() || attrs.isOther()) continue;
+            if (!attrs.isDirectory()) {
+                fileVisitor.accept(child, attrs);
                 continue;
             }
-            if (attrs.isDirectory()) {
-                if (shouldVisitSubdir(base, child, opts)) {
-                    walkSortedDirectory(base, child, depth + 1, opts, fileVisitor);
-                }
-                continue;
+            if (shouldVisitSubdir(base, child, opts)) {
+                walkSortedDirectory(base, child, depth + 1, opts, fileVisitor);
             }
-            fileVisitor.accept(child, attrs);
         }
     }
 
@@ -274,30 +272,27 @@ final class RepoArchitectureScanner {
 
     private static void walkHtmlEntries(Path dir, int depth, PathValidator paths,
                                         SensitiveFileGuard.WorkspaceGuard guard, Set<String> found, int maxEntries) {
-        if (depth > MAX_HTML_SCAN_DEPTH || found.size() >= maxEntries) {
+        if (depth > MAX_HTML_SCAN_DEPTH || found.size() >= maxEntries) return;
+        for (Path child : listSortedChildren(dir)) {
+            if (found.size() >= maxEntries) return;
+            String name = child.getFileName().toString();
+            if (Files.isSymbolicLink(child) || name.startsWith(".")) continue;
+            if (Files.isDirectory(child)) {
+                visitHtmlSubdir(child, name, depth, paths, guard, found, maxEntries);
+                continue;
+            }
+            if (!"index.html".equalsIgnoreCase(name) || !Files.isRegularFile(child) || !paths.allows(child)) continue;
+            String display = paths.display(child).replace('\\', '/');
+            if (!guard.checkFile(display, child).blocked()) found.add(display);
+        }
+    }
+
+    private static void visitHtmlSubdir(Path child, String name, int depth, PathValidator paths,
+                                        SensitiveFileGuard.WorkspaceGuard guard, Set<String> found, int maxEntries) {
+        if (SearchTool.SKIPPED_DIRECTORIES.contains(name) || !paths.allowsDirectory(child)
+                || guard.isDirectoryBlocked(child)) {
             return;
         }
-        for (Path child : listSortedChildren(dir)) {
-            if (found.size() >= maxEntries) {
-                return;
-            }
-            String name = child.getFileName().toString();
-            if (Files.isSymbolicLink(child) || name.startsWith(".")) {
-                continue;
-            }
-            if (Files.isDirectory(child)) {
-                if (!SearchTool.SKIPPED_DIRECTORIES.contains(name) && paths.allowsDirectory(child)
-                        && !guard.isDirectoryBlocked(child)) {
-                    walkHtmlEntries(child, depth + 1, paths, guard, found, maxEntries);
-                }
-                continue;
-            }
-            if ("index.html".equalsIgnoreCase(name) && Files.isRegularFile(child) && paths.allows(child)) {
-                String display = paths.display(child).replace('\\', '/');
-                if (!guard.checkFile(display, child).blocked()) {
-                    found.add(display);
-                }
-            }
-        }
+        walkHtmlEntries(child, depth + 1, paths, guard, found, maxEntries);
     }
 }

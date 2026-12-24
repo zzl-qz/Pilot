@@ -38,13 +38,10 @@ class McpPermissionPolicy {
     }
 
     private static Set<String> names(JsonNode node) {
+        if (!node.isArray()) return Set.of();
         Set<String> values = new HashSet<>();
-        if (node.isArray()) {
-            for (JsonNode item : node) {
-                if (item.isString() && !item.asString().isBlank()) {
-                    values.add(item.asString());
-                }
-            }
+        for (JsonNode item : node) {
+            if (item.isString() && !item.asString().isBlank()) values.add(item.asString());
         }
         return values;
     }

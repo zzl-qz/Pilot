@@ -81,16 +81,11 @@ public class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDiagnost
         List<String> collected = new ArrayList<>();
         for (String raw : text.lines().toList()) {
             String line = raw.strip();
-            if (line.isEmpty()) {
-                continue;
-            }
+            if (line.isEmpty()) continue;
             nonEmpty.add(line);
-            if (isRelevantDiagnosticLine(line)) {
-                collected.add(line);
-                if (collected.size() > MAX_LINES) {
-                    break;
-                }
-            }
+            if (!isRelevantDiagnosticLine(line)) continue;
+            collected.add(line);
+            if (collected.size() > MAX_LINES) break;
         }
         if (!collected.isEmpty()) {
             return collected;

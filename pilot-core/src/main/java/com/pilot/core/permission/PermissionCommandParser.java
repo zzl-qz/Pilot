@@ -47,22 +47,15 @@ final class PermissionCommandParser {
         out.add(trimmed);
         for (String segment : splitShellSegments(trimmed)) {
             String seg = segment.strip();
-            if (seg.isEmpty()) {
-                continue;
-            }
+            if (seg.isEmpty()) continue;
             out.add(seg);
             String withoutEnv = stripLeadingEnv(seg);
-            if (!withoutEnv.isEmpty()) {
-                out.add(withoutEnv);
-                String normalizedExe = normalizeLeadingExecutable(withoutEnv);
-                if (!normalizedExe.isEmpty()) {
-                    out.add(normalizedExe);
-                }
-                String unwrapped = unwrapInlineShell(withoutEnv);
-                if (unwrapped != null && !unwrapped.isBlank()) {
-                    collectCommandCandidates(unwrapped, depth + 1, out);
-                }
-            }
+            if (withoutEnv.isEmpty()) continue;
+            out.add(withoutEnv);
+            String normalizedExe = normalizeLeadingExecutable(withoutEnv);
+            if (!normalizedExe.isEmpty()) out.add(normalizedExe);
+            String unwrapped = unwrapInlineShell(withoutEnv);
+            if (unwrapped != null && !unwrapped.isBlank()) collectCommandCandidates(unwrapped, depth + 1, out);
         }
     }
 
@@ -83,10 +76,12 @@ final class PermissionCommandParser {
                 escaped = true;
                 continue;
             }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                current.append(ch);
+                continue;
+            }
             if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                }
                 current.append(ch);
                 continue;
             }
@@ -128,10 +123,7 @@ final class PermissionCommandParser {
         while (index < tokens.size()) {
             String token = tokens.get(index);
             if ("env".equals(leafExecutable(token))) {
-                index++;
-                while (index < tokens.size() && tokens.get(index).startsWith("-")) {
-                    index++;
-                }
+                index = skipEnvFlags(tokens, index + 1);
                 continue;
             }
             int eq = token.indexOf('=');
@@ -148,6 +140,14 @@ final class PermissionCommandParser {
             return "";
         }
         return String.join(" ", tokens.subList(index, tokens.size()));
+    }
+
+    private static int skipEnvFlags(List<String> tokens, int start) {
+        int index = start;
+        while (index < tokens.size() && tokens.get(index).startsWith("-")) {
+            index++;
+        }
+        return index;
     }
 
     private static String normalizeLeadingExecutable(String segment) {
@@ -167,30 +167,39 @@ final class PermissionCommandParser {
 
     private static String unwrapInlineShell(String segment) {
         List<String> tokens = tokenizeShell(segment);
-        if (tokens.size() < 3) {
-            return null;
-        }
+        if (tokens.size() < 3) return null;
         String exe = leafExecutable(tokens.getFirst());
-        if (POSIX_SHELLS.contains(exe)) {
-            for (int i = 1; i + 1 < tokens.size(); i++) {
-                String flag = tokens.get(i);
-                if (flag.equals("-c") || (flag.startsWith("-") && !flag.startsWith("--") && flag.contains("c"))) {
-                    return tokens.get(i + 1);
-                }
+        if (POSIX_SHELLS.contains(exe)) return unwrapPosixShell(tokens);
+        if ("cmd".equals(exe)) return unwrapCmdShell(tokens);
+        if (POWERSHELLS.contains(exe)) return unwrapPowerShell(tokens);
+        return null;
+    }
+
+    private static String unwrapPosixShell(List<String> tokens) {
+        for (int i = 1; i + 1 < tokens.size(); i++) {
+            String flag = tokens.get(i);
+            if (flag.equals("-c") || (flag.startsWith("-") && !flag.startsWith("--") && flag.contains("c"))) {
+                return tokens.get(i + 1);
             }
-        } else if ("cmd".equals(exe)) {
-            for (int i = 1; i + 1 < tokens.size(); i++) {
-                String flag = tokens.get(i).toLowerCase(Locale.ROOT);
-                if (flag.equals("/c") || flag.equals("/k")) {
-                    return String.join(" ", tokens.subList(i + 1, tokens.size()));
-                }
+        }
+        return null;
+    }
+
+    private static String unwrapCmdShell(List<String> tokens) {
+        for (int i = 1; i + 1 < tokens.size(); i++) {
+            String flag = tokens.get(i).toLowerCase(Locale.ROOT);
+            if (flag.equals("/c") || flag.equals("/k")) {
+                return String.join(" ", tokens.subList(i + 1, tokens.size()));
             }
-        } else if (POWERSHELLS.contains(exe)) {
-            for (int i = 1; i + 1 < tokens.size(); i++) {
-                String flag = tokens.get(i).toLowerCase(Locale.ROOT);
-                if (flag.equals("-c") || flag.equals("-command") || flag.equals("/c")) {
-                    return String.join(" ", tokens.subList(i + 1, tokens.size()));
-                }
+        }
+        return null;
+    }
+
+    private static String unwrapPowerShell(List<String> tokens) {
+        for (int i = 1; i + 1 < tokens.size(); i++) {
+            String flag = tokens.get(i).toLowerCase(Locale.ROOT);
+            if (flag.equals("-c") || flag.equals("-command") || flag.equals("/c")) {
+                return String.join(" ", tokens.subList(i + 1, tokens.size()));
             }
         }
         return null;
@@ -212,12 +221,12 @@ final class PermissionCommandParser {
                 escaped = true;
                 continue;
             }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                continue;
+            }
             if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
+                current.append(ch);
                 continue;
             }
             if (ch == '\'' || ch == '"') {
@@ -225,18 +234,19 @@ final class PermissionCommandParser {
                 continue;
             }
             if (Character.isWhitespace(ch)) {
-                if (!current.isEmpty()) {
-                    tokens.add(current.toString());
-                    current.setLength(0);
-                }
+                flushToken(tokens, current);
                 continue;
             }
             current.append(ch);
         }
-        if (!current.isEmpty()) {
-            tokens.add(current.toString());
-        }
+        flushToken(tokens, current);
         return tokens;
+    }
+
+    private static void flushToken(List<String> tokens, StringBuilder current) {
+        if (current.isEmpty()) return;
+        tokens.add(current.toString());
+        current.setLength(0);
     }
 
     private static String leafExecutable(String raw) {

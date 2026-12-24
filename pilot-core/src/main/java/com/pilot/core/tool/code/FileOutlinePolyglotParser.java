@@ -41,19 +41,13 @@ final class FileOutlinePolyglotParser {
             }
             String trimmed = raw.strip();
             if (tripleQuote != null) {
-                if (countTripleQuotes(trimmed, tripleQuote) % 2 == 1) {
-                    tripleQuote = null;
-                }
+                tripleQuote = countTripleQuotes(trimmed, tripleQuote) % 2 == 1 ? null : tripleQuote;
                 continue;
             }
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                continue;
-            }
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
             String opened = openingTripleQuote(trimmed);
             if (opened != null) {
-                if (countTripleQuotes(trimmed, opened) % 2 == 1) {
-                    tripleQuote = opened;
-                }
+                tripleQuote = countTripleQuotes(trimmed, opened) % 2 == 1 ? opened : null;
                 continue;
             }
             Matcher matcher = PYTHON_DECL.matcher(raw);
@@ -129,15 +123,13 @@ final class FileOutlinePolyglotParser {
                 return;
             }
             Matcher fnMatch = C_FAMILY_FUNC.matcher(raw);
-            if (fnMatch.find()) {
-                String name = fnMatch.group(1);
-                String simple = name.contains("::") ? name.substring(name.lastIndexOf("::") + 2) : name;
-                if (!FileOutlineParser.CONTROL_KEYWORDS.contains(simple)) {
-                    boolean nested = FileOutlineParser.leadingSpaces(raw) >= 2 || name.contains("::");
-                    symbols.add(new Symbol(i + 1, name, nested ? "method" : "function",
-                            FileOutlineParser.clipSignature(FileOutlineParser.trimTrailingBrace(trimmed)), nested));
-                }
-            }
+            if (!fnMatch.find()) return;
+            String name = fnMatch.group(1);
+            String simple = name.contains("::") ? name.substring(name.lastIndexOf("::") + 2) : name;
+            if (FileOutlineParser.CONTROL_KEYWORDS.contains(simple)) return;
+            boolean nested = FileOutlineParser.leadingSpaces(raw) >= 2 || name.contains("::");
+            symbols.add(new Symbol(i + 1, name, nested ? "method" : "function",
+                    FileOutlineParser.clipSignature(FileOutlineParser.trimTrailingBrace(trimmed)), nested));
         });
         return symbols;
     }
@@ -171,12 +163,11 @@ final class FileOutlinePolyglotParser {
                 return;
             }
             Matcher matcher = GENERIC_DECL.matcher(raw);
-            if (matcher.find()) {
-                String kw = matcher.group(1);
-                String kind = ("func".equals(kw) || "def".equals(kw) || "fn".equals(kw)) ? "function" : kw;
-                symbols.add(new Symbol(i + 1, matcher.group(2), kind, kw + " " + matcher.group(2),
-                        FileOutlineParser.leadingSpaces(raw) >= 2));
-            }
+            if (!matcher.find()) return;
+            String kw = matcher.group(1);
+            String kind = ("func".equals(kw) || "def".equals(kw) || "fn".equals(kw)) ? "function" : kw;
+            symbols.add(new Symbol(i + 1, matcher.group(2), kind, kw + " " + matcher.group(2),
+                    FileOutlineParser.leadingSpaces(raw) >= 2));
         });
         return symbols;
     }

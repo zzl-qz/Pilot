@@ -38,17 +38,23 @@ public final class EventSize {
             }
             return size;
         }
-        if (value.getClass().isRecord()) {
-            long size = 2;
-            for (RecordComponent part : value.getClass().getRecordComponents()) {
-                try {
-                    size += part.getName().length() + 4 + estimate(part.getAccessor().invoke(value));
-                } catch (ReflectiveOperationException failure) {
-                    throw new IllegalArgumentException("无法计算事件预算", failure);
-                }
-            }
-            return size;
-        }
+        if (value.getClass().isRecord()) return estimateRecord(value);
         return 6L * value.toString().length() + 64;
+    }
+
+    private static long estimateRecord(Object value) {
+        long size = 2;
+        for (RecordComponent part : value.getClass().getRecordComponents()) {
+            size += part.getName().length() + 4 + estimate(readComponent(part, value));
+        }
+        return size;
+    }
+
+    private static Object readComponent(RecordComponent part, Object value) {
+        try {
+            return part.getAccessor().invoke(value);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalArgumentException("无法计算事件预算", failure);
+        }
     }
 }

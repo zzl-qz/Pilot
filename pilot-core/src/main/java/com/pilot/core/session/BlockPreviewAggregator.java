@@ -109,20 +109,8 @@ class BlockPreviewAggregator {
             return true;
         }
 
-        if (target == null) {
-            if (pendingSessions.incrementAndGet() > limits.sessions()) {
-                pendingSessions.decrementAndGet();
-                output.accept(
-                        new Output(input.getSessionId(), input.getRunId(), sequence, input.getTimestamp(), preview));
-                return true;
-            }
-            target = new Pending(input, sequence);
-            pending.put(input.getSessionId(), target);
-            Pending expected = target;
-            target.timer = scheduler.schedule(
-                    () -> timerDispatch.accept(() -> finishIfCurrent(input.getSessionId(), expected, output)),
-                    limits.mergeMillis(), TimeUnit.MILLISECONDS);
-        }
+        target = target != null ? target : openPending(input, sequence, output, timerDispatch);
+        if (target == null) return true;
 
         target.revision = Math.max(target.revision, preview.revision());
         if (preview.phase() != null) {
@@ -131,6 +119,22 @@ class BlockPreviewAggregator {
         target.delta.append(text);
         target.bytes += incomingBytes;
         return true;
+    }
+
+    private Pending openPending(Input input, long sequence, Consumer<Output> output,
+                                Consumer<Runnable> timerDispatch) {
+        if (pendingSessions.incrementAndGet() > limits.sessions()) {
+            pendingSessions.decrementAndGet();
+            output.accept(new Output(
+                    input.getSessionId(), input.getRunId(), sequence, input.getTimestamp(), input.getPreview()));
+            return null;
+        }
+        Pending created = new Pending(input, sequence);
+        pending.put(input.getSessionId(), created);
+        created.timer = scheduler.schedule(
+                () -> timerDispatch.accept(() -> finishIfCurrent(input.getSessionId(), created, output)),
+                limits.mergeMillis(), TimeUnit.MILLISECONDS);
+        return created;
     }
 
     private void finishIfCurrent(String sessionId, Pending expected, Consumer<Output> output) {

@@ -41,6 +41,10 @@ public final class FileTrees {
         FALLBACK_REPLACE, STRICT, FAIL_IF_EXISTS
     }
 
+    private enum DeleteOutcome {
+        NONE, FILE, DIRECTORY
+    }
+
     private FileTrees() {
     }
 
@@ -125,22 +129,26 @@ public final class FileTrees {
 
         Path tmp = Files.createTempFile(parent, ".pilot-", ".tmp");
         try {
-            if (sync) {
-                try (FileChannel channel = FileChannel.open(
-                        tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                    ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                    while (buffer.hasRemaining()) {
-                        channel.write(buffer);
-                    }
-                    channel.force(true);
-                }
-            } else {
-                Files.write(tmp, bytes);
-            }
+            writeTempFile(tmp, bytes, sync);
             applyPermissions(tmp, absolute, preservePermissions, explicitPermissions);
             moveTempIntoPlace(tmp, absolute, mode, nonAtomicError);
         } finally {
             Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void writeTempFile(Path tmp, byte[] bytes, boolean sync) throws IOException {
+        if (!sync) {
+            Files.write(tmp, bytes);
+            return;
+        }
+        try (FileChannel channel = FileChannel.open(
+                tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+            channel.force(true);
         }
     }
 
@@ -154,12 +162,11 @@ public final class FileTrees {
             }
             return;
         }
-        if (preserveExisting && Files.exists(target)) {
-            try {
-                Files.setPosixFilePermissions(tmp, Files.getPosixFilePermissions(target));
-            } catch (UnsupportedOperationException ignored) {
-                // Windows 等非 POSIX 文件系统自动跳过
-            }
+        if (!preserveExisting || !Files.exists(target)) return;
+        try {
+            Files.setPosixFilePermissions(tmp, Files.getPosixFilePermissions(target));
+        } catch (UnsupportedOperationException ignored) {
+            // Windows 等非 POSIX 文件系统自动跳过
         }
     }
 
@@ -172,14 +179,7 @@ public final class FileTrees {
         try {
             Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
-            if (mode == MoveMode.FAIL_IF_EXISTS) {
-                if (Files.exists(target)) {
-                    throw new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e);
-                }
-                Files.move(tmp, target);
-                return;
-            }
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            fallbackMoveOnNonAtomic(tmp, target, mode, nonAtomicError, e);
         } catch (FileAlreadyExistsException e) {
             // Windows 某些驱动上 ATOMIC_MOVE + REPLACE_EXISTING 可能仍抛 FileAlreadyExistsException
             if (mode == MoveMode.FAIL_IF_EXISTS) {
@@ -187,6 +187,18 @@ public final class FileTrees {
             }
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         }
+    }
+
+    private static void fallbackMoveOnNonAtomic(Path tmp, Path target, MoveMode mode, String nonAtomicError,
+                                                AtomicMoveNotSupportedException cause) throws IOException {
+        if (mode != MoveMode.FAIL_IF_EXISTS) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            return;
+        }
+        if (Files.exists(target)) {
+            throw new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, cause);
+        }
+        Files.move(tmp, target);
     }
 
     public static void delete(Path root) throws IOException {
@@ -214,20 +226,22 @@ public final class FileTrees {
         int files = 0;
         int directories = 0;
         for (Path entry : entries) {
-            try {
-                boolean directory = Files.isDirectory(entry);
-                if (Files.deleteIfExists(entry)) {
-                    if (directory) {
-                        directories++;
-                    } else {
-                        files++;
-                    }
-                }
-            } catch (IOException error) {
-                onFailure.accept(entry, error);
-            }
+            DeleteOutcome outcome = deleteSingleEntry(entry, onFailure);
+            if (outcome == DeleteOutcome.DIRECTORY) directories++;
+            else if (outcome == DeleteOutcome.FILE) files++;
         }
         return new Deletion(files, directories);
+    }
+
+    private static DeleteOutcome deleteSingleEntry(Path entry, BiConsumer<Path, IOException> onFailure) {
+        try {
+            boolean directory = Files.isDirectory(entry);
+            if (!Files.deleteIfExists(entry)) return DeleteOutcome.NONE;
+            return directory ? DeleteOutcome.DIRECTORY : DeleteOutcome.FILE;
+        } catch (IOException error) {
+            onFailure.accept(entry, error);
+            return DeleteOutcome.NONE;
+        }
     }
 
     private static void walkBestEffort(Path root, BiConsumer<Path, IOException> onFailure, PathAction action) {

@@ -42,16 +42,11 @@ final class CodeIndexDiskReader {
         // 优先走 tree-sitter 原生真 AST，瞬时失败时回退到内置提取器
         String rawText = Texts.decodeText(rawBytes);
         String ext = FileNames.extension(realFile);
-        LanguageSymbolExtractor effectiveExtractor = extractor;
-        if (extractor instanceof TreeSitterSymbolExtractor treeSitter) {
-            Optional<TreeSitterSymbolExtractor.AstParseBundle> nativeBundle =
-                    treeSitter.extractWithIdentifiers(relativePath, ext, rawText);
-            if (nativeBundle.isPresent()) {
-                return new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes,
-                        nativeBundle.get().getSymbols(), nativeBundle.get().getIdentifiers());
-            }
-            effectiveExtractor = fallbackExtractor;
-        }
+        Optional<FileIndexSnapshot> nativeSnapshot = tryReadNativeSnapshot(
+                extractor, relativePath, ext, rawText, sha256, modifiedMillis, fileSizeBytes);
+        if (nativeSnapshot.isPresent()) return nativeSnapshot.get();
+        LanguageSymbolExtractor effectiveExtractor =
+                extractor instanceof TreeSitterSymbolExtractor ? fallbackExtractor : extractor;
 
         List<String> lines = splitLines(rawText);
         List<SymbolEntry> symbols =
@@ -59,6 +54,14 @@ final class CodeIndexDiskReader {
         List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines, ext);
         Set<String> identifiers = BraceBlockSupport.extractIdentifiers(masked);
         return new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes, symbols, identifiers);
+    }
+
+    private static Optional<FileIndexSnapshot> tryReadNativeSnapshot(LanguageSymbolExtractor extractor,
+            String relativePath, String ext, String rawText, String sha256, long modifiedMillis, long fileSizeBytes) {
+        if (!(extractor instanceof TreeSitterSymbolExtractor treeSitter)) return Optional.empty();
+        return treeSitter.extractWithIdentifiers(relativePath, ext, rawText)
+                .map(bundle -> new FileIndexSnapshot(relativePath, sha256, modifiedMillis, fileSizeBytes,
+                        bundle.getSymbols(), bundle.getIdentifiers()));
     }
 
     static boolean isMetadataUnchanged(Path realFile, FileIndexSnapshot existing) throws IOException {

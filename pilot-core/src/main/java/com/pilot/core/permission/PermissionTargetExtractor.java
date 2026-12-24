@@ -66,18 +66,20 @@ final class PermissionTargetExtractor {
     static List<List<String>> genericArgTargetGroups(Map<String, Object> args) {
         List<List<String>> groups = new ArrayList<>();
         for (String key : GENERIC_ARG_KEYS) {
-            Object value = args.get(key);
-            if (value instanceof String text && !text.isBlank()) {
-                groups.add(List.of(text.strip()));
-            } else if (value instanceof List<?> list) {
-                for (Object item : list) {
-                    if (item instanceof String text && !text.isBlank()) {
-                        groups.add(List.of(text.strip()));
-                    }
-                }
-            }
+            appendTargetValue(args.get(key), groups);
         }
         return groups;
+    }
+
+    private static void appendTargetValue(Object value, List<List<String>> groups) {
+        if (value instanceof String text) {
+            if (!text.isBlank()) groups.add(List.of(text.strip()));
+            return;
+        }
+        if (!(value instanceof List<?> list)) return;
+        for (Object item : list) {
+            if (item instanceof String text && !text.isBlank()) groups.add(List.of(text.strip()));
+        }
     }
 
     /**
@@ -193,18 +195,12 @@ final class PermissionTargetExtractor {
                 return line.substring(prefix.length()).strip();
             }
         }
-        if (line.startsWith("+++ ") || line.startsWith("--- ")) {
-            String value = line.substring(4).strip();
-            int tab = value.indexOf('\t');
-            if (tab >= 0) {
-                value = value.substring(0, tab).strip();
-            }
-            if (value.startsWith("a/") || value.startsWith("b/")) {
-                value = value.substring(2);
-            }
-            return value;
-        }
-        return null;
+        if (!line.startsWith("+++ ") && !line.startsWith("--- ")) return null;
+        String value = line.substring(4).strip();
+        int tab = value.indexOf('\t');
+        if (tab >= 0) value = value.substring(0, tab).strip();
+        if (value.startsWith("a/") || value.startsWith("b/")) value = value.substring(2);
+        return value;
     }
 
     private static List<List<String>> moveTargetGroups(Map<String, Object> args) {
@@ -265,14 +261,11 @@ final class PermissionTargetExtractor {
 
     private static List<List<String>> installSkillTargetGroups(Map<String, Object> args) {
         String source = stringValue(args.get("source"));
+        if (source.isEmpty()) return List.of();
         String action = stringValue(args.get("action"));
         Set<String> candidates = new LinkedHashSet<>();
-        if (!source.isEmpty()) {
-            candidates.add(source);
-            if (!action.isEmpty()) {
-                candidates.add(action + ":" + source);
-            }
-        }
-        return candidates.isEmpty() ? List.of() : List.of(List.copyOf(candidates));
+        candidates.add(source);
+        if (!action.isEmpty()) candidates.add(action + ":" + source);
+        return List.of(List.copyOf(candidates));
     }
 }

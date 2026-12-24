@@ -84,14 +84,10 @@ class LspDiagnostics {
     Optional<List<JsonNode>> diagnostics(Path file, String languageId, String contentOverride, Duration waitBudget)
         throws IOException {
         LspDocumentSync.SyncState sync = client.documents().syncTracked(file, languageId, contentOverride);
-        if (client.supportsPullDiagnostics() && !pullUnavailable) {
-            Optional<List<JsonNode>> pulled = pull(file, sync, waitBudget);
-            if (!pullUnavailable) {
-                return pulled;
-            }
-            // -32601：服务端不认 pull 诊断，本次连接内退回 push 等待
-        }
-        return awaitPush(sync, waitBudget);
+        if (!client.supportsPullDiagnostics() || pullUnavailable) return awaitPush(sync, waitBudget);
+        Optional<List<JsonNode>> pulled = pull(file, sync, waitBudget);
+        // -32601：服务端不认 pull 诊断，本次连接内退回 push 等待
+        return pullUnavailable ? awaitPush(sync, waitBudget) : pulled;
     }
 
     /**

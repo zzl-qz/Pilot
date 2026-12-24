@@ -168,28 +168,29 @@ final class RepoMapWorkspaceScanner {
         RepoArchitectureScanner.WalkOptions walkOpts = new RepoArchitectureScanner.WalkOptions(
                 paths, sensitiveGuard, maxScanFiles, MAX_WALK_DEPTH, 0L, scannedCount, capped);
         for (Path base : rootsToScan) {
-            if (capped.get()) {
-                break;
-            }
+            if (capped.get()) break;
             if (Files.isRegularFile(base)) {
-                if (sensitiveGuard.isFileBlocked(base)) {
-                    continue;
-                }
-                try {
-                    BasicFileAttributes attrs = Files.readAttributes(base, BasicFileAttributes.class,
-                            LinkOption.NOFOLLOW_LINKS);
-                    scanFile(paths, cache, base, attrs, globFilter, sensitiveGuard, scanned, scannedCount);
-                } catch (IOException ignored) {
-                    // 跳过无法读取的文件
-                }
+                scanSingleRootFile(paths, cache, base, globFilter, sensitiveGuard, scanned, scannedCount);
                 continue;
             }
-            if (sensitiveGuard.isDirectoryBlocked(base)) {
-                continue;
-            }
+            if (sensitiveGuard.isDirectoryBlocked(base)) continue;
             RepoArchitectureScanner.walkSortedDirectory(base, base, 0, walkOpts,
                     (child, attrs) -> scanFile(paths, cache, child, attrs, globFilter, sensitiveGuard,
                             scanned, scannedCount));
+        }
+    }
+
+    private static void scanSingleRootFile(PathValidator paths, RepoMapCache cache, Path base,
+                                           FileOutline.GlobFilter globFilter,
+                                           SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
+                                           List<ScannedFile> scanned, AtomicInteger scannedCount) {
+        if (sensitiveGuard.isFileBlocked(base)) return;
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(base, BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            scanFile(paths, cache, base, attrs, globFilter, sensitiveGuard, scanned, scannedCount);
+        } catch (IOException ignored) {
+            // 跳过无法读取的文件
         }
     }
 
@@ -264,21 +265,23 @@ final class RepoMapWorkspaceScanner {
                 continue;
             }
             if (attrs.isDirectory()) {
-                if (!child.equals(spec.getRootDir()) && spec.getExcludedSubdirs().contains(child.normalize())) {
-                    continue;
-                }
-                String name = child.getFileName().toString();
-                if (!SearchTool.SKIPPED_DIRECTORIES.contains(name) && !name.startsWith(".")
-                        && paths.allowsDirectory(child) && !spec.getSensitiveGuard().isDirectoryBlocked(child)) {
-                    walkEligibleDir(paths, maxScanFiles, child, depth + 1, spec);
-                }
+                visitEligibleSubdir(paths, maxScanFiles, child, depth, spec);
                 continue;
             }
             EligibleFile eligible = toEligibleFile(paths, child, attrs, spec.getGlobFilter(), spec.getSensitiveGuard());
-            if (eligible != null) {
-                spec.getCollected().add(eligible);
-            }
+            if (eligible != null) spec.getCollected().add(eligible);
         }
+    }
+
+    private static void visitEligibleSubdir(PathValidator paths, int maxScanFiles, Path child, int depth,
+                                            EligibleWalkSpec spec) {
+        if (!child.equals(spec.getRootDir()) && spec.getExcludedSubdirs().contains(child.normalize())) return;
+        String name = child.getFileName().toString();
+        if (SearchTool.SKIPPED_DIRECTORIES.contains(name) || name.startsWith(".")
+                || !paths.allowsDirectory(child) || spec.getSensitiveGuard().isDirectoryBlocked(child)) {
+            return;
+        }
+        walkEligibleDir(paths, maxScanFiles, child, depth + 1, spec);
     }
 
     private static List<EligibleFile> selectBalancedQuota(List<List<EligibleFile>> buckets, int budget,
@@ -297,14 +300,7 @@ final class RepoMapWorkspaceScanner {
         }
         boolean progressed = true;
         while (chosen.size() < budget && progressed) {
-            progressed = false;
-            for (int b = 0; b < count && chosen.size() < budget; b++) {
-                List<EligibleFile> bucket = buckets.get(b);
-                if (cursors[b] < bucket.size()) {
-                    chosen.add(bucket.get(cursors[b]++));
-                    progressed = true;
-                }
-            }
+            progressed = takeRoundRobinStep(buckets, cursors, chosen, budget);
         }
         for (int b = 0; b < count; b++) {
             if (cursors[b] < buckets.get(b).size()) {
@@ -315,6 +311,18 @@ final class RepoMapWorkspaceScanner {
         return chosen;
     }
 
+    private static boolean takeRoundRobinStep(List<List<EligibleFile>> buckets, int[] cursors,
+                                              List<EligibleFile> chosen, int budget) {
+        boolean progressed = false;
+        for (int b = 0; b < buckets.size() && chosen.size() < budget; b++) {
+            List<EligibleFile> bucket = buckets.get(b);
+            if (cursors[b] >= bucket.size()) continue;
+            chosen.add(bucket.get(cursors[b]++));
+            progressed = true;
+        }
+        return progressed;
+    }
+
     private static ArchSnapshot buildArchitectureSnapshot(PathValidator paths, List<Path> rootsToScan,
                                                           List<ScannedFile> scanned, List<String> modules,
                                                           FileOutline.GlobFilter globFilter,
@@ -322,13 +330,7 @@ final class RepoMapWorkspaceScanner {
         TreeSet<String> entrypoints = new TreeSet<>();
         List<RouteRecord> routes = new ArrayList<>();
         TreeMap<String, List<String>> frontend = new TreeMap<>();
-
-        if (globFilter == null) {
-            for (String html : RepoArchitectureScanner.discoverFrontendHtmlEntries(
-                    rootsToScan, modules, paths, sensitiveGuard)) {
-                frontend.putIfAbsent(html, List.of());
-            }
-        }
+        seedFrontendHtmlEntries(paths, rootsToScan, modules, globFilter, sensitiveGuard, frontend);
         for (ScannedFile file : scanned) {
             if (RepoMapRanker.isTestPath(file.getDisplayPath())) {
                 continue;
@@ -349,6 +351,17 @@ final class RepoMapWorkspaceScanner {
             frontendEntries.add(new FrontendEntry(entry.getKey(), entry.getValue()));
         }
         return new ArchSnapshot(modules, List.copyOf(entrypoints), List.copyOf(routes), List.copyOf(frontendEntries));
+    }
+
+    private static void seedFrontendHtmlEntries(PathValidator paths, List<Path> rootsToScan, List<String> modules,
+                                                FileOutline.GlobFilter globFilter,
+                                                SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
+                                                Map<String, List<String>> frontend) {
+        if (globFilter != null) return;
+        for (String html : RepoArchitectureScanner.discoverFrontendHtmlEntries(
+                rootsToScan, modules, paths, sensitiveGuard)) {
+            frontend.putIfAbsent(html, List.of());
+        }
     }
 
     private static void scanFile(PathValidator paths, RepoMapCache cache, Path file, BasicFileAttributes attrs,

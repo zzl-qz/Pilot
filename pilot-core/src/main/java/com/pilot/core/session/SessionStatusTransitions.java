@@ -47,14 +47,9 @@ final class SessionStatusTransitions {
     }
 
     private static SessionStatus failedStatus(SessionEvent event) {
-        if (event instanceof RunFailed failed) {
-            if (RunFailureCode.PAUSED.is(failed.code())) {
-                return SessionStatus.PAUSED;
-            }
-            if (RunFailureCode.INTERRUPTED.is(failed.code())) {
-                return SessionStatus.INTERRUPTED;
-            }
-        }
+        if (!(event instanceof RunFailed failed)) return SessionStatus.FAILED;
+        if (RunFailureCode.PAUSED.is(failed.code())) return SessionStatus.PAUSED;
+        if (RunFailureCode.INTERRUPTED.is(failed.code())) return SessionStatus.INTERRUPTED;
         return SessionStatus.FAILED;
     }
 

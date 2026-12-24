@@ -108,21 +108,22 @@ class McpServerConfigLoader {
                 return McpPermissionPolicy.UNTRUSTED;
             }
             JsonNode policy = root.path("mcpServers").path(server).path("pilotPermissions");
-            if (!policy.path("workspaces").isArray()) {
-                return McpPermissionPolicy.UNTRUSTED;
-            }
-            boolean scoped = false;
-            for (JsonNode item : policy.path("workspaces")) {
-                if (item.isString()) {
-                    Path allowed = Path.of(item.asString());
-                    scoped |= allowed.isAbsolute()
-                            && McpClient.canonicalWorkspace(allowed).equals(selected.workspace());
-                }
-            }
-            return scoped ? McpPermissionPolicy.from(policy) : McpPermissionPolicy.UNTRUSTED;
+            return matchesWorkspaceScope(policy.path("workspaces"), selected.workspace())
+                    ? McpPermissionPolicy.from(policy) : McpPermissionPolicy.UNTRUSTED;
         } catch (IOException | RuntimeException e) {
             return McpPermissionPolicy.UNTRUSTED;
         }
+    }
+
+    private static boolean matchesWorkspaceScope(JsonNode workspacesNode, Path targetWorkspace) {
+        if (!workspacesNode.isArray()) return false;
+        boolean scoped = false;
+        for (JsonNode item : workspacesNode) {
+            if (!item.isString()) continue;
+            Path allowed = Path.of(item.asString());
+            scoped |= allowed.isAbsolute() && McpClient.canonicalWorkspace(allowed).equals(targetWorkspace);
+        }
+        return scoped;
     }
 
     Map<String, McpServerConfig> load(Path file) {
@@ -200,13 +201,14 @@ class McpServerConfigLoader {
             }
         }
         McpServerConfig.OAuthConfig oauth = parseOAuth(node.path("oauth"));
-        if (urlError == null && oauth != null && oauth.configured()) {
-            String oauthErr = McpServerConfig.validateRemoteUrl(oauth.tokenUrl());
-            if (oauthErr != null) {
-                urlError = "OAuth tokenUrl 无效：" + oauthErr;
-            }
-        }
-        return McpServerConfig.remote(name, McpServerConfig.TRANSPORT_HTTP, url, headers, urlError, oauth);
+        String effectiveError = urlError != null ? urlError : validateOAuthTokenUrl(oauth);
+        return McpServerConfig.remote(name, McpServerConfig.TRANSPORT_HTTP, url, headers, effectiveError, oauth);
+    }
+
+    private static String validateOAuthTokenUrl(McpServerConfig.OAuthConfig oauth) {
+        if (oauth == null || !oauth.configured()) return null;
+        String oauthErr = McpServerConfig.validateRemoteUrl(oauth.tokenUrl());
+        return oauthErr == null ? null : "OAuth tokenUrl 无效：" + oauthErr;
     }
 
     private McpServerConfig parseStdioServer(String name, JsonNode node, String command) {

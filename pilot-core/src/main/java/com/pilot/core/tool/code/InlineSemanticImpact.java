@@ -186,16 +186,17 @@ class InlineSemanticImpact {
     private Set<String> collectInitialRefPaths(String editedPath, List<SymbolEntry> symbols) {
         Set<String> refPaths = new LinkedHashSet<>();
         for (SymbolEntry symbol : symbols) {
-            for (String candidate : codeIndex.findFilesReferencing(symbol.name())) {
-                if (!candidate.equals(editedPath)) {
-                    refPaths.add(candidate);
-                }
-                if (refPaths.size() >= MAX_REF_DIAG_FILES) {
-                    return refPaths;
-                }
-            }
+            appendSymbolRefPaths(symbol.name(), editedPath, refPaths);
+            if (refPaths.size() >= MAX_REF_DIAG_FILES) return refPaths;
         }
         return refPaths;
+    }
+
+    private void appendSymbolRefPaths(String symbolName, String editedPath, Set<String> refPaths) {
+        for (String candidate : codeIndex.findFilesReferencing(symbolName)) {
+            if (!candidate.equals(editedPath)) refPaths.add(candidate);
+            if (refPaths.size() >= MAX_REF_DIAG_FILES) return;
+        }
     }
 
     private void collectForTarget(TargetFile target, ImpactCollector collector) {

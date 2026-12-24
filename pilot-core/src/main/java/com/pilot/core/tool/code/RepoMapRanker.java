@@ -94,27 +94,7 @@ final class RepoMapRanker {
         for (int fileIdx = 0; fileIdx < n; fileIdx++) {
             List<FileOutline.Symbol> symbols = files.get(fileIdx).getSymbols();
             symbolRefCounts[fileIdx] = new int[symbols.size()];
-            Map<String, DefRef> perFileDefs = new HashMap<>();
-            for (int symIdx = 0; symIdx < symbols.size(); symIdx++) {
-                FileOutline.Symbol sym = symbols.get(symIdx);
-                boolean isType = FileOutline.isTypeKind(sym.getKind());
-                if (isType) {
-                    typeCounts[fileIdx]++;
-                }
-                String name = normalizeSymbolName(sym.getName());
-                if (name.length() < (isType ? 3 : 4)
-                        || RepoMapIdentifierScanner.STOP_IDENTIFIERS.contains(name.toLowerCase(Locale.ROOT))) {
-                    continue;
-                }
-                double weight = isType ? 3.0 : (sym.isNested() ? 0.75 : 1.5);
-                DefRef existing = perFileDefs.get(name);
-                if (existing == null || weight > existing.getWeight()) {
-                    perFileDefs.put(name, new DefRef(fileIdx, symIdx, weight));
-                }
-            }
-            for (Map.Entry<String, DefRef> entry : perFileDefs.entrySet()) {
-                defIndex.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>(2)).add(entry.getValue());
-            }
+            indexFileDefinitions(fileIdx, symbols, typeCounts, defIndex);
         }
 
         // 2. 遍历各文件标识符累积跨文件引用得分与独立引用者数量
@@ -126,22 +106,8 @@ final class RepoMapRanker {
         for (int f = 0; f < n; f++) {
             double callerWeight = isTestPath(files.get(f).getDisplayPath()) ? 0.25 : 1.0;
             for (String token : files.get(f).getIdentifiers()) {
-                List<DefRef> defs = defIndex.get(token);
-                if (defs == null || defs.size() > MAX_DEF_FILES_FOR_REF) {
-                    continue;
-                }
-                for (DefRef def : defs) {
-                    int target = def.getFileIndex();
-                    if (target == f) {
-                        continue;
-                    }
-                    rawRefScores[target] += def.getWeight() * callerWeight;
-                    symbolRefCounts[target][def.getSymbolIndex()]++;
-                    if (lastReferrer[target] != f) {
-                        lastReferrer[target] = f;
-                        distinctReferrers[target]++;
-                    }
-                }
+                applyTokenReferences(f, callerWeight, defIndex.get(token), rawRefScores, symbolRefCounts,
+                        distinctReferrers, lastReferrer);
             }
         }
 
@@ -149,9 +115,7 @@ final class RepoMapRanker {
         List<RankedFile> ranked = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
             ScannedFile file = files.get(i);
-            if (file.getSymbols().isEmpty()) {
-                continue;
-            }
+            if (file.getSymbols().isEmpty()) continue;
             double archBonus = architectureBonus(file);
             double base = Math.log1p(rawRefScores[i]) * 10.0 + Math.min(distinctReferrers[i], 50) * 0.5
                     + Math.min(typeCounts[i], 6) * 0.8 + Math.min(file.getSymbols().size(), 8) * 0.15 + archBonus;
@@ -161,6 +125,44 @@ final class RepoMapRanker {
         ranked.sort(Comparator.comparingDouble(RankedFile::getScore).reversed()
                 .thenComparing(RankedFile::getDisplayPath));
         return ranked;
+    }
+
+    private static void indexFileDefinitions(int fileIdx, List<FileOutline.Symbol> symbols, int[] typeCounts,
+                                             Map<String, List<DefRef>> defIndex) {
+        Map<String, DefRef> perFileDefs = new HashMap<>();
+        for (int symIdx = 0; symIdx < symbols.size(); symIdx++) {
+            FileOutline.Symbol sym = symbols.get(symIdx);
+            boolean isType = FileOutline.isTypeKind(sym.getKind());
+            if (isType) typeCounts[fileIdx]++;
+            String name = normalizeSymbolName(sym.getName());
+            if (name.length() < (isType ? 3 : 4)
+                    || RepoMapIdentifierScanner.STOP_IDENTIFIERS.contains(name.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            double weight = isType ? 3.0 : (sym.isNested() ? 0.75 : 1.5);
+            DefRef existing = perFileDefs.get(name);
+            if (existing == null || weight > existing.getWeight()) {
+                perFileDefs.put(name, new DefRef(fileIdx, symIdx, weight));
+            }
+        }
+        for (Map.Entry<String, DefRef> entry : perFileDefs.entrySet()) {
+            defIndex.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>(2)).add(entry.getValue());
+        }
+    }
+
+    private static void applyTokenReferences(int callerIdx, double callerWeight, List<DefRef> defs,
+                                             double[] rawRefScores, int[][] symbolRefCounts,
+                                             int[] distinctReferrers, int[] lastReferrer) {
+        if (defs == null || defs.size() > MAX_DEF_FILES_FOR_REF) return;
+        for (DefRef def : defs) {
+            int target = def.getFileIndex();
+            if (target == callerIdx) continue;
+            rawRefScores[target] += def.getWeight() * callerWeight;
+            symbolRefCounts[target][def.getSymbolIndex()]++;
+            if (lastReferrer[target] == callerIdx) continue;
+            lastReferrer[target] = callerIdx;
+            distinctReferrers[target]++;
+        }
     }
 
     /**

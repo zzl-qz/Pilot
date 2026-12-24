@@ -62,16 +62,19 @@ class SessionEventDelivery implements EventSubscription {
         this.snapshot = snapshot;
         this.queue = new ArrayBlockingQueue<>(transport.limits().queueItems());
 
-        if (snapshot != null) {
-            long blocksBytes = snapshot.blocks().stream().mapToLong(EventSize::estimate).sum();
-            snapshotBytes = ENVELOPE_OVERHEAD_BYTES + blocksBytes;
-            Checks.isTrue(snapshotBytes <= transport.limits().queueBytes(),
-                    () -> new IllegalStateException("临时输出交付预算不足"));
-            boolean reserved = transport.reserveGlobalBytes(snapshotBytes);
-            Checks.isTrue(reserved, () -> new IllegalStateException("临时输出交付预算不足"));
-            bytes = snapshotBytes;
-        }
+        reserveSnapshotBudget(snapshot);
         this.worker = Thread.ofVirtual().name("pilot-event-delivery").unstarted(this::drain);
+    }
+
+    private void reserveSnapshotBudget(LiveOutput initialSnapshot) {
+        if (initialSnapshot == null) return;
+        long blocksBytes = initialSnapshot.blocks().stream().mapToLong(EventSize::estimate).sum();
+        snapshotBytes = ENVELOPE_OVERHEAD_BYTES + blocksBytes;
+        Checks.isTrue(snapshotBytes <= transport.limits().queueBytes(),
+                () -> new IllegalStateException("临时输出交付预算不足"));
+        boolean reserved = transport.reserveGlobalBytes(snapshotBytes);
+        Checks.isTrue(reserved, () -> new IllegalStateException("临时输出交付预算不足"));
+        bytes = snapshotBytes;
     }
 
     /**
@@ -170,29 +173,36 @@ class SessionEventDelivery implements EventSubscription {
         long began = System.nanoTime();
         long cursor = afterSequence;
         while (!closed.get() && cursor < highWater) {
-            if (!checkRevision(true)) {
-                return false;
-            }
-            transport.acquireReplaySlot();
-            try {
-                List<EventEnvelope> page = transport.repository()
-                        .replayPage(sessionId, cursor, highWater, transport.limits().pageSize());
-                if (page.isEmpty()) {
-                    break;
-                }
-                for (EventEnvelope event : page) {
-                    if (closed.get() || !deliverReplayEvent(event)) {
-                        return false;
-                    }
-                    cursor = event.sequence();
-                }
-            } finally {
-                transport.releaseReplaySlot();
-            }
+            if (!checkRevision(true)) return false;
+            long next = replayNextPage(cursor);
+            if (next == -2L) return false;
+            if (next == -1L) break;
+            cursor = next;
         }
         replaying = false;
         transport.recordReplayNanos(System.nanoTime() - began);
         return true;
+    }
+
+    private long replayNextPage(long cursor) throws InterruptedException {
+        transport.acquireReplaySlot();
+        try {
+            List<EventEnvelope> page = transport.repository()
+                    .replayPage(sessionId, cursor, highWater, transport.limits().pageSize());
+            if (page.isEmpty()) return -1L;
+            return deliverReplayPage(page, cursor);
+        } finally {
+            transport.releaseReplaySlot();
+        }
+    }
+
+    private long deliverReplayPage(List<EventEnvelope> page, long cursor) {
+        long current = cursor;
+        for (EventEnvelope event : page) {
+            if (closed.get() || !deliverReplayEvent(event)) return -2L;
+            current = event.sequence();
+        }
+        return current;
     }
 
     private boolean deliverReplayEvent(EventEnvelope event) {
@@ -229,13 +239,16 @@ class SessionEventDelivery implements EventSubscription {
     private void drainLiveQueue() throws InterruptedException {
         while (checkRevision(false)) {
             PendingEvent pending = queue.poll(1, TimeUnit.SECONDS);
-            if (pending != null) {
-                try {
-                    send(pending);
-                } finally {
-                    release(pending);
-                }
-            }
+            if (pending == null) continue;
+            deliverAndRelease(pending);
+        }
+    }
+
+    private void deliverAndRelease(PendingEvent pending) {
+        try {
+            send(pending);
+        } finally {
+            release(pending);
         }
     }
 
@@ -266,16 +279,15 @@ class SessionEventDelivery implements EventSubscription {
     }
 
     private boolean checkRevision(boolean force) {
-        if (closed.get()) {
-            return false;
-        }
+        if (closed.get()) return false;
         long now = System.nanoTime();
-        if (force || now - revisionCheckedAt >= TimeUnit.MILLISECONDS.toNanos(REVISION_CHECK_INTERVAL_MILLIS)) {
-            revisionCheckedAt = now;
-            if (transport.repository().historyRevision(sessionId) != revision) {
-                close("history_changed");
-                return false;
-            }
+        if (!force && now - revisionCheckedAt < TimeUnit.MILLISECONDS.toNanos(REVISION_CHECK_INTERVAL_MILLIS)) {
+            return !closed.get();
+        }
+        revisionCheckedAt = now;
+        if (transport.repository().historyRevision(sessionId) != revision) {
+            close("history_changed");
+            return false;
         }
         return !closed.get();
     }
@@ -316,14 +328,15 @@ class SessionEventDelivery implements EventSubscription {
         }
         worker.interrupt();
         transport.recordCloseReason(why);
-        if (onClosed != null) {
-            Thread.ofVirtual().name("pilot-event-close").start(() -> {
-                try {
-                    onClosed.run();
-                } catch (RuntimeException failure) {
-                    log.debug("订阅关闭回调失败", failure);
-                }
-            });
+        if (onClosed == null) return;
+        Thread.ofVirtual().name("pilot-event-close").start(this::runCloseCallback);
+    }
+
+    private void runCloseCallback() {
+        try {
+            onClosed.run();
+        } catch (RuntimeException failure) {
+            log.debug("订阅关闭回调失败", failure);
         }
     }
 

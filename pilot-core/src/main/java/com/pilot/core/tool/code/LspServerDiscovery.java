@@ -150,16 +150,7 @@ final class LspServerDiscovery {
                 Path effective = bin != null ? bin : resolveOnPath("typescript-language-server");
                 yield effective != null ? wrapExecutable(effective, List.of("--stdio")) : List.of();
             }
-            case "python" -> {
-                for (String bin : List.of("basedpyright-langserver", "pyright-langserver")) {
-                    Path resolved = resolvePythonServer(workspace, bin, root);
-                    if (resolved != null) {
-                        yield wrapExecutable(resolved, List.of("--stdio"));
-                    }
-                }
-                Path pylsp = resolvePythonServer(workspace, "pylsp", root);
-                yield pylsp != null ? wrapExecutable(pylsp, List.of()) : List.of();
-            }
+            case "python" -> resolvePythonServerCommand(workspace, root);
             case "go" -> wrapOptional(resolveOnPath("gopls"), List.of());
             case "rust" -> wrapOptional(resolveOnPath("rust-analyzer"), List.of());
             case "cpp" -> wrapOptional(resolveOnPath("clangd"), List.of());
@@ -206,45 +197,52 @@ final class LspServerDiscovery {
         };
     }
 
+    private static List<String> resolvePythonServerCommand(Path workspace, Path root) {
+        for (String bin : List.of("basedpyright-langserver", "pyright-langserver")) {
+            Path resolved = resolvePythonServer(workspace, bin, root);
+            if (resolved != null) return wrapExecutable(resolved, List.of("--stdio"));
+        }
+        Path pylsp = resolvePythonServer(workspace, "pylsp", root);
+        return pylsp != null ? wrapExecutable(pylsp, List.of()) : List.of();
+    }
+
     private static Path findRustRoot(Path workspace, Path startDir) {
         Path nearest = null;
         for (Path cur = startDir; cur != null && cur.startsWith(workspace); cur = parentInWorkspace(workspace, cur)) {
             Path cargo = cur.resolve("Cargo.toml");
-            if (Files.isRegularFile(cargo)) {
-                nearest = nearest == null ? cur : nearest;
-                if (readBounded(cargo).contains("[workspace]")) {
-                    return cur;
-                }
-            }
+            if (!Files.isRegularFile(cargo)) continue;
+            nearest = nearest == null ? cur : nearest;
+            if (readBounded(cargo).contains("[workspace]")) return cur;
         }
         return nearest;
     }
 
     private static Path findJavaRoot(Path workspace, Path startDir) {
         Path pomDir = findAncestorManifest(workspace, startDir, List.of("pom.xml"));
-        if (pomDir != null) {
-            Path root = pomDir;
-            for (Path cur = parentInWorkspace(workspace, pomDir); cur != null; cur = parentInWorkspace(workspace, cur)) {
-                Path pom = cur.resolve("pom.xml");
-                if (Files.isRegularFile(pom) && readBounded(pom).contains("<modules>")) {
-                    root = cur;
-                }
-            }
-            return root;
+        if (pomDir == null) {
+            return findAncestorManifest(workspace, startDir,
+                List.of("settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"));
         }
-        return findAncestorManifest(workspace, startDir,
-            List.of("settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"));
+        Path root = pomDir;
+        for (Path cur = parentInWorkspace(workspace, pomDir); cur != null; cur = parentInWorkspace(workspace, cur)) {
+            Path pom = cur.resolve("pom.xml");
+            if (Files.isRegularFile(pom) && readBounded(pom).contains("<modules>")) root = cur;
+        }
+        return root;
     }
 
     private static Path findAncestorManifest(Path workspace, Path startDir, List<String> manifests) {
         for (Path cur = startDir; cur != null && cur.startsWith(workspace); cur = parentInWorkspace(workspace, cur)) {
-            for (String name : manifests) {
-                if (Files.isRegularFile(cur.resolve(name))) {
-                    return cur;
-                }
-            }
+            if (hasAnyManifest(cur, manifests)) return cur;
         }
         return null;
+    }
+
+    private static boolean hasAnyManifest(Path dir, List<String> manifests) {
+        for (String name : manifests) {
+            if (Files.isRegularFile(dir.resolve(name))) return true;
+        }
+        return false;
     }
 
     private static Path parentInWorkspace(Path workspace, Path cur) {

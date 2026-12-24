@@ -178,18 +178,19 @@ public class McpTrustStore {
         canonical(tool.inputSchema(), canonical);
         canonical.append("\nannotations=");
         canonical(tool.annotations(), canonical);
-        if (tool.ui() != null) {
-            McpToolInfo.UiMeta ui = tool.ui();
-            canonical.append("\nui={\"height\":");
-            canonical.append(ui.height() == null ? "null" : ui.height());
-            canonical.append(",\"permissions\":[");
-            for (String perm : ui.permissions()) {
-                canonical.append(escape(perm)).append(',');
-            }
-            canonical.append("],\"resourceUri\":").append(escape(ui.resourceUri()));
-            canonical.append(",\"title\":").append(escape(ui.title())).append('}');
-        }
+        appendUiMeta(tool.ui(), canonical);
         return sha256(canonical.toString());
+    }
+
+    private static void appendUiMeta(McpToolInfo.UiMeta ui, StringBuilder canonical) {
+        if (ui == null) return;
+        canonical.append("\nui={\"height\":").append(ui.height() == null ? "null" : ui.height());
+        canonical.append(",\"permissions\":[");
+        for (String perm : ui.permissions()) {
+            canonical.append(escape(perm)).append(',');
+        }
+        canonical.append("],\"resourceUri\":").append(escape(ui.resourceUri()));
+        canonical.append(",\"title\":").append(escape(ui.title())).append('}');
     }
 
     private void commit(String ws, String server, ServerTrust updated) {
@@ -277,16 +278,19 @@ public class McpTrustStore {
         try {
             JsonNode serversNode = root.path("servers");
             for (String ws : serversNode.propertyNames()) {
-                JsonNode wsNode = serversNode.path(ws);
-                Map<String, ServerTrust> byServer = new LinkedHashMap<>();
-                for (String name : wsNode.propertyNames()) {
-                    byServer.put(name, trustJson(wsNode.path(name)));
-                }
-                servers.put(ws, Map.copyOf(byServer));
+                servers.put(ws, parseWorkspaceServers(serversNode.path(ws)));
             }
         } catch (RuntimeException e) {
             log.warn("MCP 信任记录 {} 结构异常，忽略损坏内容: {}", file, e.getMessage());
         }
+    }
+
+    private static Map<String, ServerTrust> parseWorkspaceServers(JsonNode wsNode) {
+        Map<String, ServerTrust> byServer = new LinkedHashMap<>();
+        for (String name : wsNode.propertyNames()) {
+            byServer.put(name, trustJson(wsNode.path(name)));
+        }
+        return Map.copyOf(byServer);
     }
 
     private static ServerTrust trustJson(JsonNode node) {
@@ -349,23 +353,26 @@ public class McpTrustStore {
     private static void appendEscaped(String value, StringBuilder out) {
         out.append('"');
         for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '"' -> out.append("\\\"");
-                case '\\' -> out.append("\\\\");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        out.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        out.append(c);
-                    }
+            appendEscapedChar(value.charAt(i), out);
+        }
+        out.append('"');
+    }
+
+    private static void appendEscapedChar(char c, StringBuilder out) {
+        switch (c) {
+            case '"' -> out.append("\\\"");
+            case '\\' -> out.append("\\\\");
+            case '\n' -> out.append("\\n");
+            case '\r' -> out.append("\\r");
+            case '\t' -> out.append("\\t");
+            default -> {
+                if (c < 0x20) {
+                    out.append(String.format("\\u%04x", (int) c));
+                } else {
+                    out.append(c);
                 }
             }
         }
-        out.append('"');
     }
 
     private static String sha256(String text) {

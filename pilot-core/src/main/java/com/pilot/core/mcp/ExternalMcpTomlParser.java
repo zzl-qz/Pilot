@@ -192,13 +192,10 @@ final class ExternalMcpTomlParser {
         Map<String, String> table = new LinkedHashMap<>();
         for (String pair : splitTopLevel(body, ',')) {
             int equalsIndex = findTopLevelChar(pair, '=');
-            if (equalsIndex > 0) {
-                String key = unquoteString(pair.substring(0, equalsIndex).strip());
-                String value = unquoteString(pair.substring(equalsIndex + 1).strip());
-                if (!key.isEmpty()) {
-                    table.put(key, value);
-                }
-            }
+            if (equalsIndex <= 0) continue;
+            String key = unquoteString(pair.substring(0, equalsIndex).strip());
+            if (key.isEmpty()) continue;
+            table.put(key, unquoteString(pair.substring(equalsIndex + 1).strip()));
         }
         return table;
     }
@@ -240,17 +237,20 @@ final class ExternalMcpTomlParser {
         char activeQuote = 0;
         for (int i = 0; i < text.length(); i++) {
             char current = text.charAt(i);
-            if (activeQuote != 0) {
-                if (current == '\\' && activeQuote == '"' && i + 1 < text.length()) {
-                    i++;
-                } else if (current == activeQuote) {
-                    activeQuote = 0;
-                }
-            } else if (current == '"' || current == '\'') {
-                activeQuote = current;
-            } else if (current == firstTarget || current == secondTarget) {
-                positions.add(i);
+            if (activeQuote == '"' && current == '\\' && i + 1 < text.length()) {
+                i++;
+                continue;
             }
+            if (activeQuote != 0 && current == activeQuote) {
+                activeQuote = 0;
+                continue;
+            }
+            if (activeQuote != 0) continue;
+            if (current == '"' || current == '\'') {
+                activeQuote = current;
+                continue;
+            }
+            if (current == firstTarget || current == secondTarget) positions.add(i);
         }
         return positions;
     }
@@ -275,20 +275,23 @@ final class ExternalMcpTomlParser {
         for (int i = 0; i < inner.length(); i++) {
             char current = inner.charAt(i);
             if (current == '\\' && i + 1 < inner.length()) {
-                char escaped = inner.charAt(++i);
-                decoded.append(switch (escaped) {
-                    case 'n' -> '\n';
-                    case 'r' -> '\r';
-                    case 't' -> '\t';
-                    case '\\' -> '\\';
-                    case '"' -> '"';
-                    default -> escaped;
-                });
+                decoded.append(unescapeChar(inner.charAt(++i)));
             } else {
                 decoded.append(current);
             }
         }
         return decoded.toString();
+    }
+
+    private static char unescapeChar(char escaped) {
+        return switch (escaped) {
+            case 'n' -> '\n';
+            case 'r' -> '\r';
+            case 't' -> '\t';
+            case '\\' -> '\\';
+            case '"' -> '"';
+            default -> escaped;
+        };
     }
 
     @Getter

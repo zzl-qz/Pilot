@@ -110,17 +110,21 @@ public final class PermissionRuleStore {
         List<Rule> deny = new ArrayList<>();
         List<Rule> ask = new ArrayList<>();
         List<String> loadIssues = new ArrayList<>();
-        if (userSettingsFile != null) {
-            merge(userSettingsFile, allow, deny, ask, loadIssues, false);
-            if (workspace != null && userSettingsFile.getParent() != null) {
-                TrustedWorkspaceAllowStore.merge(workspaceAllowFile(userSettingsFile.getParent()), workspace, allow,
-                        loadIssues);
-            }
-        }
+        mergeUserSettings(userSettingsFile, workspace, allow, deny, ask, loadIssues);
         if (workspace != null) {
             merge(workspaceFile(workspace), allow, deny, ask, loadIssues, true);
         }
         return PermissionRules.of(allow, deny, ask, loadIssues);
+    }
+
+    private static void mergeUserSettings(Path userSettingsFile, Path workspace, List<Rule> allow, List<Rule> deny,
+            List<Rule> ask, List<String> loadIssues) {
+        if (userSettingsFile == null) return;
+        merge(userSettingsFile, allow, deny, ask, loadIssues, false);
+        if (workspace != null && userSettingsFile.getParent() != null) {
+            TrustedWorkspaceAllowStore.merge(workspaceAllowFile(userSettingsFile.getParent()), workspace, allow,
+                    loadIssues);
+        }
     }
 
     /**
@@ -206,11 +210,10 @@ public final class PermissionRuleStore {
 
     static Map<String, Object> readJsonObject(Path file) throws IOException {
         Map<String, Object> root = new LinkedHashMap<>();
-        if (Files.isRegularFile(file)) {
-            Map<?, ?> existing = MAPPER.readValue(Files.readAllBytes(file), Map.class);
-            if (existing != null) {
-                existing.forEach((key, value) -> root.put(String.valueOf(key), value));
-            }
+        if (!Files.isRegularFile(file)) return root;
+        Map<?, ?> existing = MAPPER.readValue(Files.readAllBytes(file), Map.class);
+        if (existing != null) {
+            existing.forEach((key, value) -> root.put(String.valueOf(key), value));
         }
         return root;
     }

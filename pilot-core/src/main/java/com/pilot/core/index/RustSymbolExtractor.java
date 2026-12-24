@@ -77,15 +77,14 @@ public class RustSymbolExtractor implements LanguageSymbolExtractor {
                 continue;
             }
             Matcher fnMatch = FN_PATTERN.matcher(maskedLine);
-            if (fnMatch.find()) {
-                int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, i);
-                String container = scopes.isEmpty() ? "" : scopes.peek().getTargetType();
-                SymbolKind kind =
-                        pendingTest ? SymbolKind.TEST : (container.isEmpty() ? SymbolKind.FUNCTION : SymbolKind.METHOD);
-                symbols.add(new SymbolEntry(fnMatch.group(1), kind, relativePath, i + 1, endLine, rawTrimmed,
-                        container));
-                pendingTest = false;
-            }
+            if (!fnMatch.find()) continue;
+            int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, i);
+            String container = scopes.isEmpty() ? "" : scopes.peek().getTargetType();
+            SymbolKind kind =
+                    pendingTest ? SymbolKind.TEST : (container.isEmpty() ? SymbolKind.FUNCTION : SymbolKind.METHOD);
+            symbols.add(new SymbolEntry(fnMatch.group(1), kind, relativePath, i + 1, endLine, rawTrimmed,
+                    container));
+            pendingTest = false;
         }
         return symbols;
     }

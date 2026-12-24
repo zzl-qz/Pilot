@@ -171,47 +171,43 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         if (extractor == null || paths == null) {
             return "ERROR: 当前符号提取器不支持跨文件引用影响面分析，请传入 path";
         }
-        if (query.isEmpty()) {
-            return "ERROR: mode=\"references\" 需要提供 query（符号名）";
-        }
+        if (query.isEmpty()) return "ERROR: mode=\"references\" 需要提供 query（符号名）";
         CodeIndex index = getRefreshedIndex();
-        if (index != null) {
-            String lspRefs = tryLspReferences(index, query, pathScope, glob);
-            if (lspRefs != null) {
-                return lspRefs;
-            }
-            if (glob.isEmpty()) {
-                Set<String> candidates = new LinkedHashSet<>(index.findFilesReferencing(query));
-                for (SymbolEntry def : index.findDefinitions(query)) {
-                    candidates.add(def.relativePath());
-                }
-                if (!candidates.isEmpty()) {
-                    return extractor.references(query, pathScope, glob, candidates);
-                }
-            }
+        if (index == null) return extractor.references(query, pathScope, glob);
+        String lspRefs = tryLspReferences(index, query, pathScope, glob);
+        if (lspRefs != null) return lspRefs;
+        if (!glob.isEmpty()) return extractor.references(query, pathScope, glob);
+        Set<String> candidates = collectIndexedCandidates(index, query);
+        return candidates.isEmpty() ? extractor.references(query, pathScope, glob)
+                : extractor.references(query, pathScope, glob, candidates);
+    }
+
+    private static Set<String> collectIndexedCandidates(CodeIndex index, String query) {
+        Set<String> candidates = new LinkedHashSet<>(index.findFilesReferencing(query));
+        for (SymbolEntry def : index.findDefinitions(query)) {
+            candidates.add(def.relativePath());
         }
-        return extractor.references(query, pathScope, glob);
+        return candidates;
     }
 
     private CodeIndex getRefreshedIndex() {
-        if (paths == null) {
-            return null;
-        }
+        if (paths == null) return null;
         try {
-            CodeIndex local = codeIndex;
-            if (local == null) {
-                synchronized (indexLock) {
-                    if (codeIndex == null) {
-                        codeIndex = new CodeIndex(paths.root());
-                    }
-                    local = codeIndex;
-                }
-            }
+            CodeIndex local = ensureCodeIndex();
             local.refreshWorkspace(INDEX_COOLDOWN);
             return local;
         } catch (IOException | RuntimeException e) {
             log.debug("CodeSymbolTool 刷新 CodeIndex 失败，回退 FileOutline: {}", e.getMessage());
             return null;
+        }
+    }
+
+    private CodeIndex ensureCodeIndex() {
+        CodeIndex local = codeIndex;
+        if (local != null) return local;
+        synchronized (indexLock) {
+            if (codeIndex == null) codeIndex = new CodeIndex(paths.root());
+            return codeIndex;
         }
     }
 
@@ -256,29 +252,13 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         List<String> lines = new ArrayList<>();
         Set<String> refFiles = new LinkedHashSet<>();
         for (JsonNode item : result) {
-            String uri = item.path("uri").asText("");
-            if (uri.isEmpty()) {
-                continue;
-            }
-            try {
-                Path p = Path.of(URI.create(uri));
-                if (!paths.allows(p)) {
-                    continue;
-                }
-                String rel = paths.display(p).replace('\\', '/');
-                if (!matchesPathAndGlob(rel, pathScope, matcher)) {
-                    continue;
-                }
-                int line = item.path("range").path("start").path("line").asInt(0) + 1;
-                int col = item.path("range").path("start").path("character").asInt(0) + 1;
-                refFiles.add(rel);
-                lines.add(rel + ":" + line + ":" + col);
-                if (lines.size() >= MAX_REFERENCE_LINES) {
-                    break;
-                }
-            } catch (RuntimeException e) {
-                log.debug("忽略非法 LSP 引用 URI {}: {}", uri, e.getMessage());
-            }
+            String rel = displayUriOrNull(item.path("uri").asText(""));
+            if (rel == null || !matchesPathAndGlob(rel, pathScope, matcher)) continue;
+            int line = item.path("range").path("start").path("line").asInt(0) + 1;
+            int col = item.path("range").path("start").path("character").asInt(0) + 1;
+            refFiles.add(rel);
+            lines.add(rel + ":" + line + ":" + col);
+            if (lines.size() >= MAX_REFERENCE_LINES) break;
         }
         if (lines.isEmpty()) {
             return null;
@@ -410,23 +390,22 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
     }
 
     private static boolean matchesPathAndGlob(String relPath, String pathScope, PathMatcher globMatcher) {
-        if (!Texts.isBlank(pathScope)) {
-            String scope = pathScope.strip().replace('\\', '/');
-            while (scope.startsWith("./")) {
-                scope = scope.substring(2);
-            }
-            while (scope.endsWith("/")) {
-                scope = scope.substring(0, scope.length() - 1);
-            }
-            if (!relPath.equals(scope) && !relPath.startsWith(scope + "/")) {
-                return false;
-            }
-        }
-        if (globMatcher == null) {
-            return true;
-        }
+        if (!matchesPathScope(relPath, pathScope)) return false;
+        if (globMatcher == null) return true;
         Path p = Path.of(relPath);
         return globMatcher.matches(p) || (p.getFileName() != null && globMatcher.matches(p.getFileName()));
+    }
+
+    private static boolean matchesPathScope(String relPath, String pathScope) {
+        if (Texts.isBlank(pathScope)) return true;
+        String scope = pathScope.strip().replace('\\', '/');
+        while (scope.startsWith("./")) {
+            scope = scope.substring(2);
+        }
+        while (scope.endsWith("/")) {
+            scope = scope.substring(0, scope.length() - 1);
+        }
+        return relPath.equals(scope) || relPath.startsWith(scope + "/");
     }
 
     private static PathMatcher compileGlob(String glob) {

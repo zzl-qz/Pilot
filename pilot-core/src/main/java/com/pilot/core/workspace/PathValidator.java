@@ -257,18 +257,15 @@ public class PathValidator {
         Path match = root;
         int best = -1;
         for (Path bound : roots) {
-            if (candidate.startsWith(bound) && bound.getNameCount() > best) {
-                match = bound;
-                best = bound.getNameCount();
-            }
+            if (!candidate.startsWith(bound) || bound.getNameCount() <= best) continue;
+            match = bound;
+            best = bound.getNameCount();
         }
-        if (includeReadOnly) {
-            for (Path bound : readOnlyRoots) {
-                if (candidate.startsWith(bound) && bound.getNameCount() > best) {
-                    match = bound;
-                    best = bound.getNameCount();
-                }
-            }
+        if (!includeReadOnly) return match;
+        for (Path bound : readOnlyRoots) {
+            if (!candidate.startsWith(bound) || bound.getNameCount() <= best) continue;
+            match = bound;
+            best = bound.getNameCount();
         }
         return match;
     }

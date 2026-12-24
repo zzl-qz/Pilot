@@ -88,17 +88,16 @@ final class TrustedWorkspaceAllowStore {
         if (root == null || !(root.get("workspaces") instanceof Map<?, ?> workspaces)) {
             return;
         }
-        String key = workspaceKey(workspace);
-        Object configured = workspaces.get(key);
-        if (configured == null) {
-            // 兼容符号链接或相对路径归一化差异
-            String fallback = workspace.toAbsolutePath().normalize().toString().replace('\\', '/');
-            if (HostOs.isWindows()) {
-                fallback = fallback.toLowerCase(Locale.ROOT);
-            }
-            configured = workspaces.get(fallback);
-        }
-        PermissionRuleStore.collect(configured, allow);
+        PermissionRuleStore.collect(resolveConfiguredRules(workspaces, workspace), allow);
+    }
+
+    private static Object resolveConfiguredRules(Map<?, ?> workspaces, Path workspace) {
+        Object configured = workspaces.get(workspaceKey(workspace));
+        if (configured != null) return configured;
+        // 兼容符号链接或相对路径归一化差异
+        String fallback = workspace.toAbsolutePath().normalize().toString().replace('\\', '/');
+        if (HostOs.isWindows()) fallback = fallback.toLowerCase(Locale.ROOT);
+        return workspaces.get(fallback);
     }
 
     static String workspaceKey(Path workspace) {
@@ -119,22 +118,21 @@ final class TrustedWorkspaceAllowStore {
 
     private static Map<String, List<String>> readWorkspaceAllowMap(Map<String, Object> root) {
         Map<String, List<String>> result = new LinkedHashMap<>();
-        Object raw = root.get("workspaces");
-        if (raw instanceof Map<?, ?> entries) {
-            for (Map.Entry<?, ?> entry : entries.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() instanceof List<?> values) {
-                    List<String> cleaned = values.stream()
-                            .filter(item -> item != null && !String.valueOf(item).isBlank())
-                            .map(item -> String.valueOf(item).strip())
-                            .distinct()
-                            .toList();
-                    if (!cleaned.isEmpty()) {
-                        result.put(String.valueOf(entry.getKey()), cleaned);
-                    }
-                }
-            }
+        if (!(root.get("workspaces") instanceof Map<?, ?> entries)) return result;
+        for (Map.Entry<?, ?> entry : entries.entrySet()) {
+            if (entry.getKey() == null || !(entry.getValue() instanceof List<?> values)) continue;
+            List<String> cleaned = cleanRawAllowList(values);
+            if (!cleaned.isEmpty()) result.put(String.valueOf(entry.getKey()), cleaned);
         }
         return result;
+    }
+
+    private static List<String> cleanRawAllowList(List<?> values) {
+        return values.stream()
+                .filter(item -> item != null && !String.valueOf(item).isBlank())
+                .map(item -> String.valueOf(item).strip())
+                .distinct()
+                .toList();
     }
 
     private static void writeFile(Path file, Map<String, Object> root, Map<String, List<String>> workspaces)

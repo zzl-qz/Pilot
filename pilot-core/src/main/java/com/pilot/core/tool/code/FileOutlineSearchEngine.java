@@ -149,14 +149,10 @@ final class FileOutlineSearchEngine {
                 break;
             }
             if (Files.isRegularFile(base)) {
-                if (paths.allows(base) && !sensitiveGuard.isFileBlocked(base)) {
-                    fileConsumer.accept(base);
-                }
+                acceptAllowedFile(paths, sensitiveGuard, base, fileConsumer);
                 continue;
             }
-            if (sensitiveGuard.isDirectoryBlocked(base)) {
-                continue;
-            }
+            if (sensitiveGuard.isDirectoryBlocked(base)) continue;
             RepoArchitectureScanner.walkSortedDirectory(base, base, 0, opts, (child, attrs) -> {
                 if (attrs.isRegularFile() && attrs.size() <= FileOutline.MAX_SCAN_FILE_BYTES && paths.allows(child)
                         && !sensitiveGuard.isFileBlocked(child)) {
@@ -164,6 +160,11 @@ final class FileOutlineSearchEngine {
                 }
             });
         }
+    }
+
+    private static void acceptAllowedFile(PathValidator paths, SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
+                                          Path file, Consumer<Path> fileConsumer) {
+        if (paths.allows(file) && !sensitiveGuard.isFileBlocked(file)) fileConsumer.accept(file);
     }
 
     static RepoMapCache.ParsedFile loadCachedParsed(RepoMapCache cache, Path file, String ext) {
@@ -195,18 +196,8 @@ final class FileOutlineSearchEngine {
             return;
         }
         int prodBonus = spec.isExactFirst() && !RepoMapBuilder.isTestPath(display) ? 12 : 0;
-        if (spec.getKindFilter().isEmpty() || "route".equals(spec.getKindFilter())) {
-            for (RouteExtractor.RouteEndpoint route : parsed.getRoutes()) {
-                int routeScore = scoreRouteMatch(route, spec.getNeedleLower());
-                if (routeScore > 0) {
-                    hits.add(new SearchHit(display, route.getLine(), "route", route.displayLabel(),
-                            routeScore + prodBonus));
-                }
-            }
-        }
-        if ("route".equals(spec.getKindFilter())) {
-            return;
-        }
+        collectRouteMatches(display, parsed.getRoutes(), spec, prodBonus, hits);
+        if ("route".equals(spec.getKindFilter())) return;
         for (Symbol symbol : parsed.getSymbols()) {
             if (!matchesKind(symbol, spec.getKindFilter())) {
                 continue;
@@ -215,6 +206,18 @@ final class FileOutlineSearchEngine {
             if (score > 0) {
                 hits.add(new SearchHit(display, symbol.getLine(), symbol.getKind(), symbol.getLabel(),
                         score + prodBonus));
+            }
+        }
+    }
+
+    private static void collectRouteMatches(String display, List<RouteExtractor.RouteEndpoint> routes, QuerySpec spec,
+                                            int prodBonus, List<SearchHit> hits) {
+        if (!spec.getKindFilter().isEmpty() && !"route".equals(spec.getKindFilter())) return;
+        for (RouteExtractor.RouteEndpoint route : routes) {
+            int routeScore = scoreRouteMatch(route, spec.getNeedleLower());
+            if (routeScore > 0) {
+                hits.add(new SearchHit(display, route.getLine(), "route", route.displayLabel(),
+                        routeScore + prodBonus));
             }
         }
     }

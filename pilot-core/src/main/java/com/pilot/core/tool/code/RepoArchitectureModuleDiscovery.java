@@ -60,23 +60,18 @@ final class RepoArchitectureModuleDiscovery {
 
     private static void discoverGradleModules(Path root, Set<String> modules) {
         String settings = readSmallFile(root.resolve("settings.gradle.kts"));
-        if (settings.isEmpty()) {
-            settings = readSmallFile(root.resolve("settings.gradle"));
-        }
-        if (settings.isEmpty()) {
-            return;
-        }
+        if (settings.isEmpty()) settings = readSmallFile(root.resolve("settings.gradle"));
+        if (settings.isEmpty()) return;
         for (String line : settings.split("\\R")) {
-            String trimmed = line.strip();
-            if (!trimmed.startsWith("include")) {
-                continue;
-            }
-            for (String lit : extractAllQuotedLiterals(trimmed)) {
-                String normalized = normalizeModulePath(lit.replace(':', '/'));
-                if (!normalized.isEmpty()) {
-                    modules.add(normalized);
-                }
-            }
+            addGradleIncludeModules(line.strip(), modules);
+        }
+    }
+
+    private static void addGradleIncludeModules(String trimmed, Set<String> modules) {
+        if (!trimmed.startsWith("include")) return;
+        for (String lit : extractAllQuotedLiterals(trimmed)) {
+            String normalized = normalizeModulePath(lit.replace(':', '/'));
+            if (!normalized.isEmpty()) modules.add(normalized);
         }
     }
 
@@ -84,19 +79,7 @@ final class RepoArchitectureModuleDiscovery {
         List<String> includes = new ArrayList<>();
         List<String> excludes = new ArrayList<>();
         collectPnpmWorkspacePatterns(readSmallFile(root.resolve("pnpm-workspace.yaml")), includes, excludes);
-
-        // 读取 package.json 中的 workspaces 数组声明
-        String pkg = readSmallFile(root.resolve("package.json"));
-        int wsIdx = pkg.indexOf("\"workspaces\"");
-        if (wsIdx >= 0) {
-            int open = pkg.indexOf('[', wsIdx);
-            int close = open >= 0 ? pkg.indexOf(']', open) : -1;
-            if (open >= 0 && close > open) {
-                for (String pattern : extractAllQuotedLiterals(pkg.substring(open + 1, close))) {
-                    classifyWorkspacePattern(pattern, includes, excludes);
-                }
-            }
-        }
+        collectPackageJsonWorkspaces(readSmallFile(root.resolve("package.json")), includes, excludes);
 
         // 展开显式 workspace 模式并补充常见顶层与容器目录下的 package.json
         Set<String> candidates = new TreeSet<>();
@@ -113,22 +96,30 @@ final class RepoArchitectureModuleDiscovery {
             } else if (Files.isRegularFile(child.resolve("frontend/package.json"))) {
                 candidates.add(name + "/frontend");
             }
-            if (NODE_CONTAINER_DIRS.contains(name.toLowerCase(Locale.ROOT))) {
-                for (Path sub : RepoArchitectureScanner.listSortedChildren(child)) {
-                    String subName = sub.getFileName().toString();
-                    if (Files.isDirectory(sub) && !subName.startsWith(".")
-                            && !SearchTool.SKIPPED_DIRECTORIES.contains(subName)
-                            && Files.isRegularFile(sub.resolve("package.json"))) {
-                        candidates.add(name + "/" + subName);
-                    }
-                }
-            }
+            collectContainerNodeModules(child, name, candidates);
         }
 
         for (String candidate : candidates) {
-            if (!isExcludedByNegation(candidate, excludes)) {
-                modules.add(candidate);
-            }
+            if (!isExcludedByNegation(candidate, excludes)) modules.add(candidate);
+        }
+    }
+
+    private static void collectPackageJsonWorkspaces(String pkg, List<String> includes, List<String> excludes) {
+        int wsIdx = pkg.indexOf("\"workspaces\"");
+        if (wsIdx < 0) return;
+        int open = pkg.indexOf('[', wsIdx);
+        int close = open >= 0 ? pkg.indexOf(']', open) : -1;
+        if (open < 0 || close <= open) return;
+        for (String pattern : extractAllQuotedLiterals(pkg.substring(open + 1, close))) {
+            classifyWorkspacePattern(pattern, includes, excludes);
+        }
+    }
+
+    private static void collectContainerNodeModules(Path container, String containerName, Set<String> candidates) {
+        if (!NODE_CONTAINER_DIRS.contains(containerName.toLowerCase(Locale.ROOT))) return;
+        for (Path sub : RepoArchitectureScanner.listSortedChildren(container)) {
+            if (!isValidSubdir(sub) || !Files.isRegularFile(sub.resolve("package.json"))) continue;
+            candidates.add(containerName + "/" + sub.getFileName());
         }
     }
 
@@ -183,15 +174,14 @@ final class RepoArchitectureModuleDiscovery {
 
     private static boolean isExcludedByNegation(String relPath, List<String> excludes) {
         for (String pattern : excludes) {
-            if (!pattern.contains("*")) {
-                if (relPath.equals(pattern) || relPath.startsWith(pattern + "/")) {
-                    return true;
-                }
-            } else if (matchesGlob(relPath, pattern)) {
-                return true;
-            }
+            if (matchesNegationPattern(relPath, pattern)) return true;
         }
         return false;
+    }
+
+    private static boolean matchesNegationPattern(String relPath, String pattern) {
+        if (!pattern.contains("*")) return relPath.equals(pattern) || relPath.startsWith(pattern + "/");
+        return matchesGlob(relPath, pattern);
     }
 
     private static boolean matchesGlob(String path, String glob) {
@@ -209,10 +199,9 @@ final class RepoArchitectureModuleDiscovery {
                 rx.append("[^/]*");
             } else if (c == '?') {
                 rx.append("[^/]");
+            } else if ("\\.+[]{}()^$|".indexOf(c) >= 0) {
+                rx.append('\\').append(c);
             } else {
-                if ("\\.+[]{}()^$|".indexOf(c) >= 0) {
-                    rx.append('\\');
-                }
                 rx.append(c);
             }
         }
@@ -221,40 +210,38 @@ final class RepoArchitectureModuleDiscovery {
 
     private static void discoverCargoModules(Path root, Set<String> modules) {
         String toml = readSmallFile(root.resolve("Cargo.toml"));
-        if (toml.isEmpty() || !toml.contains("[workspace]")) {
-            return;
-        }
+        if (toml.isEmpty() || !toml.contains("[workspace]")) return;
         int membersIdx = toml.indexOf("members");
-        if (membersIdx < 0) {
-            return;
-        }
+        if (membersIdx < 0) return;
         int open = toml.indexOf('[', membersIdx);
         int close = open >= 0 ? toml.indexOf(']', open) : -1;
-        if (open >= 0 && close > open) {
-            for (String pattern : extractAllQuotedLiterals(toml.substring(open + 1, close))) {
-                expandWorkspaceGlob(root, pattern, false, modules);
-            }
+        if (open < 0 || close <= open) return;
+        for (String pattern : extractAllQuotedLiterals(toml.substring(open + 1, close))) {
+            expandWorkspaceGlob(root, pattern, false, modules);
         }
     }
 
     private static void discoverGoModules(Path root, Set<String> modules) {
+        collectGoWorkModules(root, modules);
+        collectGoCmdModules(root, modules);
+    }
+
+    private static void collectGoWorkModules(Path root, Set<String> modules) {
         String goWork = readSmallFile(root.resolve("go.work"));
-        if (!goWork.isEmpty()) {
-            for (String line : goWork.split("\\R")) {
-                String trimmed = line.strip();
-                if (trimmed.startsWith("./")) {
-                    String mod = normalizeModulePath(trimmed);
-                    if (!mod.isEmpty()) {
-                        modules.add(mod);
-                    }
-                }
-            }
+        if (goWork.isEmpty()) return;
+        for (String line : goWork.split("\\R")) {
+            String trimmed = line.strip();
+            if (!trimmed.startsWith("./")) continue;
+            String mod = normalizeModulePath(trimmed);
+            if (!mod.isEmpty()) modules.add(mod);
         }
-        if (Files.isRegularFile(root.resolve("go.mod")) && Files.isDirectory(root.resolve("cmd"))) {
-            for (Path child : RepoArchitectureScanner.listSortedChildren(root.resolve("cmd"))) {
-                if (Files.isDirectory(child) && !child.getFileName().toString().startsWith(".")) {
-                    modules.add("cmd/" + child.getFileName());
-                }
+    }
+
+    private static void collectGoCmdModules(Path root, Set<String> modules) {
+        if (!Files.isRegularFile(root.resolve("go.mod")) || !Files.isDirectory(root.resolve("cmd"))) return;
+        for (Path child : RepoArchitectureScanner.listSortedChildren(root.resolve("cmd"))) {
+            if (Files.isDirectory(child) && !child.getFileName().toString().startsWith(".")) {
+                modules.add("cmd/" + child.getFileName());
             }
         }
     }
@@ -301,19 +288,19 @@ final class RepoArchitectureModuleDiscovery {
                                         Set<String> modules) {
         String prefix = parentRel.isEmpty() ? "" : parentRel + "/";
         for (Path child : RepoArchitectureScanner.listSortedChildren(parent)) {
-            if (!isValidSubdir(child)) {
-                continue;
-            }
+            if (!isValidSubdir(child)) continue;
             String rel1 = prefix + child.getFileName();
-            if (hasRequiredManifest(child, requirePkgJson)) {
-                modules.add(rel1);
-            }
-            if (deep) {
-                for (Path grand : RepoArchitectureScanner.listSortedChildren(child)) {
-                    if (isValidSubdir(grand) && hasRequiredManifest(grand, requirePkgJson)) {
-                        modules.add(rel1 + "/" + grand.getFileName());
-                    }
-                }
+            if (hasRequiredManifest(child, requirePkgJson)) modules.add(rel1);
+            expandGrandchildDirs(child, rel1, deep, requirePkgJson, modules);
+        }
+    }
+
+    private static void expandGrandchildDirs(Path child, String rel1, boolean deep, boolean requirePkgJson,
+                                             Set<String> modules) {
+        if (!deep) return;
+        for (Path grand : RepoArchitectureScanner.listSortedChildren(child)) {
+            if (isValidSubdir(grand) && hasRequiredManifest(grand, requirePkgJson)) {
+                modules.add(rel1 + "/" + grand.getFileName());
             }
         }
     }
@@ -357,26 +344,30 @@ final class RepoArchitectureModuleDiscovery {
                 i++;
                 continue;
             }
-            StringBuilder sb = new StringBuilder();
-            int j = i + 1;
-            while (j < len) {
-                char c = text.charAt(j);
-                if (c == '\\' && j + 1 < len) {
-                    sb.append(text.charAt(j + 1));
-                    j += 2;
-                    continue;
-                }
-                if (c == quote) {
-                    out.add(sb.toString());
-                    j++;
-                    break;
-                }
-                sb.append(c);
-                j++;
-            }
-            i = j;
+            i = readQuotedLiteral(text, i + 1, quote, out);
         }
         return out;
+    }
+
+    private static int readQuotedLiteral(String text, int from, char quote, List<String> out) {
+        StringBuilder sb = new StringBuilder();
+        int j = from;
+        int len = text.length();
+        while (j < len) {
+            char c = text.charAt(j);
+            if (c == '\\' && j + 1 < len) {
+                sb.append(text.charAt(j + 1));
+                j += 2;
+                continue;
+            }
+            if (c == quote) {
+                out.add(sb.toString());
+                return j + 1;
+            }
+            sb.append(c);
+            j++;
+        }
+        return j;
     }
 
     private static String readSmallFile(Path file) {

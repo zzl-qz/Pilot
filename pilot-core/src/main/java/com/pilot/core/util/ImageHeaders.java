@@ -1,5 +1,7 @@
 package com.pilot.core.util;
 
+import lombok.Getter;
+
 import java.awt.image.BufferedImage;
 
 /**
@@ -8,6 +10,21 @@ import java.awt.image.BufferedImage;
 final class ImageHeaders {
 
     private static final byte[] PNG_MAGIC = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+
+    @Getter
+    private static class WebpChunk {
+        static final WebpChunk NONE = new WebpChunk(0, 0, null);
+
+        private final int width; // 解析出的宽度（无则为 0）
+        private final int height; // 解析出的高度（无则为 0）
+        private final String error; // 结构校验错误消息（正常为 null）
+
+        private WebpChunk(int width, int height, String error) {
+            this.width = width;
+            this.height = height;
+            this.error = error;
+        }
+    }
 
     private ImageHeaders() {
     }
@@ -109,47 +126,28 @@ final class ImageHeaders {
     }
 
     private static ImageFiles.Inspection inspectPng(byte[] bytes) {
-        if (bytes.length < 8 + 25 + 12) {
-            return ImageFiles.Inspection.fail("PNG 文件过短或已截断");
-        }
-        int pos = 8;
-        boolean sawIhdr = false;
-        boolean sawIend = false;
+        if (bytes.length < 8 + 25 + 12) return ImageFiles.Inspection.fail("PNG 文件过短或已截断");
+        String ihdrError = validatePngIhdrChunk(bytes);
+        if (ihdrError != null) return ImageFiles.Inspection.fail(ihdrError);
 
+        int pos = 8 + 12 + 13;
+        boolean sawIend = false;
         while (pos + 12 <= bytes.length) {
             long chunkLen = readUInt32BE(bytes, pos);
-            if (chunkLen > Integer.MAX_VALUE) {
-                return ImageFiles.Inspection.fail("PNG 分块长度异常");
-            }
+            if (chunkLen > Integer.MAX_VALUE) return ImageFiles.Inspection.fail("PNG 分块长度异常");
             long next = pos + 12L + chunkLen;
-            if (next > bytes.length) {
-                return ImageFiles.Inspection.fail("PNG 数据块已截断，缺少完整尾部");
-            }
+            if (next > bytes.length) return ImageFiles.Inspection.fail("PNG 数据块已截断，缺少完整尾部");
 
-            boolean isIhdr = matchAscii(bytes, pos + 4, "IHDR");
             boolean isIend = matchAscii(bytes, pos + 4, "IEND");
-            if (pos == 8) {
-                if (!isIhdr || chunkLen != 13) {
-                    return ImageFiles.Inspection.fail("PNG 缺少合法 IHDR 头");
-                }
-                int headerW = readInt32BE(bytes, pos + 8);
-                int headerH = readInt32BE(bytes, pos + 12);
-                if (headerW <= 0 || headerH <= 0) {
-                    return ImageFiles.Inspection.fail("PNG 尺寸无效");
-                }
-                sawIhdr = true;
-            }
+            if (isIend && chunkLen != 0) return ImageFiles.Inspection.fail("PNG IEND 分块长度异常");
             if (isIend) {
-                if (chunkLen != 0) {
-                    return ImageFiles.Inspection.fail("PNG IEND 分块长度异常");
-                }
                 sawIend = true;
                 break;
             }
             pos = (int) next;
         }
 
-        if (!sawIhdr || !sawIend) {
+        if (!sawIend) {
             return ImageFiles.Inspection.fail("PNG 缺少 IEND 结束块，可能写入中断或已截断");
         }
         BufferedImage decoded = ImageTranscoder.tryDecode(bytes);
@@ -157,6 +155,16 @@ final class ImageHeaders {
             return ImageFiles.Inspection.fail("PNG 像素流损坏，无法解码");
         }
         return ImageFiles.Inspection.ok("image/png", decoded.getWidth(), decoded.getHeight(), false);
+    }
+
+    private static String validatePngIhdrChunk(byte[] bytes) {
+        long chunkLen = readUInt32BE(bytes, 8);
+        if (chunkLen > Integer.MAX_VALUE) return "PNG 分块长度异常";
+        if (8L + 12L + chunkLen > bytes.length) return "PNG 数据块已截断，缺少完整尾部";
+        if (!matchAscii(bytes, 12, "IHDR") || chunkLen != 13) return "PNG 缺少合法 IHDR 头";
+        int headerW = readInt32BE(bytes, 16);
+        int headerH = readInt32BE(bytes, 20);
+        return (headerW <= 0 || headerH <= 0) ? "PNG 尺寸无效" : null;
     }
 
     private static ImageFiles.Inspection inspectJpeg(byte[] bytes) {
@@ -287,46 +295,12 @@ final class ImageHeaders {
                 return ImageFiles.Inspection.fail("WebP 分块已截断");
             }
 
-            if (matchAscii(bytes, pos, "VP8 ")) {
-                if (chunkSize < 10) {
-                    return ImageFiles.Inspection.fail("WebP VP8 帧头过短");
-                }
-                int frameOffset = pos + 8;
-                if ((bytes[frameOffset] & 1) == 0
-                        && (bytes[frameOffset + 3] & 0xFF) == 0x9D
-                        && (bytes[frameOffset + 4] & 0xFF) == 0x01
-                        && (bytes[frameOffset + 5] & 0xFF) == 0x2A) {
-                    int w = readUInt16LE(bytes, frameOffset + 6) & 0x3FFF;
-                    int h = readUInt16LE(bytes, frameOffset + 8) & 0x3FFF;
-                    if (w > 0 && h > 0) {
-                        width = w;
-                        height = h;
-                        hasPrimaryChunk = true;
-                    }
-                }
-            } else if (matchAscii(bytes, pos, "VP8L")) {
-                if (chunkSize < 5 || (bytes[pos + 8] & 0xFF) != 0x2F) {
-                    return ImageFiles.Inspection.fail("WebP VP8L 无损帧头损坏");
-                }
-                long bits = readUInt32LE(bytes, pos + 9);
-                int w = (int) ((bits & 0x3FFFL) + 1);
-                int h = (int) (((bits >> 14) & 0x3FFFL) + 1);
-                if (w > 0 && h > 0) {
-                    width = w;
-                    height = h;
-                    hasPrimaryChunk = true;
-                }
-            } else if (matchAscii(bytes, pos, "VP8X")) {
-                if (chunkSize < 10) {
-                    return ImageFiles.Inspection.fail("WebP VP8X 扩展头过短");
-                }
-                int w = readUInt24LE(bytes, pos + 12) + 1;
-                int h = readUInt24LE(bytes, pos + 15) + 1;
-                if (w > 0 && h > 0) {
-                    width = w;
-                    height = h;
-                    hasPrimaryChunk = true;
-                }
+            WebpChunk chunk = parseWebpChunk(bytes, pos, chunkSize);
+            if (chunk.getError() != null) return ImageFiles.Inspection.fail(chunk.getError());
+            if (chunk.getWidth() > 0 && chunk.getHeight() > 0) {
+                width = chunk.getWidth();
+                height = chunk.getHeight();
+                hasPrimaryChunk = true;
             }
 
             long next = payloadEnd + (chunkSize & 1L);
@@ -340,6 +314,43 @@ final class ImageHeaders {
             return ImageFiles.Inspection.fail("WebP 缺少有效图像帧或尺寸无效");
         }
         return ImageFiles.Inspection.ok("image/webp", width, height, false);
+    }
+
+    private static WebpChunk parseWebpChunk(byte[] bytes, int pos, long chunkSize) {
+        if (matchAscii(bytes, pos, "VP8 ")) return parseVp8Chunk(bytes, pos, chunkSize);
+        if (matchAscii(bytes, pos, "VP8L")) return parseVp8lChunk(bytes, pos, chunkSize);
+        if (matchAscii(bytes, pos, "VP8X")) return parseVp8xChunk(bytes, pos, chunkSize);
+        return WebpChunk.NONE;
+    }
+
+    private static WebpChunk parseVp8Chunk(byte[] bytes, int pos, long chunkSize) {
+        if (chunkSize < 10) return new WebpChunk(0, 0, "WebP VP8 帧头过短");
+        int frameOffset = pos + 8;
+        boolean validHeader = (bytes[frameOffset] & 1) == 0
+                && (bytes[frameOffset + 3] & 0xFF) == 0x9D
+                && (bytes[frameOffset + 4] & 0xFF) == 0x01
+                && (bytes[frameOffset + 5] & 0xFF) == 0x2A;
+        if (!validHeader) return WebpChunk.NONE;
+        int w = readUInt16LE(bytes, frameOffset + 6) & 0x3FFF;
+        int h = readUInt16LE(bytes, frameOffset + 8) & 0x3FFF;
+        return new WebpChunk(w, h, null);
+    }
+
+    private static WebpChunk parseVp8lChunk(byte[] bytes, int pos, long chunkSize) {
+        if (chunkSize < 5 || (bytes[pos + 8] & 0xFF) != 0x2F) {
+            return new WebpChunk(0, 0, "WebP VP8L 无损帧头损坏");
+        }
+        long bits = readUInt32LE(bytes, pos + 9);
+        int w = (int) ((bits & 0x3FFFL) + 1);
+        int h = (int) (((bits >> 14) & 0x3FFFL) + 1);
+        return new WebpChunk(w, h, null);
+    }
+
+    private static WebpChunk parseVp8xChunk(byte[] bytes, int pos, long chunkSize) {
+        if (chunkSize < 10) return new WebpChunk(0, 0, "WebP VP8X 扩展头过短");
+        int w = readUInt24LE(bytes, pos + 12) + 1;
+        int h = readUInt24LE(bytes, pos + 15) + 1;
+        return new WebpChunk(w, h, null);
     }
 
     private static ImageFiles.Inspection inspectDecodedTranscode(byte[] bytes, String mime, String label) {

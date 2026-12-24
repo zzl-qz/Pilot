@@ -100,32 +100,34 @@ final class FileOutlineParser {
         String[] masked = new String[lines.length];
         boolean inScript = false;
         for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
-            if (!inScript) {
-                Matcher open = VUE_SCRIPT_OPEN.matcher(line);
-                if (!open.find() || open.group().endsWith("/>")) {
-                    masked[i] = "";
-                    continue;
-                }
-                String tail = line.substring(open.end());
-                Matcher close = VUE_SCRIPT_CLOSE.matcher(tail);
-                if (close.find()) {
-                    masked[i] = tail.substring(0, close.start());
-                } else {
-                    masked[i] = tail;
-                    inScript = true;
-                }
-            } else {
-                Matcher close = VUE_SCRIPT_CLOSE.matcher(line);
-                if (close.find()) {
-                    masked[i] = line.substring(0, close.start());
-                    inScript = false;
-                } else {
-                    masked[i] = line;
-                }
-            }
+            inScript = stepVueScriptLine(lines[i], inScript, masked, i);
         }
         return masked;
+    }
+
+    private static boolean stepVueScriptLine(String line, boolean inScript, String[] masked, int index) {
+        if (inScript) {
+            Matcher close = VUE_SCRIPT_CLOSE.matcher(line);
+            if (close.find()) {
+                masked[index] = line.substring(0, close.start());
+                return false;
+            }
+            masked[index] = line;
+            return true;
+        }
+        Matcher open = VUE_SCRIPT_OPEN.matcher(line);
+        if (!open.find() || open.group().endsWith("/>")) {
+            masked[index] = "";
+            return false;
+        }
+        String tail = line.substring(open.end());
+        Matcher close = VUE_SCRIPT_CLOSE.matcher(tail);
+        if (close.find()) {
+            masked[index] = tail.substring(0, close.start());
+            return false;
+        }
+        masked[index] = tail;
+        return true;
     }
 
     /**
@@ -136,25 +138,19 @@ final class FileOutlineParser {
         for (int i = 0; i < lines.length; i++) {
             String raw = lines[i];
             if (raw.length() > MAX_REGEX_LINE_LENGTH) {
-                if (inBlockComment && raw.contains("*/")) {
-                    inBlockComment = false;
-                }
+                inBlockComment = inBlockComment && !raw.contains("*/");
                 continue;
             }
             String trimmed = raw.strip();
             if (inBlockComment) {
-                if (trimmed.contains("*/")) {
-                    inBlockComment = false;
-                }
+                inBlockComment = !trimmed.contains("*/");
                 continue;
             }
             if (trimmed.startsWith("/*")) {
                 inBlockComment = !trimmed.contains("*/");
                 continue;
             }
-            if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("*")) {
-                continue;
-            }
+            if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
             visitor.accept(i, raw);
         }
     }
@@ -300,13 +296,12 @@ final class FileOutlineParser {
         List<Symbol> symbols = new ArrayList<>();
         scanCStyleLines(lines, (i, raw) -> {
             Matcher matcher = KT_DECL.matcher(raw);
-            if (matcher.find()) {
-                String kw = matcher.group(1);
-                String name = matcher.group(2);
-                String kind = "fun".equals(kw) ? "function" : ("typealias".equals(kw) ? "type" : kw);
-                boolean nested = "fun".equals(kw) && leadingSpaces(raw) >= 2;
-                symbols.add(new Symbol(i + 1, name, kind, clipSignature(trimTrailingBrace(raw.strip())), nested));
-            }
+            if (!matcher.find()) return;
+            String kw = matcher.group(1);
+            String name = matcher.group(2);
+            String kind = "fun".equals(kw) ? "function" : ("typealias".equals(kw) ? "type" : kw);
+            boolean nested = "fun".equals(kw) && leadingSpaces(raw) >= 2;
+            symbols.add(new Symbol(i + 1, name, kind, clipSignature(trimTrailingBrace(raw.strip())), nested));
         });
         return symbols;
     }
@@ -334,11 +329,10 @@ final class FileOutlineParser {
                 return;
             }
             Matcher method = TS_METHOD.matcher(raw);
-            if (method.find()) {
-                String name = method.group(1);
-                if (!CONTROL_KEYWORDS.contains(name)) {
-                    symbols.add(new Symbol(i + 1, name, "method", clipSignature(trimTrailingBrace(trimmed)), true));
-                }
+            if (!method.find()) return;
+            String name = method.group(1);
+            if (!CONTROL_KEYWORDS.contains(name)) {
+                symbols.add(new Symbol(i + 1, name, "method", clipSignature(trimTrailingBrace(trimmed)), true));
             }
         });
         return symbols;

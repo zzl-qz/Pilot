@@ -51,12 +51,11 @@ class InlineLspImpactBridge {
         }
         LspClient client = lspManager.runningClientFor(refFile);
         List<JsonNode> cached = client == null ? null : client.cachedDiagnostics(refFile);
-        if (cached != null) {
-            String refKey = InlineCodeDiagnostics.canonicalFileKey(refFile);
-            List<InlineCodeDiagnostics.BlockingError> errors = extractLspErrors(paths.display(refFile), cached);
-            refErrorBaselines.putIfAbsent(refKey, errors);
-            state.putBaseline(refKey, errors);
-        }
+        if (cached == null) return;
+        String refKey = InlineCodeDiagnostics.canonicalFileKey(refFile);
+        List<InlineCodeDiagnostics.BlockingError> errors = extractLspErrors(paths.display(refFile), cached);
+        refErrorBaselines.putIfAbsent(refKey, errors);
+        state.putBaseline(refKey, errors);
     }
 
     Set<String> findReferences(InlineCodeDiagnostics.TargetFile target, SymbolEntry symbol, long deadlineNanos) {
@@ -126,15 +125,19 @@ class InlineLspImpactBridge {
         while (existing != null && !Files.exists(existing)) {
             existing = existing.getParent();
         }
-        if (existing != null) {
-            try {
-                normalized = existing.toRealPath().resolve(existing.relativize(normalized)).normalize();
-            } catch (IOException failure) {
-                log.debug("规范化路径回退 ({}): {}", normalized, failure.getMessage());
-            }
-        }
-        String text = normalized.toString().replace('\\', '/');
+        Path resolved = resolveCanonicalPath(normalized, existing);
+        String text = resolved.toString().replace('\\', '/');
         return isWindows ? text.toLowerCase(Locale.ROOT) : text;
+    }
+
+    private static Path resolveCanonicalPath(Path normalized, Path existing) {
+        if (existing == null) return normalized;
+        try {
+            return existing.toRealPath().resolve(existing.relativize(normalized)).normalize();
+        } catch (IOException failure) {
+            log.debug("规范化路径回退 ({}): {}", normalized, failure.getMessage());
+            return normalized;
+        }
     }
 
     static String formatSymbolImpactLine(InlineSymbolDelta.SymbolChange delta, Set<String> refPaths) {
@@ -185,19 +188,24 @@ class InlineLspImpactBridge {
         long timeoutMillis) {
         String displayPath = paths.display(refFile);
         String languageId = LspManager.languageIdForExtension(FileNames.extension(refFile));
-        if (!languageId.isEmpty()) {
-            try {
-                Optional<List<JsonNode>> fresh =
-                    client.diagnostics(refFile, languageId, Duration.ofMillis(timeoutMillis));
-                if (fresh.isPresent()) {
-                    return extractLspErrors(displayPath, fresh.get());
-                }
-            } catch (IOException | RuntimeException failure) {
-                log.debug("跨文件 LSP 诊断超时或失败 ({}): {}", displayPath, failure.getMessage());
-            }
-        }
+        List<InlineCodeDiagnostics.BlockingError> fresh =
+            requestFreshRefErrors(client, refFile, displayPath, languageId, timeoutMillis);
+        if (fresh != null) return fresh;
         List<JsonNode> cached = client.cachedDiagnostics(refFile);
         return cached == null ? null : extractLspErrors(displayPath, cached);
+    }
+
+    private List<InlineCodeDiagnostics.BlockingError> requestFreshRefErrors(LspClient client, Path refFile,
+        String displayPath, String languageId, long timeoutMillis) {
+        if (languageId.isEmpty()) return null;
+        try {
+            return client.diagnostics(refFile, languageId, Duration.ofMillis(timeoutMillis))
+                .map(items -> extractLspErrors(displayPath, items))
+                .orElse(null);
+        } catch (IOException | RuntimeException failure) {
+            log.debug("跨文件 LSP 诊断超时或失败 ({}): {}", displayPath, failure.getMessage());
+            return null;
+        }
     }
 
     private Set<String> requestReferences(LspClient client, InlineCodeDiagnostics.TargetFile target, SymbolEntry symbol,

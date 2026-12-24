@@ -1,5 +1,7 @@
 package com.pilot.core.util;
 
+import lombok.Getter;
+
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -27,6 +29,19 @@ final class ImageTranscoder {
     private static final float[] JPEG_QUALITIES = {0.78f, 0.72f, 0.60f, 0.50f};
     private static final int[] FALLBACK_SCALE_DIMENSIONS = {640, 512, 384, 256, 192};
     private static final float[] FALLBACK_JPEG_QUALITIES = {0.45f, 0.40f, 0.34f, 0.28f, 0.24f};
+
+    @Getter
+    private static class EncodedJpeg {
+        private final byte[] bytes; // 压缩后的 JPEG 字节数组
+        private final int width; // 缩放后的宽度
+        private final int height; // 缩放后的高度
+
+        private EncodedJpeg(byte[] bytes, int width, int height) {
+            this.bytes = bytes;
+            this.width = width;
+            this.height = height;
+        }
+    }
 
     private ImageTranscoder() {
     }
@@ -61,69 +76,53 @@ final class ImageTranscoder {
         }
 
         // 带可见透明通道的 PNG 优先保留干净 PNG
-        if ("image/png".equals(info.detectedMime()) && hasVisibleTransparency(decoded)) {
-            BufferedImage scaled = scaleImage(decoded, maxDim, true);
-            byte[] pngBytes = encodePng(scaled);
-            if (pngBytes != null && pngBytes.length <= target) {
-                return ImageFiles.Normalization.ok(pngBytes, "image/png", "png", scaled.getWidth(), scaled.getHeight(),
-                        true);
-            }
-        }
+        ImageFiles.Normalization pngResult = tryEncodeTransparentPng(decoded, info.detectedMime(), maxDim, target);
+        if (pngResult != null) return pngResult;
 
         return compressToJpeg(decoded, maxDim, target, hard);
     }
 
-    private static ImageFiles.Normalization compressToJpeg(BufferedImage decoded, int maxDim, int target, int hard) {
-        byte[] bestBytes = null;
-        int bestWidth = 0;
-        int bestHeight = 0;
+    private static ImageFiles.Normalization tryEncodeTransparentPng(BufferedImage decoded, String mime,
+                                                                    int maxDim, int target) {
+        if (!"image/png".equals(mime) || !hasVisibleTransparency(decoded)) return null;
+        BufferedImage scaled = scaleImage(decoded, maxDim, true);
+        byte[] pngBytes = encodePng(scaled);
+        if (pngBytes == null || pngBytes.length > target) return null;
+        return ImageFiles.Normalization.ok(pngBytes, "image/png", "png", scaled.getWidth(), scaled.getHeight(), true);
+    }
 
+    private static ImageFiles.Normalization compressToJpeg(BufferedImage decoded, int maxDim, int target, int hard) {
         // 首轮按不放大原图尺寸以 0.86 质量尝试编码
         int initialDim = Math.min(maxDim, Math.max(decoded.getWidth(), decoded.getHeight()));
-        BufferedImage initial = scaleImage(decoded, initialDim, false);
-        byte[] initialJpeg = encodeJpeg(initial, 0.86f);
-        if (initialJpeg != null) {
-            if (initialJpeg.length <= target) {
-                return ImageFiles.Normalization.ok(initialJpeg, "image/jpeg", "jpg", initial.getWidth(),
-                        initial.getHeight(), true);
-            }
-            bestBytes = initialJpeg;
-            bestWidth = initial.getWidth();
-            bestHeight = initial.getHeight();
-        }
+        EncodedJpeg best = encodeScaledJpeg(decoded, initialDim, 0.86f);
+        if (best != null && best.getBytes().length <= target) return jpegOk(best);
 
         // 常规分辨率与质量阶梯压缩
         for (int i = 0; i < SCALE_DIMENSIONS.length; i++) {
-            int stepDim = Math.min(maxDim, SCALE_DIMENSIONS[i]);
-            BufferedImage scaled = scaleImage(decoded, stepDim, false);
-            byte[] jpeg = encodeJpeg(scaled, JPEG_QUALITIES[i]);
-            if (jpeg != null) {
-                if (bestBytes == null || jpeg.length < bestBytes.length) {
-                    bestBytes = jpeg;
-                    bestWidth = scaled.getWidth();
-                    bestHeight = scaled.getHeight();
-                }
-                if (jpeg.length <= target) {
-                    return ImageFiles.Normalization.ok(jpeg, "image/jpeg", "jpg", scaled.getWidth(), scaled.getHeight(),
-                            true);
-                }
-            }
+            EncodedJpeg candidate = encodeScaledJpeg(decoded, Math.min(maxDim, SCALE_DIMENSIONS[i]), JPEG_QUALITIES[i]);
+            if (candidate == null) continue;
+            if (best == null || candidate.getBytes().length < best.getBytes().length) best = candidate;
+            if (candidate.getBytes().length <= target) return jpegOk(candidate);
         }
-        if (bestBytes != null && bestBytes.length <= hard) {
-            return ImageFiles.Normalization.ok(bestBytes, "image/jpeg", "jpg", bestWidth, bestHeight, true);
-        }
+        if (best != null && best.getBytes().length <= hard) return jpegOk(best);
 
         // 兜底强压缩档位，确保高熵大图尽量落入硬上限
         for (int i = 0; i < FALLBACK_SCALE_DIMENSIONS.length; i++) {
-            int stepDim = Math.min(maxDim, FALLBACK_SCALE_DIMENSIONS[i]);
-            BufferedImage scaled = scaleImage(decoded, stepDim, false);
-            byte[] jpeg = encodeJpeg(scaled, FALLBACK_JPEG_QUALITIES[i]);
-            if (jpeg != null && jpeg.length <= hard) {
-                return ImageFiles.Normalization.ok(jpeg, "image/jpeg", "jpg", scaled.getWidth(), scaled.getHeight(),
-                        true);
-            }
+            EncodedJpeg candidate = encodeScaledJpeg(
+                    decoded, Math.min(maxDim, FALLBACK_SCALE_DIMENSIONS[i]), FALLBACK_JPEG_QUALITIES[i]);
+            if (candidate != null && candidate.getBytes().length <= hard) return jpegOk(candidate);
         }
         return ImageFiles.Normalization.fail("图片超过单图大小上限且无法自动压缩");
+    }
+
+    private static EncodedJpeg encodeScaledJpeg(BufferedImage decoded, int stepDim, float quality) {
+        BufferedImage scaled = scaleImage(decoded, stepDim, false);
+        byte[] bytes = encodeJpeg(scaled, quality);
+        return bytes == null ? null : new EncodedJpeg(bytes, scaled.getWidth(), scaled.getHeight());
+    }
+
+    private static ImageFiles.Normalization jpegOk(EncodedJpeg jpeg) {
+        return ImageFiles.Normalization.ok(jpeg.getBytes(), "image/jpeg", "jpg", jpeg.getWidth(), jpeg.getHeight(), true);
     }
 
     private static boolean isAnimatedGif(byte[] bytes) {
@@ -146,30 +145,36 @@ final class ImageTranscoder {
     }
 
     private static boolean hasVisibleTransparency(BufferedImage image) {
-        if (image == null || !image.getColorModel().hasAlpha()) {
-            return false;
-        }
+        if (image == null || !image.getColorModel().hasAlpha()) return false;
         int width = image.getWidth();
         int height = image.getHeight();
         WritableRaster alpha = image.getAlphaRaster();
-        if (alpha != null) {
-            int[] row = new int[width];
-            for (int y = 0; y < height; y++) {
-                alpha.getSamples(0, y, width, 1, 0, row);
-                for (int x = 0; x < width; x++) {
-                    if (row[x] < 255) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
+        if (alpha != null) return hasTransparentAlphaRaster(alpha, width, height);
         for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                if (((image.getRGB(x, y) >>> 24) & 0xFF) < 255) {
-                    return true;
-                }
-            }
+            if (hasTransparentRgbRow(image, y, width)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasTransparentAlphaRaster(WritableRaster alpha, int width, int height) {
+        int[] row = new int[width];
+        for (int y = 0; y < height; y++) {
+            alpha.getSamples(0, y, width, 1, 0, row);
+            if (hasTransparentSample(row)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasTransparentSample(int[] row) {
+        for (int sample : row) {
+            if (sample < 255) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasTransparentRgbRow(BufferedImage image, int y, int width) {
+        for (int x = 0; x < width; x++) {
+            if (((image.getRGB(x, y) >>> 24) & 0xFF) < 255) return true;
         }
         return false;
     }

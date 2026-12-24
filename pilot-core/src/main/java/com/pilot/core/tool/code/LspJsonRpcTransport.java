@@ -186,19 +186,7 @@ class LspJsonRpcTransport {
 
     private void readLoop() {
         try {
-            while (!closed.get()) {
-                int contentLength = readContentLength();
-                if (contentLength < 0) {
-                    break;
-                }
-                Checks.isTrue(contentLength <= MAX_FRAME_BYTES, () -> new IOException("LSP 消息体超过上限：" + contentLength));
-                byte[] body = input.readNBytes(contentLength);
-                if (body.length < contentLength) {
-                    break;
-                }
-                JsonNode node = mapper.readTree(body);
-                dispatchIncoming(node);
-            }
+            readFramesUntilEof();
         } catch (IOException | RuntimeException e) {
             failAllPending(new IOException("LSP 传输连接关闭：" + e.getMessage(), e));
         } finally {
@@ -208,44 +196,50 @@ class LspJsonRpcTransport {
         }
     }
 
+    private void readFramesUntilEof() throws IOException {
+        while (!closed.get()) {
+            int contentLength = readContentLength();
+            if (contentLength < 0) break;
+            Checks.isTrue(contentLength <= MAX_FRAME_BYTES, () -> new IOException("LSP 消息体超过上限：" + contentLength));
+            byte[] body = input.readNBytes(contentLength);
+            if (body.length < contentLength) break;
+            dispatchIncoming(mapper.readTree(body));
+        }
+    }
+
     private int readContentLength() throws IOException {
         int contentLength = -1;
         while (true) {
             String line = readHeaderLine();
-            if (line == null) {
-                return -1;
-            }
-            if (line.isEmpty()) {
-                if (contentLength >= 0) {
-                    return contentLength;
-                }
-                continue;
-            }
-            int colon = line.indexOf(':');
-            if (colon > 0) {
-                String key = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
-                if ("content-length".equals(key)) {
-                    contentLength = Integer.parseInt(line.substring(colon + 1).strip());
-                }
-            }
+            if (line == null) return -1;
+            if (line.isEmpty() && contentLength >= 0) return contentLength;
+            if (line.isEmpty()) continue;
+            Integer parsed = parseContentLengthHeader(line);
+            if (parsed != null) contentLength = parsed;
         }
+    }
+
+    private static Integer parseContentLengthHeader(String line) {
+        int colon = line.indexOf(':');
+        if (colon <= 0) return null;
+        String key = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+        return "content-length".equals(key) ? Integer.parseInt(line.substring(colon + 1).strip()) : null;
     }
 
     private String readHeaderLine() throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int b;
         while ((b = input.read()) != -1) {
-            if (b == '\n') {
-                byte[] raw = buf.toByteArray();
-                int len = raw.length;
-                if (len > 0 && raw[len - 1] == '\r') {
-                    len--;
-                }
-                return new String(raw, 0, len, StandardCharsets.US_ASCII);
-            }
+            if (b == '\n') return decodeHeaderLine(buf.toByteArray());
             buf.write(b);
         }
         return buf.size() == 0 ? null : buf.toString(StandardCharsets.US_ASCII);
+    }
+
+    private static String decodeHeaderLine(byte[] raw) {
+        int len = raw.length;
+        if (len > 0 && raw[len - 1] == '\r') len--;
+        return new String(raw, 0, len, StandardCharsets.US_ASCII);
     }
 
     private void dispatchIncoming(JsonNode message) {
@@ -274,13 +268,12 @@ class LspJsonRpcTransport {
             dispatchPublishDiagnostics(message.get("params"));
             return;
         }
-        if (hasId) {
-            // 服务端主动发来的请求（如 workspace/configuration、client/registerCapability）必须及时应答，否则服务器阻塞
-            try {
-                writeMessage(LspServerReplies.reply(message, method, workspace));
-            } catch (IOException ignored) {
-                // 连接已断开
-            }
+        if (!hasId) return;
+        // 服务端主动发来的请求（如 workspace/configuration、client/registerCapability）必须及时应答，否则服务器阻塞
+        try {
+            writeMessage(LspServerReplies.reply(message, method, workspace));
+        } catch (IOException ignored) {
+            // 连接已断开
         }
     }
 

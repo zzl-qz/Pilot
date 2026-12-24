@@ -161,23 +161,14 @@ public enum PermissionTier {
     }
 
     private static boolean hasIrreversibleArg(String toolName, Map<String, Object> args) {
-        if (args == null || args.isEmpty()) {
-            return false;
-        }
+        if (args == null || args.isEmpty()) return false;
         if ("run_command".equals(toolName)) {
-            String command = String.valueOf(args.getOrDefault("command", ""));
-            if (hasIrreversibleCommandText(command)) {
-                return true;
-            }
+            return hasIrreversibleCommandText(String.valueOf(args.getOrDefault("command", "")));
         }
-        if ("browser".equals(toolName)) {
-            String action = String.valueOf(args.getOrDefault("action", "")).toLowerCase(Locale.ROOT);
-            boolean external = Boolean.TRUE.equals(args.get("external"))
-                    || Boolean.TRUE.equals(args.get("approvedExternal"));
-            if (external && IRREVERSIBLE_BROWSER_ACTIONS.contains(action)) {
-                return true;
-            }
-        }
-        return false;
+        if (!"browser".equals(toolName)) return false;
+        String action = String.valueOf(args.getOrDefault("action", "")).toLowerCase(Locale.ROOT);
+        boolean external = Boolean.TRUE.equals(args.get("external"))
+                || Boolean.TRUE.equals(args.get("approvedExternal"));
+        return external && IRREVERSIBLE_BROWSER_ACTIONS.contains(action);
     }
 }

@@ -56,16 +56,18 @@ public final class McpArgsParser {
         boolean hasToken = false;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (quote != 0) {
+            if (quote != 0 && c == '\\' && i + 1 < text.length()
+                    && (text.charAt(i + 1) == quote || text.charAt(i + 1) == '\\')) {
                 // 只把 \" 与 \\ 当作转义，Windows 路径里的普通反斜杠原样保留
-                if (c == '\\' && i + 1 < text.length()
-                        && (text.charAt(i + 1) == quote || text.charAt(i + 1) == '\\')) {
-                    current.append(text.charAt(++i));
-                } else if (c == quote) {
-                    quote = 0;
-                } else {
-                    current.append(c);
-                }
+                current.append(text.charAt(++i));
+                continue;
+            }
+            if (quote != 0 && c == quote) {
+                quote = 0;
+                continue;
+            }
+            if (quote != 0) {
+                current.append(c);
                 continue;
             }
             if (c == '"' || c == '\'') {
@@ -74,11 +76,7 @@ public final class McpArgsParser {
                 continue;
             }
             if (Character.isWhitespace(c)) {
-                if (hasToken) {
-                    args.add(current.toString());
-                    current.setLength(0);
-                    hasToken = false;
-                }
+                hasToken = flushArg(args, current, hasToken);
                 continue;
             }
             current.append(c);
@@ -86,9 +84,14 @@ public final class McpArgsParser {
         }
         Checks.isTrue(quote == 0, () -> new McpException(
                 "args 里的引号没有成对；包含空格的参数用引号包住，示例：-y @scope/server \"D:\\my dir\"，或改用 JSON 数组格式。"));
-        if (hasToken) {
-            args.add(current.toString());
-        }
+        flushArg(args, current, hasToken);
         return List.copyOf(args);
+    }
+
+    private static boolean flushArg(List<String> args, StringBuilder current, boolean hasToken) {
+        if (!hasToken) return false;
+        args.add(current.toString());
+        current.setLength(0);
+        return false;
     }
 }

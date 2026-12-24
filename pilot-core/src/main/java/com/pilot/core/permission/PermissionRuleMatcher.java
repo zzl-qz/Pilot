@@ -5,6 +5,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.PermissionRules.Rule;
 import com.pilot.core.util.Urls;
 import com.pilot.kit.util.Copies;
+import lombok.Getter;
 
 import java.net.URI;
 import java.nio.file.InvalidPathException;
@@ -23,6 +24,17 @@ final class PermissionRuleMatcher {
 
     private static final Pattern ACTION_NAME = Pattern.compile("[a-z_]+"); // 浏览器动作前缀格式校验
     private static final List<String> BROWSER_URL_KEYS = List.of("expected_url", "url"); // 浏览器目标地址参数键
+
+    @Getter
+    private static class BrowserSpec {
+        private final String action; // 要求的浏览器动作名（可为空串）
+        private final String site; // 站点或路径匹配规则
+
+        private BrowserSpec(String action, String site) {
+            this.action = action;
+            this.site = site;
+        }
+    }
 
     private PermissionRuleMatcher() {
     }
@@ -107,35 +119,29 @@ final class PermissionRuleMatcher {
 
     static boolean browserMatches(String specifier, ToolCall call) {
         String spec = Copies.trimmed(specifier).toLowerCase(Locale.ROOT);
-        if (spec.isEmpty()) {
-            return false;
-        }
+        if (spec.isEmpty()) return false;
         Map<String, Object> args = call.args() == null ? Map.of() : call.args();
-        String requiredAction = "";
-        String siteSpec = spec;
-        if (!spec.startsWith("http://") && !spec.startsWith("https://")) {
-            int colon = spec.indexOf(':');
-            if (colon > 0 && ACTION_NAME.matcher(spec.substring(0, colon)).matches()) {
-                requiredAction = spec.substring(0, colon);
-                siteSpec = spec.substring(colon + 1).strip();
-            }
-        }
-        if (!requiredAction.isEmpty()) {
-            Object rawAction = args.get("action");
-            String actualAction = rawAction == null ? "" : String.valueOf(rawAction).strip().toLowerCase(Locale.ROOT);
-            if (!requiredAction.equals(actualAction)) {
-                return false;
-            }
-            if (siteSpec.isEmpty()) {
-                return true;
-            }
-        }
+        BrowserSpec parsed = parseBrowserSpec(spec);
+        if (!matchesRequiredAction(parsed.getAction(), args)) return false;
+        if (!parsed.getAction().isEmpty() && parsed.getSite().isEmpty()) return true;
         for (String url : browserUrls(args)) {
-            if (siteMatches(siteSpec, url)) {
-                return true;
-            }
+            if (siteMatches(parsed.getSite(), url)) return true;
         }
         return false;
+    }
+
+    private static BrowserSpec parseBrowserSpec(String spec) {
+        if (spec.startsWith("http://") || spec.startsWith("https://")) return new BrowserSpec("", spec);
+        int colon = spec.indexOf(':');
+        if (colon <= 0 || !ACTION_NAME.matcher(spec.substring(0, colon)).matches()) return new BrowserSpec("", spec);
+        return new BrowserSpec(spec.substring(0, colon), spec.substring(colon + 1).strip());
+    }
+
+    private static boolean matchesRequiredAction(String requiredAction, Map<String, Object> args) {
+        if (requiredAction.isEmpty()) return true;
+        Object rawAction = args.get("action");
+        String actualAction = rawAction == null ? "" : String.valueOf(rawAction).strip().toLowerCase(Locale.ROOT);
+        return requiredAction.equals(actualAction);
     }
 
     /**
@@ -165,16 +171,7 @@ final class PermissionRuleMatcher {
      * 路径通配匹配：{@code *} 不跨目录，{@code **} 跨目录，分隔符统一按 {@code /} 比较
      */
     static boolean globMatches(String specifier, String target) {
-        String raw = target.strip().replace('\\', '/');
-        String normalized = raw;
-        if (!raw.contains("://")) {
-            try {
-                normalized = Path.of(raw).normalize().toString().replace('\\', '/');
-            } catch (InvalidPathException ignored) {
-                // 非法路径字符（如通配符或 URL 片段）保留原始串参与匹配
-                normalized = raw;
-            }
-        }
+        String normalized = normalizeGlobTarget(target.strip().replace('\\', '/'));
         String pattern = specifier.strip().replace('\\', '/');
         while (pattern.startsWith("./")) {
             pattern = pattern.substring(2);
@@ -183,6 +180,16 @@ final class PermissionRuleMatcher {
             normalized = normalized.substring(2);
         }
         return glob(pattern).matcher(normalized).matches();
+    }
+
+    private static String normalizeGlobTarget(String raw) {
+        if (raw.contains("://")) return raw;
+        try {
+            return Path.of(raw).normalize().toString().replace('\\', '/');
+        } catch (InvalidPathException ignored) {
+            // 非法路径字符（如通配符或 URL 片段）保留原始串参与匹配
+            return raw;
+        }
     }
 
     private static boolean siteMatches(String siteSpec, String rawUrl) {
@@ -204,14 +211,12 @@ final class PermissionRuleMatcher {
         if (expectedOrigin != null) {
             return expectedOrigin.equals(origin);
         }
-        if (!siteSpec.contains("://") && !siteSpec.contains("/")) {
-            if (siteSpec.startsWith("*.")) {
-                String base = siteSpec.substring(2);
-                return !base.isEmpty() && (host.equals(base) || host.endsWith("." + base));
-            }
-            return host.equals(siteSpec) || globMatches(siteSpec, host);
+        if (siteSpec.contains("://") || siteSpec.contains("/")) return globMatches(siteSpec, origin);
+        if (siteSpec.startsWith("*.")) {
+            String base = siteSpec.substring(2);
+            return !base.isEmpty() && (host.equals(base) || host.endsWith("." + base));
         }
-        return globMatches(siteSpec, origin);
+        return host.equals(siteSpec) || globMatches(siteSpec, host);
     }
 
     private static List<String> browserUrls(Map<String, Object> args) {
@@ -230,17 +235,7 @@ final class PermissionRuleMatcher {
         for (int i = 0; i < pattern.length(); i++) {
             char ch = pattern.charAt(i);
             if (ch == '*') {
-                if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '*') {
-                    if (i + 2 < pattern.length() && pattern.charAt(i + 2) == '/') {
-                        regex.append("(?:.*/)?");
-                        i += 2;
-                    } else {
-                        regex.append(".*");
-                        i++;
-                    }
-                } else {
-                    regex.append("[^/]*");
-                }
+                i = appendGlobWildcard(pattern, i, regex);
             } else if (ch == '?') {
                 regex.append('.');
             } else if ("\\.[]{}()+-^$|".indexOf(ch) >= 0) {
@@ -250,5 +245,18 @@ final class PermissionRuleMatcher {
             }
         }
         return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    private static int appendGlobWildcard(String pattern, int index, StringBuilder regex) {
+        if (index + 1 >= pattern.length() || pattern.charAt(index + 1) != '*') {
+            regex.append("[^/]*");
+            return index;
+        }
+        if (index + 2 < pattern.length() && pattern.charAt(index + 2) == '/') {
+            regex.append("(?:.*/)?");
+            return index + 2;
+        }
+        regex.append(".*");
+        return index + 1;
     }
 }

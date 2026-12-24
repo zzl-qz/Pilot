@@ -64,17 +64,17 @@ final class LocalCodeCheckerJvmSupport {
                 && (target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".kt")
                         || target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".kts"));
         String baseTask = kotlinTarget ? "compileTestKotlin" : "compileTestJava";
-        String task = baseTask;
-        if (!moduleDir.equals(rootDir) && moduleDir.startsWith(rootDir)) {
-            String rel = rootDir.relativize(moduleDir).toString().replace('\\', '/');
-            if (!rel.isBlank()) {
-                task = ":" + rel.replace('/', ':') + ":" + baseTask;
-            }
-        }
+        String task = resolveGradleTask(rootDir, moduleDir, baseTask);
         List<String> args = List.of(task, "--console=plain");
         List<String> cmd = wrapper != null ? LocalCodeCheckerProcess.buildWrapperCommand(wrapper, args)
                 : LocalCodeCheckerProcess.buildPathCommand("gradle", args, customRunner);
         return new CheckPlan(Kind.GRADLE, "gradle", rootDir, cmd, LocalCodeCheckerProcess.BUILD_TIMEOUT_SECONDS);
+    }
+
+    private static String resolveGradleTask(Path rootDir, Path moduleDir, String baseTask) {
+        if (moduleDir.equals(rootDir) || !moduleDir.startsWith(rootDir)) return baseTask;
+        String rel = rootDir.relativize(moduleDir).toString().replace('\\', '/');
+        return rel.isBlank() ? baseTask : ":" + rel.replace('/', ':') + ":" + baseTask;
     }
 
     /**
@@ -161,17 +161,18 @@ final class LocalCodeCheckerJvmSupport {
     static Path findAncestorWithAny(Path workspace, Path startDir, List<String> fileNames) {
         Path cursor = startDir;
         while (cursor != null && cursor.startsWith(workspace)) {
-            for (String fileName : fileNames) {
-                if (Files.exists(cursor.resolve(fileName))) {
-                    return cursor;
-                }
-            }
-            if (cursor.equals(workspace)) {
-                break;
-            }
+            if (hasAnyFile(cursor, fileNames)) return cursor;
+            if (cursor.equals(workspace)) break;
             cursor = cursor.getParent();
         }
         return null;
+    }
+
+    private static boolean hasAnyFile(Path dir, List<String> fileNames) {
+        for (String fileName : fileNames) {
+            if (Files.exists(dir.resolve(fileName))) return true;
+        }
+        return false;
     }
 
     /**
@@ -194,40 +195,24 @@ final class LocalCodeCheckerJvmSupport {
     }
 
     private static boolean pomDeclaresModule(Path pomFile, Path pomDir, Path childDir) {
-        try {
-            if (!Files.isRegularFile(pomFile) || Files.size(pomFile) > MAX_BUILD_CONFIG_BYTES) {
-                return false;
-            }
-            String xml = JavaSyntaxChecker.stripXmlComments(Files.readString(pomFile));
-            int modulesStart = xml.indexOf("<modules>");
-            if (modulesStart < 0) {
-                return false;
-            }
-            Path normalizedChild = childDir.toAbsolutePath().normalize();
-            int pos = modulesStart;
-            while (pos < xml.length()) {
-                int open = xml.indexOf("<module>", pos);
-                if (open < 0) {
-                    break;
-                }
-                int valueStart = open + "<module>".length();
-                int close = xml.indexOf("</module>", valueStart);
-                if (close < 0) {
-                    break;
-                }
-                String declared = xml.substring(valueStart, close).strip().replace('\\', '/');
-                if (!declared.isEmpty()) {
-                    Path candidate = pomDir.resolve(declared).toAbsolutePath().normalize();
-                    if (normalizedChild.equals(candidate) || normalizedChild.startsWith(candidate)) {
-                        return true;
-                    }
-                }
-                pos = close + "</module>".length();
-            }
-            return false;
-        } catch (IOException | RuntimeException ignored) {
-            return false;
+        String xml = readXmlWithoutComments(pomFile);
+        int modulesStart = xml.indexOf("<modules>");
+        if (modulesStart < 0) return false;
+        Path normalizedChild = childDir.toAbsolutePath().normalize();
+        int pos = modulesStart;
+        while (pos < xml.length()) {
+            int open = xml.indexOf("<module>", pos);
+            if (open < 0) break;
+            int valueStart = open + "<module>".length();
+            int close = xml.indexOf("</module>", valueStart);
+            if (close < 0) break;
+            String declared = xml.substring(valueStart, close).strip().replace('\\', '/');
+            pos = close + "</module>".length();
+            if (declared.isEmpty()) continue;
+            Path candidate = pomDir.resolve(declared).toAbsolutePath().normalize();
+            if (normalizedChild.equals(candidate) || normalizedChild.startsWith(candidate)) return true;
         }
+        return false;
     }
 
     private static Path findWrapper(Path rootDir, String fileName) {
@@ -282,27 +267,30 @@ final class LocalCodeCheckerJvmSupport {
             return poms;
         }
         for (int i = 0; i < command.size(); i++) {
-            String tok = command.get(i);
-            String modArg = null;
-            if (("-pl".equals(tok) || "--projects".equals(tok)) && i + 1 < command.size()) {
-                modArg = command.get(i + 1);
-            } else if (tok != null && (tok.startsWith("-pl=") || tok.startsWith("--projects="))) {
-                modArg = tok.substring(tok.indexOf('=') + 1);
-            }
-            if (modArg == null) {
-                continue;
-            }
-            for (String mod : modArg.split(",")) {
-                String clean = mod.strip();
-                if (!clean.isEmpty()) {
-                    Path subPom = directory.resolve(clean).resolve("pom.xml").normalize();
-                    if (subPom.startsWith(directory) && Files.isRegularFile(subPom)) {
-                        poms.add(subPom);
-                    }
-                }
-            }
+            String modArg = extractProjectListArg(command, i);
+            if (modArg != null) addSubmodulePoms(directory, modArg, poms);
         }
         return poms;
+    }
+
+    private static String extractProjectListArg(List<String> command, int index) {
+        String tok = command.get(index);
+        if (("-pl".equals(tok) || "--projects".equals(tok)) && index + 1 < command.size()) {
+            return command.get(index + 1);
+        }
+        if (tok != null && (tok.startsWith("-pl=") || tok.startsWith("--projects="))) {
+            return tok.substring(tok.indexOf('=') + 1);
+        }
+        return null;
+    }
+
+    private static void addSubmodulePoms(Path directory, String modArg, List<Path> poms) {
+        for (String mod : modArg.split(",")) {
+            String clean = mod.strip();
+            if (clean.isEmpty()) continue;
+            Path subPom = directory.resolve(clean).resolve("pom.xml").normalize();
+            if (subPom.startsWith(directory) && Files.isRegularFile(subPom)) poms.add(subPom);
+        }
     }
 
     private static String readXmlWithoutComments(Path pom) {

@@ -218,15 +218,7 @@ public class McpCallTool extends PromptedTool {
         for (JsonNode block : result.path("content")) {
             renderContentBlock(server, block, text, attachments, imageBytes);
         }
-        if (result.has("structuredContent") && !result.path("structuredContent").isNull()
-                && !result.path("structuredContent").isMissingNode()) {
-            String structured = result.path("structuredContent").toString();
-            if (text.isEmpty() && attachments.isEmpty()) {
-                text.append(structured);
-            } else {
-                append(text, "[结构化输出]\n" + structured);
-            }
-        }
+        appendStructuredContent(result, text, attachments);
         if (text.isEmpty() && attachments.isEmpty()) {
             text.append("（工具没有返回内容）");
         }
@@ -270,27 +262,38 @@ public class McpCallTool extends PromptedTool {
         }
     }
 
+    private static void appendStructuredContent(JsonNode result, StringBuilder text, List<Attachment> attachments) {
+        JsonNode node = result.path("structuredContent");
+        if (!result.has("structuredContent") || node.isNull() || node.isMissingNode()) return;
+        String structured = node.toString();
+        if (text.isEmpty() && attachments.isEmpty()) {
+            text.append(structured);
+        } else {
+            append(text, "[结构化输出]\n" + structured);
+        }
+    }
+
     private void renderEmbeddedResource(String server, JsonNode resource, StringBuilder text,
             List<Attachment> attachments, long[] imageBytes) {
         if (resource.has("text")) {
             String uri = resource.path("uri").asString("");
             String prefix = uri.isBlank() ? "" : "[资源 " + uri + "]\n";
             append(text, prefix + resource.path("text").asString(""));
-        } else if (resource.has("blob")) {
-            String mime = resource.path("mimeType").asString("").toLowerCase(Locale.ROOT);
-            if (mime.startsWith("image/")) {
-                String note = saveImageData(server, mime, resource.path("blob").asString(""), attachments, imageBytes);
-                if (note != null) {
-                    append(text, note);
-                }
-            } else {
-                long size = decodedSize(resource.path("blob").asString(""));
-                append(text, "[二进制资源 " + resource.path("uri").asString("")
-                        + (mime.isBlank() ? "" : " (" + mime + ")") + "，约 " + size + " 字节]");
-            }
-        } else {
-            append(text, "[资源 " + resource.path("uri").asString("") + "]");
+            return;
         }
+        if (!resource.has("blob")) {
+            append(text, "[资源 " + resource.path("uri").asString("") + "]");
+            return;
+        }
+        String mime = resource.path("mimeType").asString("").toLowerCase(Locale.ROOT);
+        if (mime.startsWith("image/")) {
+            String note = saveImageData(server, mime, resource.path("blob").asString(""), attachments, imageBytes);
+            if (note != null) append(text, note);
+            return;
+        }
+        long size = decodedSize(resource.path("blob").asString(""));
+        append(text, "[二进制资源 " + resource.path("uri").asString("")
+                + (mime.isBlank() ? "" : " (" + mime + ")") + "，约 " + size + " 字节]");
     }
 
     private static String formatResourceLink(JsonNode block) {

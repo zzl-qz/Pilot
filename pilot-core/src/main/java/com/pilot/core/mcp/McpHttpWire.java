@@ -53,48 +53,48 @@ final class McpHttpWire {
     static JsonNode readSseResponse(InputStream body, long requestId, long deadline, Consumer<String> onEventId,
             Runnable onToolsListChanged, Consumer<JsonNode> onServerRequest) throws IOException {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
-            StringBuilder data = new StringBuilder();
-            long totalBytes = 0;
-            String line;
-            while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-                Checks.isTrue(System.nanoTime() < deadline, () -> new McpException("远程 MCP 流式响应读取超时"));
-                totalBytes += line.length() + 1L;
-                Checks.isTrue(totalBytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("远程 MCP 流式响应超过大小上限"));
-                if (line.isEmpty()) {
-                    JsonNode matched = tryConsumeSseBlock(data.toString(), requestId, onToolsListChanged,
-                            onServerRequest);
-                    data.setLength(0);
-                    if (matched != null) {
-                        return matched;
-                    }
-                    continue;
-                }
-                if (line.startsWith("id:")) {
-                    String idValue = line.substring("id:".length()).strip();
-                    if (!idValue.isEmpty() && !idValue.contains("\0")) {
-                        onEventId.accept(idValue);
-                    }
-                    continue;
-                }
-                if (line.startsWith("data:")) {
-                    if (!data.isEmpty()) {
-                        data.append('\n');
-                    }
-                    String piece = line.substring("data:".length());
-                    if (piece.startsWith(" ")) {
-                        piece = piece.substring(1);
-                    }
-                    data.append(piece);
-                }
-            }
-            if (!data.isEmpty()) {
-                JsonNode matched = tryConsumeSseBlock(data.toString(), requestId, onToolsListChanged, onServerRequest);
-                if (matched != null) {
-                    return matched;
-                }
-            }
+            return readSseLoop(reader, requestId, deadline, onEventId, onToolsListChanged, onServerRequest);
         }
+    }
+
+    private static JsonNode readSseLoop(BufferedReader reader, long requestId, long deadline, Consumer<String> onEventId,
+            Runnable onToolsListChanged, Consumer<JsonNode> onServerRequest) throws IOException {
+        StringBuilder data = new StringBuilder();
+        long totalBytes = 0;
+        String line;
+        while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
+            Checks.isTrue(System.nanoTime() < deadline, () -> new McpException("远程 MCP 流式响应读取超时"));
+            totalBytes += line.length() + 1L;
+            Checks.isTrue(totalBytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("远程 MCP 流式响应超过大小上限"));
+            JsonNode matched = processSseLine(line, data, requestId, onEventId, onToolsListChanged, onServerRequest);
+            if (matched != null) return matched;
+        }
+        JsonNode trailing = flushSseBlock(data, requestId, onToolsListChanged, onServerRequest);
+        if (trailing != null) return trailing;
         throw new McpException("远程 MCP 流式响应提前结束，未收到请求 " + requestId + " 的返回结果");
+    }
+
+    private static JsonNode processSseLine(String line, StringBuilder data, long requestId, Consumer<String> onEventId,
+            Runnable onToolsListChanged, Consumer<JsonNode> onServerRequest) {
+        if (line.isEmpty()) return flushSseBlock(data, requestId, onToolsListChanged, onServerRequest);
+        if (line.startsWith("id:")) {
+            String idValue = line.substring("id:".length()).strip();
+            if (!idValue.isEmpty() && !idValue.contains("\0")) onEventId.accept(idValue);
+            return null;
+        }
+        if (!line.startsWith("data:")) return null;
+        if (!data.isEmpty()) data.append('\n');
+        String piece = line.substring("data:".length());
+        data.append(piece.startsWith(" ") ? piece.substring(1) : piece);
+        return null;
+    }
+
+    private static JsonNode flushSseBlock(StringBuilder data, long requestId, Runnable onToolsListChanged,
+            Consumer<JsonNode> onServerRequest) {
+        if (data.isEmpty()) return null;
+        String payload = data.toString();
+        data.setLength(0);
+        return tryConsumeSseBlock(payload, requestId, onToolsListChanged, onServerRequest);
     }
 
     static JsonNode extractRpcResult(byte[] bytes, long requestId) {
@@ -102,15 +102,13 @@ final class McpHttpWire {
         JsonNode parsed = McpJson.parse(bytes);
         Checks.isTrue(parsed != null && !parsed.isMissingNode(),
                 () -> new McpException("远程 MCP 服务器返回的响应不是合法 JSON-RPC"));
-        if (parsed.isArray()) {
-            for (JsonNode item : parsed) {
-                if (!item.has("method") && item.has("id") && item.path("id").asLong(-1) == requestId) {
-                    return validateAndUnwrap(item);
-                }
+        if (!parsed.isArray()) return validateAndUnwrap(parsed);
+        for (JsonNode item : parsed) {
+            if (!item.has("method") && item.has("id") && item.path("id").asLong(-1) == requestId) {
+                return validateAndUnwrap(item);
             }
-            throw new McpException("远程 MCP 批量响应中未包含请求 " + requestId + " 的结果");
         }
-        return validateAndUnwrap(parsed);
+        throw new McpException("远程 MCP 批量响应中未包含请求 " + requestId + " 的结果");
     }
 
     static JsonNode validateAndUnwrap(JsonNode node) {

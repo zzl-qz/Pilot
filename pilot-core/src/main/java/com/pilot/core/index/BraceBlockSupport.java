@@ -221,21 +221,27 @@ final class BraceBlockSupport {
             cleaned.append(' ');
             return cursor + 1;
         }
-        if (!state.templateExprDepths.isEmpty()) {
-            if (current == '{') {
-                state.templateExprDepths.push(state.templateExprDepths.pop() + 1);
-            } else if (current == '}') {
-                int nested = state.templateExprDepths.pop();
-                if (nested == 0) {
-                    state.activeQuote = '`';
-                    cleaned.append(' ');
-                    return cursor + 1;
-                }
-                state.templateExprDepths.push(nested - 1);
-            }
+        if (!state.templateExprDepths.isEmpty() && handleTemplateBrace(current, state, cleaned)) {
+            return cursor + 1;
         }
         cleaned.append(current);
         return cursor + 1;
+    }
+
+    private static boolean handleTemplateBrace(char current, MaskState state, StringBuilder cleaned) {
+        if (current == '{') {
+            state.templateExprDepths.push(state.templateExprDepths.pop() + 1);
+            return false;
+        }
+        if (current != '}') return false;
+        int nested = state.templateExprDepths.pop();
+        if (nested == 0) {
+            state.activeQuote = '`';
+            cleaned.append(' ');
+            return true;
+        }
+        state.templateExprDepths.push(nested - 1);
+        return false;
     }
 
     private static boolean isRustCharLiteral(String line, int quoteIdx) {

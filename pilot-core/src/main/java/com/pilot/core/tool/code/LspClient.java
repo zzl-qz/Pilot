@@ -231,16 +231,7 @@ public class LspClient implements AutoCloseable {
     public JsonNode codeActions(Path file, String languageId, int startZeroLine, int startZeroChar, int endZeroLine,
         int endZeroChar, String contentOverride) throws IOException {
         syncDocument(file, languageId, contentOverride);
-        List<JsonNode> cached = cachedDiagnostics(file);
-        List<JsonNode> matchingDiags = new ArrayList<>();
-        if (cached != null) {
-            for (JsonNode diag : cached) {
-                int diagLine = diag.path("range").path("start").path("line").asInt(-1);
-                if (diagLine >= startZeroLine - 1 && diagLine <= endZeroLine + 1) {
-                    matchingDiags.add(diag);
-                }
-            }
-        }
+        List<JsonNode> matchingDiags = collectMatchingDiagnostics(cachedDiagnostics(file), startZeroLine, endZeroLine);
         Map<String, Object> range =
             Map.of("start", Map.of("line", Math.max(0, startZeroLine), "character", Math.max(0, startZeroChar)), "end",
                 Map.of("line", Math.max(startZeroLine, endZeroLine), "character", Math.max(0, endZeroChar)));
@@ -250,6 +241,17 @@ public class LspClient implements AutoCloseable {
         params.put("context",
             Map.of("diagnostics", matchingDiags, "only", List.of("quickfix", "source.organizeImports")));
         return request("textDocument/codeAction", params);
+    }
+
+    private static List<JsonNode> collectMatchingDiagnostics(List<JsonNode> cached, int startZeroLine,
+        int endZeroLine) {
+        if (cached == null) return List.of();
+        List<JsonNode> matching = new ArrayList<>();
+        for (JsonNode diag : cached) {
+            int diagLine = diag.path("range").path("start").path("line").asInt(-1);
+            if (diagLine >= startZeroLine - 1 && diagLine <= endZeroLine + 1) matching.add(diag);
+        }
+        return matching;
     }
 
     public JsonNode documentSymbols(Path file, String languageId) throws IOException {

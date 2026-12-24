@@ -46,13 +46,12 @@ class McpClientPool {
      */
     McpClient inspectClient(String clientKey, McpServerConfig config, String extraPath, Path canonicalWorkspace) {
         McpClient cached = clients.get(clientKey);
-        if (cached != null) {
-            if (config == null || !config.usable()) {
-                discard(clientKey, cached);
-            } else if (!cached.matches(config, extraPath) || !cached.matchesWorkspace(canonicalWorkspace)) {
-                // 配置变更后立即关闭旧连接防泄漏，同时保留已停用句柄供状态页展示“配置已变更”
-                cached.close();
-            }
+        if (cached == null) return null;
+        if (config == null || !config.usable()) {
+            discard(clientKey, cached);
+        } else if (!cached.matches(config, extraPath) || !cached.matchesWorkspace(canonicalWorkspace)) {
+            // 配置变更后立即关闭旧连接防泄漏，同时保留已停用句柄供状态页展示“配置已变更”
+            cached.close();
         }
         return clients.get(clientKey);
     }
@@ -73,13 +72,15 @@ class McpClientPool {
      */
     void retireChangedServers(Map<String, McpServerConfig> before, Map<String, McpServerConfig> after) {
         before.forEach((server, config) -> {
-            if (!Objects.equals(config, after.get(server))) {
-                clients.forEach((clientKey, client) -> {
-                    if (clientKey.endsWith("\u0000" + server)) {
-                        discard(clientKey, client);
-                    }
-                });
-            }
+            if (Objects.equals(config, after.get(server))) return;
+            discardServerClients(server);
+        });
+    }
+
+    private void discardServerClients(String server) {
+        String suffix = "\u0000" + server;
+        clients.forEach((clientKey, client) -> {
+            if (clientKey.endsWith(suffix)) discard(clientKey, client);
         });
     }
 
@@ -137,27 +138,32 @@ class McpClientPool {
         McpManager.Selection selected = selector.get();
         validateExpected(selected, expected);
         McpServerConfig config = requireUsable(server, selected.config());
-        McpClient existing = selected.client();
-        if (existing != null && !McpManager.isCurrent(selected)) {
-            if (!allowStart) {
-                existing.close();
-                throw new McpException("MCP 服务器 " + server + " 配置已变更，旧连接已停用；请先用 mcp_tools 重新发现工具后再按新配置启动");
-            }
-            discard(clientKey, existing);
-            existing = null;
-        }
+        McpClient existing = retireStaleClient(server, clientKey, selected, allowStart);
         validateRunningPermission(existing, expected, allowStart);
-        if (existing != null && existing.running()) {
-            return existing;
-        }
-        if (existing != null) {
-            if (existing.crashed()) {
-                existing.closeCrashed();
-            } else {
-                existing.close();
-            }
-        }
+        if (existing != null && existing.running()) return existing;
+        closeInactiveClient(existing);
         return startClient(workspace, server, clientKey, selected, config, selector, onStarted);
+    }
+
+    private McpClient retireStaleClient(String server, String clientKey, McpManager.Selection selected,
+            boolean allowStart) {
+        McpClient existing = selected.client();
+        if (existing == null || McpManager.isCurrent(selected)) return existing;
+        if (!allowStart) {
+            existing.close();
+            throw new McpException("MCP 服务器 " + server + " 配置已变更，旧连接已停用；请先用 mcp_tools 重新发现工具后再按新配置启动");
+        }
+        discard(clientKey, existing);
+        return null;
+    }
+
+    private static void closeInactiveClient(McpClient existing) {
+        if (existing == null) return;
+        if (existing.crashed()) {
+            existing.closeCrashed();
+        } else {
+            existing.close();
+        }
     }
 
     private void validateRunningPermission(McpClient existing, McpManager.Selection expected, boolean allowStart) {

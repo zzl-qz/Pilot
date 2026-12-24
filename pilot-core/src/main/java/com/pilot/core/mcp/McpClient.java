@@ -153,17 +153,7 @@ class McpClient implements AutoCloseable {
             JsonNode result = request("tools/list", params, remainingDuration(deadline));
             bytes += mapper.writeValueAsBytes(result).length;
             Checks.isTrue(bytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 工具发现累计数据超过大小上限，未缓存不完整列表"));
-            for (JsonNode item : result.path("tools")) {
-                Checks.isTrue(all.size() < 1000, () -> new McpException("MCP 工具数量超过上限（1000），未缓存不完整列表"));
-                String toolName = item.path("name").asString("");
-                if (toolName.isBlank()) {
-                    continue;
-                }
-                boolean readOnly = item.path("annotations").path("readOnlyHint").asBoolean(false);
-                McpToolInfo.UiMeta ui = McpToolInfo.UiMeta.fromToolMeta(item.path("_meta"));
-                all.add(new McpToolInfo(toolName, item.path("description").asString(""), item.path("inputSchema"),
-                        readOnly, item.path("annotations"), ui));
-            }
+            appendToolPage(result.path("tools"), all);
             cursor = result.path("nextCursor").asString("");
             if (cursor.isBlank()) {
                 List<McpToolInfo> discovered = List.copyOf(all);
@@ -177,6 +167,18 @@ class McpClient implements AutoCloseable {
             Checks.isTrue(cursors.add(cursor), () -> new McpException("MCP 工具分页游标重复，未缓存不完整列表"));
         }
         throw new McpException("MCP 工具分页超过上限，未缓存不完整列表");
+    }
+
+    private static void appendToolPage(JsonNode toolsNode, List<McpToolInfo> all) {
+        for (JsonNode item : toolsNode) {
+            Checks.isTrue(all.size() < 1000, () -> new McpException("MCP 工具数量超过上限（1000），未缓存不完整列表"));
+            String toolName = item.path("name").asString("");
+            if (toolName.isBlank()) continue;
+            boolean readOnly = item.path("annotations").path("readOnlyHint").asBoolean(false);
+            McpToolInfo.UiMeta ui = McpToolInfo.UiMeta.fromToolMeta(item.path("_meta"));
+            all.add(new McpToolInfo(toolName, item.path("description").asString(""), item.path("inputSchema"),
+                    readOnly, item.path("annotations"), ui));
+        }
     }
 
     JsonNode call(String tool, Map<String, Object> arguments, Duration timeout) {
@@ -276,12 +278,7 @@ class McpClient implements AutoCloseable {
             JsonNode result = request(method, params, remainingDuration(deadline));
             bytes += mapper.writeValueAsBytes(result).length;
             Checks.isTrue(bytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP " + method + " 累计数据超过大小上限"));
-            for (JsonNode item : result.path(arrayField)) {
-                if (items.size() >= 1000) {
-                    return List.copyOf(items);
-                }
-                items.add(item);
-            }
+            if (appendLimitedItems(result.path(arrayField), items)) return List.copyOf(items);
             cursor = result.path("nextCursor").asString("");
             if (cursor.isBlank()) {
                 return List.copyOf(items);
@@ -291,25 +288,36 @@ class McpClient implements AutoCloseable {
         return List.copyOf(items);
     }
 
+    private static boolean appendLimitedItems(JsonNode arrayNode, List<JsonNode> items) {
+        for (JsonNode item : arrayNode) {
+            if (items.size() >= 1000) return true;
+            items.add(item);
+        }
+        return false;
+    }
+
     private JsonNode request(String method, Map<String, Object> params, Duration timeout) {
         long deadline = deadline(timeout);
         Checks.isTrue(slots.tryAcquire(), () -> new McpException("MCP 并发请求已达上限，尚未发送本次请求"));
         long id = ids.getAndIncrement();
         try {
             McpHttpTransport remote = httpTransport;
-            if (remote != null) {
-                AtomicBoolean dispatched = new AtomicBoolean();
-                try {
-                    return remote.request(id, method, params, deadline, dispatched);
-                } catch (McpException failure) {
-                    throw outcome(failure, method, dispatched.get());
-                }
-            }
+            if (remote != null) return requestRemote(remote, id, method, params, deadline);
             McpStdioTransport stdio = stdioTransport;
             Checks.isNotNull(stdio, () -> new McpException("MCP 服务器 " + name + " 未运行"));
             return stdio.request(id, method, params, deadline);
         } finally {
             slots.release();
+        }
+    }
+
+    private static JsonNode requestRemote(McpHttpTransport remote, long id, String method, Map<String, Object> params,
+            long deadline) {
+        AtomicBoolean dispatched = new AtomicBoolean();
+        try {
+            return remote.request(id, method, params, deadline, dispatched);
+        } catch (McpException failure) {
+            throw outcome(failure, method, dispatched.get());
         }
     }
 

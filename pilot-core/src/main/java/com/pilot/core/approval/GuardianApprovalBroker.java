@@ -155,13 +155,9 @@ public class GuardianApprovalBroker implements ApprovalBroker {
      */
     @Override
     public String takeRejectionReason(String callId) {
-        if (callId != null && !callId.isBlank()) {
-            String guardianReason = guardianDenialReasons.remove(callId);
-            if (guardianReason != null) {
-                return guardianReason;
-            }
-        }
-        return delegate.takeRejectionReason(callId);
+        if (callId == null || callId.isBlank()) return delegate.takeRejectionReason(callId);
+        String guardianReason = guardianDenialReasons.remove(callId);
+        return guardianReason != null ? guardianReason : delegate.takeRejectionReason(callId);
     }
 
     @Override

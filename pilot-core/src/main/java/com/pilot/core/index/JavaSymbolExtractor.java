@@ -169,11 +169,9 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
             if (semiOffset >= 0) {
                 return false;
             }
-            if (i > lineIndex) {
-                // 续行出现 lambda 箭头或下一条类型声明说明当前行并非方法头
-                if (line.contains("->") || TYPE_PATTERN.matcher(line).find()) {
-                    return false;
-                }
+            // 续行出现 lambda 箭头或下一条类型声明说明当前行并非方法头
+            if (i > lineIndex && (line.contains("->") || TYPE_PATTERN.matcher(line).find())) {
+                return false;
             }
         }
         return false;
