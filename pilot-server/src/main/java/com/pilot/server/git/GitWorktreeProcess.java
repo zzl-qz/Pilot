@@ -18,10 +18,12 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.kit.util.Checks;
 
 import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Git worktree 底层命令执行、仓库探测、临时索引与路径安全校验工具。
  */
+@Slf4j
 final class GitWorktreeProcess {
 
     private static final int PATHSPEC_BATCH_SIZE = 100; // 单批 git pathspec 参数上限
@@ -137,7 +139,8 @@ final class GitWorktreeProcess {
     private static void writeProcessInput(Process child, String input) {
         try (var stream = child.getOutputStream()) {
             if (input != null) stream.write(input.getBytes(StandardCharsets.UTF_8));
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            log.debug("向 git 子进程写入标准输入失败（子进程可能已提前退出）：{}", e.getMessage());
         }
     }
 
@@ -145,7 +148,8 @@ final class GitWorktreeProcess {
         if (output == null) return;
         try {
             Files.deleteIfExists(output);
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            log.debug("清理 git 临时输出文件 {} 失败：{}", output, e.getMessage());
         }
     }
 
@@ -216,7 +220,8 @@ final class GitWorktreeProcess {
         try {
             Files.deleteIfExists(index);
             Files.deleteIfExists(Path.of(index + ".lock"));
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            log.debug("清理临时 git 索引 {} 失败：{}", index, e.getMessage());
         }
     }
 

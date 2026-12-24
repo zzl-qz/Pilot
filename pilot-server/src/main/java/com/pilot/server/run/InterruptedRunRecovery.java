@@ -246,7 +246,8 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         if (snapshots == null) return;
         try {
             snapshots.recoverInterruptedRun(runId);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            log.warn("恢复中断运行 {} 的文件快照失败，将继续收敛会话状态：{}", runId, e.getMessage());
         }
     }
 

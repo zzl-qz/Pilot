@@ -332,7 +332,8 @@ final class GitWorktreeHandoff {
             try {
                 // 原来没有普通文件时记空值，便于撤掉刚创建的文件。
                 backup.put(target, Files.isRegularFile(target) ? Files.readAllBytes(target) : null);
-            } catch (IOException ignored) {
+            } catch (IOException e) {
+                log.warn("三方合并前备份目标文件失败（path={}）：{}", target, e.getMessage());
             }
         }
         return backup;
@@ -354,7 +355,8 @@ final class GitWorktreeHandoff {
             Path parent = target.getParent();
             if (parent != null) Files.createDirectories(parent);
             Files.write(target, content);
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            log.warn("三方合并失败后回滚恢复目标文件失败（path={}）：{}", target, e.getMessage());
         }
     }
 

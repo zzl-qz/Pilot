@@ -16,12 +16,12 @@ import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 import org.yaml.snakeyaml.DumperOptions;
-import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.representer.Representer;
 
 import com.pilot.core.util.FileTrees;
+import com.pilot.core.util.Frontmatter;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
@@ -33,6 +33,8 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 public class SelectorStore {
+
+    static final long MAX_SELECTOR_BYTES = 256L * 1024; // 单个选择器 YAML 文件大小上限（256 KB）
 
     private final Path userRoot; // 用户级选择器持久化根目录
 
@@ -138,21 +140,27 @@ public class SelectorStore {
     /** 按文件名顺序读取，同一目录存在同名规则时结果也可预期。 */
     private static void loadDir(Path dir, String source, Map<String, SelectorDefinition> target) {
         if (dir == null || !Files.isDirectory(dir)) return;
-        Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
         try (Stream<Path> stream = Files.list(dir)) {
             for (Path file : stream.filter(Files::isRegularFile).sorted().toList()) {
-                loadSelectorFile(yaml, file, source, target);
+                loadSelectorFile(file, source, target);
             }
         } catch (IOException e) {
             log.debug("读取选择器目录 {} 失败: {}", dir, e.getMessage());
         }
     }
 
-    /** 一份配置读坏了就单独记录，继续加载目录里其他规则。 */
-    private static void loadSelectorFile(Yaml yaml, Path file, String source, Map<String, SelectorDefinition> target) {
+    /** 一份配置读坏或超限时单独记录并跳过，继续加载目录里其他规则。 */
+    private static void loadSelectorFile(Path file, String source, Map<String, SelectorDefinition> target) {
         String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
         if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) return;
         try {
+            // 先查磁盘大小再读入内存，并限制别名展开与嵌套深度，防止恶意 YAML 拖垮解析器。
+            long size = Files.size(file);
+            if (size > MAX_SELECTOR_BYTES) {
+                log.warn("跳过超大选择器配置 {}（{} 字节，上限 {} 字节）", file, size, MAX_SELECTOR_BYTES);
+                return;
+            }
+            Yaml yaml = new Yaml(new SafeConstructor(Frontmatter.loaderOptions((int)MAX_SELECTOR_BYTES)));
             SelectorDefinition parsed =
                 parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
             if (parsed == null) return;

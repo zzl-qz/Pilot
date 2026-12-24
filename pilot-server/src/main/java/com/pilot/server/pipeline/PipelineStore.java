@@ -18,12 +18,12 @@ import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 import org.yaml.snakeyaml.DumperOptions;
-import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.representer.Representer;
 
 import com.pilot.core.util.FileTrees;
+import com.pilot.core.util.Frontmatter;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
@@ -37,6 +37,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class PipelineStore {
 
+    static final long MAX_PIPELINE_BYTES = 256L * 1024; // 单个流水线 YAML 文件大小上限（256 KB）
     private static final Set<String> BUILTIN_NAMES =
         builtins().stream().map(PipelineDefinition::name).collect(Collectors.toUnmodifiableSet()); // 受保护的内置流水线名称集合
 
@@ -142,21 +143,27 @@ public class PipelineStore {
     /** 目录里的文件按名字排序，多个文件写了同一个流水线名时，后读到的生效。 */
     private static void loadDir(Path dir, String source, Map<String, PipelineDefinition> target) {
         if (dir == null || !Files.isDirectory(dir)) return;
-        Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
         try (Stream<Path> stream = Files.list(dir)) {
             for (Path file : stream.filter(Files::isRegularFile).sorted().toList()) {
-                loadPipelineFile(yaml, file, source, target);
+                loadPipelineFile(file, source, target);
             }
         } catch (IOException e) {
             log.debug("读取流水线目录 {} 失败: {}", dir, e.getMessage());
         }
     }
 
-    /** 单个文件损坏只跳过这一份，其余模板仍然可用。 */
-    private static void loadPipelineFile(Yaml yaml, Path file, String source, Map<String, PipelineDefinition> target) {
+    /** 单个文件损坏或超限时只跳过这一份，其余模板仍然可用。 */
+    private static void loadPipelineFile(Path file, String source, Map<String, PipelineDefinition> target) {
         String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
         if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) return;
         try {
+            // 先查磁盘大小再读入内存，并限制别名展开与嵌套深度，防止恶意 YAML 拖垮解析器。
+            long size = Files.size(file);
+            if (size > MAX_PIPELINE_BYTES) {
+                log.warn("跳过超大流水线配置文件 {}（{} 字节，上限 {} 字节）", file, size, MAX_PIPELINE_BYTES);
+                return;
+            }
+            Yaml yaml = new Yaml(new SafeConstructor(Frontmatter.loaderOptions((int)MAX_PIPELINE_BYTES)));
             PipelineDefinition parsed =
                 parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
             if (parsed == null) return;

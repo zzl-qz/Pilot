@@ -29,6 +29,7 @@ import com.pilot.server.run.RunRegistry;
 import com.pilot.server.store.PilotDataDir;
 
 import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 按 Codex / Cursor 的方式开一个平行检出：从选定分支的当前提交建立独立 worktree，
@@ -37,6 +38,7 @@ import lombok.Getter;
  * <p>不负责把一个子任务的提交自动交给下一个子任务。
  */
 @Component
+@Slf4j
 public class GitWorktrees {
 
     private final GitWorktreeRegistry store; // worktree 登记与目录存储
@@ -112,7 +114,8 @@ public class GitWorktrees {
         if (added.getExit() != 0) {
             try {
                 FileTrees.delete(destination);
-            } catch (IOException ignored) {
+            } catch (IOException cleanupError) {
+                log.debug("创建 worktree 失败后清理残留目录 {} 失败：{}", destination, cleanupError.getMessage());
             }
             throw new IllegalArgumentException("创建 worktree 失败：" + added.getOutput().strip());
         }

@@ -28,7 +28,7 @@
             <groupId>org.apache.pdfbox</groupId>
             <artifactId>pdfbox</artifactId>
         </dependency>
-        <!-- pilot-server 自身使用 @Slf4j / @RequiredArgsConstructor 等注解，编译期需要 Lombok 处理器。 -->
+        <!-- pilot-server 自身使用 @Getter / @Setter / @Slf4j 等注解，编译期需要 Lombok 处理器。 -->
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>

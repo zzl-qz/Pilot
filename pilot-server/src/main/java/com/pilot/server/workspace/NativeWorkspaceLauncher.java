@@ -5,8 +5,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 import com.pilot.core.exec.ProcessSupport;
@@ -87,7 +89,12 @@ final class NativeWorkspaceLauncher {
         try {
             String decoded = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS));
             return WHITESPACE_RUN.matcher(decoded).replaceAll(" ").strip();
-        } catch (Exception ignored) {
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            stderrTask.cancel(true);
+            return "";
+        } catch (ExecutionException | TimeoutException | RuntimeException ignored) {
+            // 仅作失败附加诊断，超时或读取异常时取消任务并返回空摘要
             stderrTask.cancel(true);
             return "";
         }

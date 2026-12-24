@@ -321,11 +321,11 @@ class AgentRunServiceLifecycle {
         state.getExecutor().shutdownNow();
         try {
             if (!state.getExecutor().awaitTermination(5, TimeUnit.SECONDS)) {
-                log.warn("AgentRunService worker pool did not terminate within 5s");
+                log.warn("AgentRunService 工作线程池在 5 秒内未能完全停止");
             }
         } catch (InterruptedException interruptError) {
             Thread.currentThread().interrupt();
-            log.warn("Interrupted while waiting for AgentRunService worker shutdown", interruptError);
+            log.warn("等待 AgentRunService 工作线程池停止时被中断", interruptError);
         } finally {
             if (state.getPreparation() != null) {
                 state.getPreparation().closeFallbackServiceHarness();

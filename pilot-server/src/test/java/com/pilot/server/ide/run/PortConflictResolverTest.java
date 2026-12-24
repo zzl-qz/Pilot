@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -79,5 +80,55 @@ class PortConflictResolverTest {
         assertEquals("java.exe", res.processName());
         assertTrue(executed.stream().anyMatch(c -> c.equals(List.of("taskkill", "/PID", "15420", "/T", "/F"))));
         assertThrows(IllegalArgumentException.class, () -> winResolver.releasePort(80));
+    }
+
+    @Test
+    void linuxFallsBackToSsWhenLsofIsUnavailableOrEmpty() {
+        List<List<String>> executed = new ArrayList<>();
+        // 精简 Linux 容器缺少 lsof 抛出 IOException 时，应自动降级到 ss -ltnp
+        PortConflictResolver missingLsof = new PortConflictResolver(cmd -> {
+            executed.add(cmd);
+            if ("lsof".equals(cmd.get(0))) {
+                throw new IOException("Cannot run program \"lsof\": No such file or directory");
+            }
+            if ("ss".equals(cmd.get(0))) {
+                return new PortConflictResolver.CommandOutput(0, """
+                    State   Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+                    LISTEN  0      128    0.0.0.0:8080       0.0.0.0:*         users:(("java",pid=5310,fd=14))
+                    """);
+            }
+            return new PortConflictResolver.CommandOutput(0, "");
+        }, false, true, 9999L);
+
+        Optional<PortConflictResolver.PortOccupant> occupant = missingLsof.inspectPort(8080);
+        assertTrue(occupant.isPresent());
+        assertEquals(5310L, occupant.get().pid());
+        assertEquals("java", occupant.get().processName());
+        assertFalse(occupant.get().selfProcess());
+        assertTrue(executed.contains(List.of("ss", "-ltnp", "sport", "=", ":8080")));
+
+        // lsof 退出非零时，Linux 仍应降级到 ss 并兼容 IPv6 监听与自身 PID 保护
+        PortConflictResolver emptyLsof = new PortConflictResolver(cmd -> {
+            if ("lsof".equals(cmd.get(0))) {
+                return new PortConflictResolver.CommandOutput(1, "");
+            }
+            return new PortConflictResolver.CommandOutput(0,
+                "LISTEN 0 128 [::]:3000 [::]:* users:((\"node\",pid=9999,fd=21))\n");
+        }, false, true, 9999L);
+
+        PortConflictResolver.PortReleaseResult refused = emptyLsof.releasePort(3000);
+        assertFalse(refused.released());
+        assertEquals(9999L, refused.pid());
+        assertEquals("node", refused.processName());
+        assertTrue(refused.message().contains("受保护进程"));
+
+        // 非 Linux（如 macOS）lsof 未查到监听时不额外调用 ss
+        List<List<String>> macCommands = new ArrayList<>();
+        PortConflictResolver macResolver = new PortConflictResolver(cmd -> {
+            macCommands.add(cmd);
+            return new PortConflictResolver.CommandOutput(1, "");
+        }, false, false, 9999L);
+        assertEquals(Optional.empty(), macResolver.inspectPort(8080));
+        assertTrue(macCommands.stream().noneMatch(c -> "ss".equals(c.get(0))));
     }
 }

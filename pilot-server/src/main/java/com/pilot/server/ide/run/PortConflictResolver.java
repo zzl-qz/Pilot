@@ -19,7 +19,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 跨平台本机端口占用探测与安全释放服务（macOS / Linux 使用 lsof，Windows 使用 netstat + taskkill），
+ * 跨平台本机端口占用探测与安全释放服务（macOS / Linux 优先 lsof、Linux 缺 lsof 时降级 ss，Windows 使用 netstat + taskkill），
  * 并提供多框架启动日志端口冲突提取，支持在控制台一键释放冲突端口并重启。
  */
 @Service
@@ -39,6 +39,7 @@ public class PortConflictResolver {
         Pattern.compile("Port\\s+(\\d{2,5})\\s+is\\s+(?:already\\s+)?in\\s+use", Pattern.CASE_INSENSITIVE); // Vite 冲突模式
     private static final List<Pattern> CONFLICT_PATTERNS =
         List.of(SPRING_PORT_CONFLICT, VITE_PORT_IN_USE, EADDRINUSE_PORT); // 端口冲突日志按优先级匹配的正则集合
+    private static final Pattern LINUX_SS_USER = Pattern.compile("\"([^\"]+)\",pid=(\\d+)"); // Linux ss 进程名与 PID 匹配模式
     private static final Pattern WIN_NETSTAT_LINE =
         Pattern.compile("^\\s*TCP\\s+\\S+:(\\d{1,5})\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$", Pattern.CASE_INSENSITIVE); // Windows netstat 监听行
     private static final Pattern LINE_BREAK = Pattern.compile("\\R"); // 跨平台换行拆分
@@ -67,20 +68,28 @@ public class PortConflictResolver {
 
     private final CommandRunner runner; // 系统命令执行器（单测可替换）
     private final boolean windows; // 当前是否按 Windows 协议执行
+    private final boolean linux; // 当前是否为 Linux 平台（无 lsof 时降级 ss）
     private final long selfPid; // Pilot 自身进程 PID（受保护禁止自杀）
     private final boolean allowNativeFfm; // 是否优先走本机 FFM 探测通道
 
     public PortConflictResolver() {
-        this(PortConflictResolver::execSystemCommand, HostOs.isWindows(), ProcessHandle.current().pid(), true);
+        this(PortConflictResolver::execSystemCommand, HostOs.isWindows(), HostOs.isLinux(),
+            ProcessHandle.current().pid(), true);
     }
 
     PortConflictResolver(CommandRunner runner, boolean windows, long selfPid) {
-        this(runner, windows, selfPid, false);
+        this(runner, windows, !windows && HostOs.isLinux(), selfPid, false);
     }
 
-    private PortConflictResolver(CommandRunner runner, boolean windows, long selfPid, boolean allowNativeFfm) {
+    PortConflictResolver(CommandRunner runner, boolean windows, boolean linux, long selfPid) {
+        this(runner, windows, linux, selfPid, false);
+    }
+
+    private PortConflictResolver(CommandRunner runner, boolean windows, boolean linux, long selfPid,
+        boolean allowNativeFfm) {
         this.runner = Checks.isNotNull(runner, "runner 不能为空");
         this.windows = windows;
+        this.linux = linux;
         this.selfPid = selfPid;
         this.allowNativeFfm = allowNativeFfm;
     }
@@ -177,13 +186,53 @@ public class PortConflictResolver {
             "终止进程 PID=" + occupant.pid() + " 失败，请手动关闭后重试"));
     }
 
-    /** 只看正在监听的 TCP 端口，已经建立的连接不算占用者。 */
+    /** 只看正在监听的 TCP 端口，已经建立的连接不算占用者；Linux 缺 lsof 或未查到时降级用 ss。 */
     private Optional<PortOccupant> inspectPosixPort(int port) throws IOException {
+        IOException lsofError = null;
+        try {
+            Optional<PortOccupant> occupant = inspectPosixLsof(port);
+            if (occupant.isPresent()) return occupant;
+        } catch (IOException error) {
+            if (!linux) throw error;
+            lsofError = error;
+            log.debug("Linux 执行 lsof 探测端口 {} 失败，降级使用 ss：{}", port, error.getMessage());
+        }
+        return linux ? inspectLinuxSsPort(port, lsofError) : Optional.empty();
+    }
+
+    private Optional<PortOccupant> inspectPosixLsof(int port) throws IOException {
         CommandOutput out = runner.run(List.of("lsof", "-nP", "-iTCP:" + port, "-sTCP:LISTEN", "-F", "pc"));
-        if (out.getExitCode() != 0 || out.getStdout().isBlank()) {
+        if (out.getExitCode() != 0 || out.getStdout().isBlank()) return Optional.empty();
+        return parsePosixLsof(port, out.getStdout(), selfPid);
+    }
+
+    /** 精简 Linux 容器可能未安装 lsof，降级用 ss -ltnp 查询监听进程。 */
+    private Optional<PortOccupant> inspectLinuxSsPort(int port, IOException lsofError) throws IOException {
+        try {
+            CommandOutput out = runner.run(List.of("ss", "-ltnp", "sport", "=", ":" + port));
+            if (out.getExitCode() != 0 || out.getStdout().isBlank()) return Optional.empty();
+            return parseLinuxSs(port, out.getStdout(), selfPid);
+        } catch (IOException ssError) {
+            if (lsofError != null) {
+                ssError.addSuppressed(lsofError);
+                throw ssError;
+            }
+            log.debug("Linux 降级执行 ss 探测端口 {} 失败：{}", port, ssError.getMessage());
             return Optional.empty();
         }
-        return parsePosixLsof(port, out.getStdout(), selfPid);
+    }
+
+    /** 解析 Linux ss -ltnp 输出中的 users:(("proc",pid=123,...)) 片段，取首个有效监听进程。 */
+    static Optional<PortOccupant> parseLinuxSs(int port, String output, long selfPid) {
+        if (output == null || output.isBlank()) return Optional.empty();
+        Matcher matcher = LINUX_SS_USER.matcher(output);
+        while (matcher.find()) {
+            long pid = parsePidOrNegative(matcher.group(2));
+            if (pid <= 0) continue;
+            String name = matcher.group(1).strip();
+            return Optional.of(new PortOccupant(port, pid, name.isEmpty() ? "unknown" : name, pid == selfPid));
+        }
+        return Optional.empty();
     }
 
     /** lsof 用 p 行给出进程号、c 行给出名称，取第一组能识别的结果。 */

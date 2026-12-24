@@ -26,10 +26,12 @@ import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 
 import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Shadow Git 底层支撑：动态排除扫描、受控子进程执行与 NUL 分隔路径编解码。
  */
+@Slf4j
 final class ShadowGitSupport {
 
     static final long MAX_SNAPSHOT_BYTES = 8L * 1024 * 1024;
@@ -299,7 +301,8 @@ final class ShadowGitSupport {
         }
         try {
             Files.deleteIfExists(file);
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            log.debug("清理影子仓库临时文件 {} 失败：{}", file, e.getMessage());
         }
     }
 
