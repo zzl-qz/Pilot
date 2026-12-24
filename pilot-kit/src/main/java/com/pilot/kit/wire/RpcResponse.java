@@ -6,7 +6,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * JSON-RPC 2.0 响应信封
+ * JSON-RPC 2.0 响应信封；关闭 isGetter 序列化，防止 isError() 被 Jackson 误序列化成多余的 error: false 字段
  */
 @Getter
 @Setter

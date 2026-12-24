@@ -14,7 +14,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Gemini GenerateContent 请求体编码器（消息交替合并、工具声明与思考配置映射）
+ * Gemini 请求体拼装工具：把通用对话历史翻译成 Gemini 要求的 user/model 交替结构、
+ * 顶层 systemInstruction、清洗后的工具声明以及不同代际模型的思考配置
  */
 final class GeminiRequestEncoder {
 
@@ -22,17 +23,17 @@ final class GeminiRequestEncoder {
     }
 
     /**
-     * 将协议无关的 WireRequest 编码为 Gemini 请求体 Map
+     * 把通用 WireRequest 编码成 Gemini GenerateContent 的顶层 JSON Map
      */
     static Map<String, Object> encodeBody(WireRequest request) {
         Map<String, Object> payload = new LinkedHashMap<>();
         List<Map<String, Object>> contents = new ArrayList<>();
         StringBuilder systemInstruction = new StringBuilder();
-        Map<String, String> toolNamesByCallId = new HashMap<>();
-        List<Map<String, Object>> pendingToolResponses = new ArrayList<>();
-        boolean inLeadingSystem = true;
+        Map<String, String> toolNamesByCallId = new HashMap<>(); // 记录 callId -> 工具名，供后面的 tool 结果反查
+        List<Map<String, Object>> pendingToolResponses = new ArrayList<>(); // 暂存连续多条工具结果，后面合并成一条 user 消息
+        boolean inLeadingSystem = true; // 是否还在对话最开头的 system 段
 
-        // 顺序编码消息，保持 Gemini user/model 交替结构与头部 systemInstruction 不变
+        // 1. 按顺序扫一遍消息：开头 system 进顶层指令，连续工具结果先攒着，其余按 user/model 交替追加
         for (WireMessage msg : request.getMessages()) {
             String role = msg.getRole() == null ? "user" : msg.getRole();
 
@@ -47,6 +48,7 @@ final class GeminiRequestEncoder {
                 continue;
             }
 
+            // 遇到普通 user/assistant 消息前，先把前面攒下来的工具结果刷成一条 user 轮次
             flushPendingToolResponses(contents, pendingToolResponses);
             if ("assistant".equals(role)) {
                 appendAssistantMessage(msg, toolNamesByCallId, contents);
@@ -54,9 +56,10 @@ final class GeminiRequestEncoder {
                 appendUserMessage(msg, contents);
             }
         }
+        // 循环结束后如果末尾还有没刷出去的工具结果，补刷一次
         flushPendingToolResponses(contents, pendingToolResponses);
 
-        // 组装顶层 systemInstruction、contents、generationConfig 与 tools
+        // 2. 组装顶层 systemInstruction、contents、generationConfig 和 tools
         if (!systemInstruction.isEmpty()) {
             payload.put("systemInstruction",
                     Map.of("parts", List.of(Map.of("text", systemInstruction.toString()))));
@@ -70,23 +73,32 @@ final class GeminiRequestEncoder {
         return payload;
     }
 
+    /**
+     * 处理 system 消息：只有对话最开头的才进顶层 systemInstruction，中途插入的降级成普通 user 文本，
+     * 避免动态提示改写顶层指令把 Gemini 的隐式前缀缓存打穿
+     */
     private static void handleSystemMessage(WireMessage msg, boolean inLeadingSystem,
                                             StringBuilder systemInstruction,
                                             List<Map<String, Object>> contents,
                                             List<Map<String, Object>> pendingToolResponses) {
         String content = msg.getContent();
         if (content == null || content.isBlank()) return;
-        // 仅头部 system 进顶层 systemInstruction；运行中途遗留的 system 降级为尾部 user part，
-        // 避免动态内容改写顶层指令导致 Gemini 隐式前缀缓存失效
+
+        // 已经离开开头段了，说明是运行中途塞进来的提醒，作为 user 文本追加到尾部
         if (!inLeadingSystem) {
             flushPendingToolResponses(contents, pendingToolResponses);
             appendContent(contents, "user", List.of(Map.of("text", content)));
             return;
         }
+
+        // 多条开头 system 消息用空行拼在一起
         if (!systemInstruction.isEmpty()) systemInstruction.append("\n\n");
         systemInstruction.append(content);
     }
 
+    /**
+     * 把一条 tool 执行结果先攒进 pendingToolResponses；Gemini 靠工具名而不是 callId 匹配结果，所以先反查工具名
+     */
     private static void collectToolResponse(WireMessage msg, Map<String, String> toolNamesByCallId,
                                             List<Map<String, Object>> pendingToolResponses) {
         String callId = msg.getToolCallId();
@@ -99,6 +111,9 @@ final class GeminiRequestEncoder {
         pendingToolResponses.add(Map.of("functionResponse", fnResp));
     }
 
+    /**
+     * 把一条 assistant 消息编码成 Gemini 的 model 轮次（文本正文 + 工具调用列表）；两者都空时跳过
+     */
     private static void appendAssistantMessage(WireMessage msg, Map<String, String> toolNamesByCallId,
                                                List<Map<String, Object>> contents) {
         List<Map<String, Object>> parts = new ArrayList<>();
@@ -110,6 +125,9 @@ final class GeminiRequestEncoder {
         appendContent(contents, "model", parts);
     }
 
+    /**
+     * 把助手发起的工具调用逐条转成 functionCall part，并把 callId -> 工具名记下来给后续 tool 响应反查
+     */
     private static void appendAssistantToolCalls(List<WireToolCall> toolCalls,
                                                  Map<String, String> toolNamesByCallId,
                                                  List<Map<String, Object>> parts) {
@@ -122,6 +140,9 @@ final class GeminiRequestEncoder {
         }
     }
 
+    /**
+     * 拼出单条 functionCall part；如果模型之前带回了 thoughtSignature，必须原样回传，否则 Gemini 思考模型会报 400
+     */
     private static Map<String, Object> buildFunctionCallPart(WireToolCall tc) {
         Map<String, Object> callObj = new LinkedHashMap<>();
         callObj.put("name", tc.getName());
@@ -135,6 +156,9 @@ final class GeminiRequestEncoder {
         return part;
     }
 
+    /**
+     * 把一条 user 消息编码成文本和 inlineData 附件列表；正文和附件都空时仍保留空 text，防止 Gemini 拒绝空 parts
+     */
     private static void appendUserMessage(WireMessage msg, List<Map<String, Object>> contents) {
         List<Map<String, Object>> parts = new ArrayList<>();
         String text = msg.getContent() == null ? "" : msg.getContent();
@@ -142,6 +166,7 @@ final class GeminiRequestEncoder {
             parts.add(Map.of("text", text));
         }
 
+        // 逐个追加非空的 Base64 附件（如截图图片），没标 MIME 时兜底 application/octet-stream
         for (WireAttachment att : msg.getAttachments()) {
             if (att == null || att.getBase64Data().isBlank()) continue;
             String mime = att.getMediaType().isBlank() ? "application/octet-stream" : att.getMediaType();
@@ -150,6 +175,9 @@ final class GeminiRequestEncoder {
         appendContent(contents, "user", parts);
     }
 
+    /**
+     * 把攒好的多条工具执行结果一次性打包成一条 user 轮次写进 contents，然后清空暂存区
+     */
     private static void flushPendingToolResponses(List<Map<String, Object>> contents,
                                                   List<Map<String, Object>> pendingToolResponses) {
         if (pendingToolResponses.isEmpty()) return;
@@ -158,7 +186,7 @@ final class GeminiRequestEncoder {
     }
 
     /**
-     * 合并连续同角色内容块，保持 Gemini user/model 交替协议且不破坏已有前缀字节
+     * 往 contents 末尾追加一轮对话；如果上一条刚好同角色就合并 parts，保证 Gemini 严格 user/model 交替
      */
     private static void appendContent(List<Map<String, Object>> contents, String role,
                                       List<Map<String, Object>> parts) {
@@ -169,6 +197,9 @@ final class GeminiRequestEncoder {
         contents.add(entry);
     }
 
+    /**
+     * 检查 contents 最后一条是不是同一个角色：是就弹出并把它的 parts 跟新 parts 拼一起，否则直接用新 parts
+     */
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> mergePreviousParts(List<Map<String, Object>> contents, String role,
                                                                 List<Map<String, Object>> parts) {
@@ -179,8 +210,13 @@ final class GeminiRequestEncoder {
         return merged;
     }
 
+    /**
+     * 拼装顶层 tools 工具声明（每个参数 Schema 都先过一遍 Gemini 兼容清洗）；若禁用工具则保留声明并把 mode 设为 NONE
+     */
     private static void appendToolsSection(WireRequest request, Map<String, Object> payload) {
         if (request.getTools().isEmpty()) return;
+
+        // 逐个工具生成 functionDeclaration，参数 schema 为空时兜底成空 object
         List<Map<String, Object>> decls = new ArrayList<>(request.getTools().size());
         for (WireTool tool : request.getTools()) {
             Map<String, Object> rawSchema = tool.getParameters() == null
@@ -193,10 +229,14 @@ final class GeminiRequestEncoder {
         }
         payload.put("tools", List.of(Map.of("functionDeclarations", decls)));
 
+        // 禁用工具时不删 tools（保住前缀缓存），而是靠 toolConfig.mode=NONE 禁止模型调用
         if (!Boolean.TRUE.equals(request.getAttributes().get("toolsDisabled"))) return;
         payload.put("toolConfig", Map.of("functionCallingConfig", Map.of("mode", "NONE")));
     }
 
+    /**
+     * 组装 generationConfig：只写入正数的 maxOutputTokens 以及按模型代际生成的 thinkingConfig
+     */
     private static Map<String, Object> buildGenerationConfig(WireRequest request) {
         Map<String, Object> config = new LinkedHashMap<>();
         Object maxOut = request.getAttributes().get("maxOutputTokens");
@@ -209,18 +249,24 @@ final class GeminiRequestEncoder {
         return config;
     }
 
+    /**
+     * 根据模型版本和请求属性生成 Gemini thinkingConfig；明确关掉或模型不支持时返回空 Map
+     */
     private static Map<String, Object> buildThinkingConfig(String model, Map<String, Object> attributes) {
+        // 1. 显式关掉思考模式就直接返回空，不发 thinkingConfig
         String mode = readLowerAttr(attributes, "thinkingMode");
         String effort = readLowerAttr(attributes, "reasoningEffort");
         if ("off".equals(mode) || "none".equals(mode) || "off".equals(effort) || "none".equals(effort)) {
             return Map.of();
         }
 
+        // 2. 判断是否需要开启：要么调用方显式开了，要么是 auto/默认且当前模型原生支持思考
         int budget = attributes.get("thinkingBudgetTokens") instanceof Number n ? n.intValue() : 0;
         boolean explicit = "enabled".equals(mode) || "adaptive".equals(mode) || !effort.isEmpty();
         boolean autoModel = (mode.isEmpty() || "auto".equals(mode)) && supportsGeminiThinking(model);
         if (!explicit && !autoModel) return Map.of();
 
+        // 3. Gemini 3+ 优先用离散的 thinkingLevel，Gemini 2.5 用 token 预算 thinkingBudget
         Map<String, Object> cfg = new LinkedHashMap<>();
         cfg.put("includeThoughts", true);
 
@@ -234,6 +280,9 @@ final class GeminiRequestEncoder {
         return cfg;
     }
 
+    /**
+     * Gemini 3 及以上优先把 effort 映射成 thinkingLevel；没配 effort 时才回退到显式 token 预算
+     */
     private static void applyGemini3Thinking(Map<String, Object> cfg, String effort, int budget) {
         String level = mapGemini3ThinkingLevel(effort);
         if (!level.isEmpty()) {
@@ -248,11 +297,17 @@ final class GeminiRequestEncoder {
         return val == null ? "" : String.valueOf(val).strip().toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * 判断是不是 Gemini 3/4 系列（这类模型改用 thinkingLevel 档位控制思考强度）
+     */
     static boolean isGemini3OrLater(String model) {
         String lower = normalizeModelName(model);
         return lower.startsWith("gemini-3") || lower.startsWith("gemini-4");
     }
 
+    /**
+     * 判断模型是否原生支持 Gemini 思考输出（2.5/3/4 系列或名字里带 thinking）
+     */
     static boolean supportsGeminiThinking(String model) {
         String lower = normalizeModelName(model);
         return lower.startsWith("gemini-2.5")
@@ -261,6 +316,9 @@ final class GeminiRequestEncoder {
                 || lower.contains("thinking");
     }
 
+    /**
+     * 把通用的思考力度词（minimal/low/medium/high）转成 Gemini 3 接口要求的大写枚举值
+     */
     private static String mapGemini3ThinkingLevel(String effort) {
         return switch (effort) {
             case "minimal" -> "MINIMAL";
@@ -271,6 +329,9 @@ final class GeminiRequestEncoder {
         };
     }
 
+    /**
+     * 把通用的思考力度词折算成 Gemini 2.5 使用的 thinkingBudget token 预算
+     */
     private static int mapGemini25ThinkingBudget(String effort) {
         return switch (effort) {
             case "minimal" -> 1024;
@@ -281,6 +342,9 @@ final class GeminiRequestEncoder {
         };
     }
 
+    /**
+     * 剥掉 models/ 等路径前缀并转成小写，方便按模型系列名做前缀匹配
+     */
     private static String normalizeModelName(String model) {
         if (model == null || model.isBlank()) return "";
         String lower = model.strip().toLowerCase(Locale.ROOT);

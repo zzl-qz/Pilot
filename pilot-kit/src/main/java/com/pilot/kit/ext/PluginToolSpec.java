@@ -8,12 +8,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 插件在 plugin.describe 握手中声明的工具描述模型
+ * 插件在 plugin.describe 握手时上报的单个工具定义（包含工具名、说明、入参 Schema 和是否只读）
  */
 @Getter
 @Setter
 public class PluginToolSpec {
 
+    // 插件没声明参数 Schema 时兜底用的空对象结构，避免下游注册模型工具时报错
     private static final Map<String, Object> DEFAULT_EMPTY_SCHEMA =
             Map.of("type", "object", "properties", Map.of(), "required", List.of());
 
@@ -26,6 +27,9 @@ public class PluginToolSpec {
     public PluginToolSpec() {
     }
 
+    /**
+     * 清洗并拷贝工具描述；入参 Schema 为空时自动补上默认空对象 Schema
+     */
     public PluginToolSpec(String pluginId, String name, String description, Map<String, Object> parameters,
                           boolean readOnly) {
         this.pluginId = Copies.trimmed(pluginId);

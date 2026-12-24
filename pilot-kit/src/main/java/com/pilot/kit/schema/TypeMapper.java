@@ -21,7 +21,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Java 反射类型到 JSON Schema / TypeScript / Kotlin 的统一映射工具
+ * Java 反射类型翻译工具：把 Java 类型统一映射到 JSON Schema、TypeScript 和 Kotlin，
+ * 同时收口 Optional 解包、常见标量判定和枚举线上值读取规则
  */
 public final class TypeMapper {
 
@@ -29,7 +30,7 @@ public final class TypeMapper {
     }
 
     /**
-     * 去掉 Optional 外壳并返回内部类型，非 Optional 时原样返回
+     * 剥掉 Optional<T> 外壳返回里面的真实类型 T，不是 Optional 时原样返回
      */
     public static Type unwrapOptional(Type type) {
         if (type instanceof ParameterizedType pt
@@ -41,14 +42,14 @@ public final class TypeMapper {
     }
 
     /**
-     * 判断是否为 Optional 类型
+     * 判断反射类型是不是 Optional
      */
     public static boolean isOptional(Type type) {
         return type instanceof ParameterizedType pt && pt.getRawType() == Optional.class;
     }
 
     /**
-     * 提取反射类型对应的原始 Class
+     * 从 Class、泛型参数化类型或通配符上界里抽出原始 Class，认不出来时兜底返回 Object.class
      */
     public static Class<?> rawClass(Type type) {
         if (type instanceof Class<?> clazz) return clazz;
@@ -57,6 +58,9 @@ public final class TypeMapper {
         return Object.class;
     }
 
+    /**
+     * 判断该类型在 JSON 协议里是不是按字符串传输（包括日期时间、URI、Path、UUID）
+     */
     public static boolean isStringLike(Class<?> raw) {
         return raw == String.class
                 || raw == CharSequence.class
@@ -69,6 +73,9 @@ public final class TypeMapper {
                 || raw == UUID.class;
     }
 
+    /**
+     * 判断是不是整型（int/long/short/byte 及其包装类）
+     */
     public static boolean isIntegerLike(Class<?> raw) {
         return raw == int.class
                 || raw == Integer.class
@@ -80,6 +87,9 @@ public final class TypeMapper {
                 || raw == Byte.class;
     }
 
+    /**
+     * 判断是不是数值型（含整型、浮点以及 BigDecimal 等 Number 子类）
+     */
     public static boolean isNumberLike(Class<?> raw) {
         return isIntegerLike(raw)
                 || raw == double.class
@@ -89,16 +99,20 @@ public final class TypeMapper {
                 || Number.class.isAssignableFrom(raw);
     }
 
+    /**
+     * 判断是不是布尔型（boolean / Boolean）
+     */
     public static boolean isBooleanLike(Class<?> raw) {
         return raw == boolean.class || raw == Boolean.class;
     }
 
     /**
-     * 读取枚举的协议序列化值：优先 @JsonValue 方法，其次 wireName()，最后回退 Enum.name()
+     * 按声明顺序读取枚举的所有线上序列化值：优先 @JsonValue 方法，其次 wireName()，都没有再退回 Enum.name()
      */
     public static List<String> enumWireValues(Class<?> enumClass) {
         if (!enumClass.isEnum()) return List.of();
 
+        // 先找一次序列化方法，再遍历所有枚举项逐个取值
         Method wireMethod = findEnumWireMethod(enumClass);
         Object[] constants = enumClass.getEnumConstants();
         List<String> values = new ArrayList<>(constants.length);
@@ -110,6 +124,9 @@ public final class TypeMapper {
         return List.copyOf(values);
     }
 
+    /**
+     * 反射调用枚举上的 @JsonValue 或 wireName() 方法；调用失败时返回 null 让上层回退到 Enum.name()
+     */
     private static String invokeEnumWireMethod(Method wireMethod, Object constant) {
         if (wireMethod == null) return null;
         try {
@@ -121,13 +138,18 @@ public final class TypeMapper {
         }
     }
 
+    /**
+     * 查找枚举上用来输出协议字符串的无参方法：先扫带 @JsonValue 的，再看有没有返回 String 的 wireName()
+     */
     private static Method findEnumWireMethod(Class<?> enumClass) {
+        // 优先找带 @JsonValue 的无参方法，确保与 Jackson 实际序列化输出一致
         for (Method method : enumClass.getMethods()) {
             if (method.getParameterCount() != 0 || !method.isAnnotationPresent(JsonValue.class)) continue;
             method.setAccessible(true);
             return method;
         }
 
+        // 没有 @JsonValue 时，再尝试项目里约定的 wireName() 方法
         try {
             Method wire = enumClass.getMethod("wireName");
             if (wire.getParameterCount() == 0 && wire.getReturnType() == String.class) return wire;
@@ -138,12 +160,12 @@ public final class TypeMapper {
     }
 
     /**
-     * 将 Java 类型映射为 TypeScript 类型表达式
+     * 把 Java 反射类型翻译成 TypeScript 类型表达式（knownNames 用于引用同一批次导出的自定义类型名）
      */
     public static String toTypeScript(Type type, Map<Class<?>, String> knownNames) {
         Type unwrapped = unwrapOptional(type);
 
-        // 数组与泛型容器优先展开
+        // 1. 泛型数组、Collection 和 Map 容器优先展开
         if (unwrapped instanceof GenericArrayType gat) {
             return "(" + toTypeScript(gat.getGenericComponentType(), knownNames) + ")[]";
         }
@@ -152,6 +174,7 @@ public final class TypeMapper {
             if (containerType != null) return containerType;
         }
 
+        // 2. 再按普通数组、基础标量、已知导出名、枚举和 record 依次匹配，兜底 unknown
         Class<?> raw = rawClass(unwrapped);
         if (raw.isArray()) return "(" + toTypeScript(raw.getComponentType(), knownNames) + ")[]";
         if (isStringLike(raw)) return "string";
@@ -163,6 +186,9 @@ public final class TypeMapper {
         return "unknown";
     }
 
+    /**
+     * 把 Collection<T> 映成 (T)[]，把 Map<K, V> 映成 Record<string, V>；不是这两类容器返回 null
+     */
     private static String resolveTypeScriptContainer(ParameterizedType pt, Map<Class<?>, String> knownNames) {
         Class<?> raw = rawClass(pt);
         Type[] args = pt.getActualTypeArguments();
@@ -176,7 +202,7 @@ public final class TypeMapper {
     }
 
     /**
-     * 将字符串字面量列表拼装为 TypeScript 联合类型（空列表返回 string）
+     * 把字符串候选值拼成 TypeScript 字面量联合（如 'a' | 'b'），并转义单引号；空列表退回 string
      */
     static String formatTsStringUnion(List<String> values) {
         if (values == null || values.isEmpty()) return "string";
@@ -189,7 +215,7 @@ public final class TypeMapper {
     }
 
     /**
-     * 将 Java 类型映射为 Kotlin（kotlinx.serialization）类型表达式
+     * 把 Java 类型翻译成 Kotlin（kotlinx.serialization）类型表达式；Optional<T> 自动在末尾补 ?
      */
     public static String toKotlin(Type type, Map<Class<?>, String> knownNames) {
         boolean optional = isOptional(type);
@@ -198,12 +224,17 @@ public final class TypeMapper {
         return optional ? resolved + "?" : resolved;
     }
 
+    /**
+     * 映射非空 Kotlin 类型：枚举在移动端统一用 String 承接避免版本升级反序列化崩溃，未知类型退回 JsonElement
+     */
     private static String resolveKotlinNonNull(Type type, Map<Class<?>, String> knownNames) {
+        // 1. 优先展开 List / Map 泛型容器
         if (type instanceof ParameterizedType pt) {
             String containerType = resolveKotlinContainer(pt, knownNames);
             if (containerType != null) return containerType;
         }
 
+        // 2. 依次映射基础标量、已知导出类型与 record，认不出的兜底为 JsonElement
         Class<?> raw = rawClass(type);
         if (isStringLike(raw) || raw.isEnum()) return "String";
         if (raw == int.class || raw == Integer.class) return "Int";
@@ -214,6 +245,9 @@ public final class TypeMapper {
         return raw.isRecord() ? raw.getSimpleName() : "JsonElement";
     }
 
+    /**
+     * 把 Collection<T> 映成 List<T>，把 Map<K, V> 映成 Map<String, V>；不是这两类容器返回 null
+     */
     private static String resolveKotlinContainer(ParameterizedType pt, Map<Class<?>, String> knownNames) {
         Class<?> raw = rawClass(pt);
         Type[] args = pt.getActualTypeArguments();

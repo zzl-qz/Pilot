@@ -10,13 +10,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 协议无关的模型请求载体
+ * 通用模型请求对象：把不同厂商共有的模型名、对话历史、工具清单和超时配置收口到一起
  */
 @Getter
 @Setter
 public class WireRequest {
 
-    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(90);
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(90); // 未显式指定超时时的默认 90 秒兜底
 
     private String model; // 目标模型名
     private List<WireMessage> messages = List.of(); // 完整对话消息列表

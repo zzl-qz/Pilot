@@ -4,13 +4,13 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 协议无关的模型 Token 用量统计
+ * 通用模型 Token 用量统计，兼容不同厂商返回字段（含缓存命中和思考过程消耗）
  */
 @Getter
 @Setter
 public class WireUsage {
 
-    public static final WireUsage EMPTY = new WireUsage(0L, 0L, 0L, 0L, false, false);
+    public static final WireUsage EMPTY = new WireUsage(0L, 0L, 0L, 0L, false, false); // 上游未返回用量时的空占位
 
     private long inputTokens; // 输入 Token 数
     private long outputTokens; // 输出 Token 数
