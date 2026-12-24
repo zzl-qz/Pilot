@@ -58,6 +58,8 @@ public final class ExecutablePath {
         if (pathList == null || pathList.isBlank()) {
             return Stream.empty();
         }
+
+        // 剥掉 Windows PATH 里常见的双引号包裹，遇到含非法字符的脏条目跳过不拖垮整体查找
         return SEPARATOR.splitAsStream(pathList)
                 .map(String::trim)
                 .map(ExecutablePath::stripQuotes)
@@ -114,6 +116,7 @@ public final class ExecutablePath {
         return String.join(sep, entries);
     }
 
+    // 保留原有 PATH 顺序并按平台大小写规则去重，确保用户显式配置的工具优先级不被打乱
     private static void appendExistingPathEntries(
             String existingPath, String sep, boolean windows, Set<String> seen, List<String> entries) {
         if (existingPath == null || existingPath.isBlank()) return;
@@ -124,8 +127,11 @@ public final class ExecutablePath {
         }
     }
 
+    // 枚举当前平台常见的开发工具安装目录（Homebrew、nvm/fnm/volta、Cargo、Go、Pyenv、Scoop 等）
     static List<Path> developerToolDirectories(String homeDir, boolean windows) {
         List<Path> dirs = new ArrayList<>();
+
+        // 1. 类 Unix 系统先补 Homebrew 与 /usr/local/bin（macOS 图形化启动通常缺这几个目录）
         if (!windows) {
             dirs.add(Path.of("/opt/homebrew/bin"));
             dirs.add(Path.of("/opt/homebrew/sbin"));
@@ -135,6 +141,8 @@ public final class ExecutablePath {
         if (home == null) {
             return List.copyOf(dirs);
         }
+
+        // 2. Windows 补常见用户级工具目录
         if (windows) {
             dirs.add(home.resolve(".volta").resolve("bin"));
             dirs.add(home.resolve(".cargo").resolve("bin"));
@@ -144,6 +152,8 @@ public final class ExecutablePath {
             dirs.add(home.resolve("scoop").resolve("shims"));
             return List.copyOf(dirs);
         }
+
+        // 3. macOS / Linux 补多语言版本管理器目录（含解析 nvm 当前激活的 Node 版本）
         dirs.add(home.resolve(".volta").resolve("bin"));
         dirs.add(home.resolve(".fnm").resolve("current").resolve("bin"));
         Path nvmBin = resolveActiveNvmNodeBin(home.resolve(".nvm"));
@@ -159,6 +169,7 @@ public final class ExecutablePath {
         return List.copyOf(dirs);
     }
 
+    // 解析 ~/.nvm 下当前生效的 Node bin 目录：优先匹配 alias/default，找不到就取最高语义版本
     static Path resolveActiveNvmNodeBin(Path nvmDir) {
         Path versionsDir = nvmDir.resolve("versions").resolve("node");
         if (!Files.isDirectory(versionsDir)) return null;
@@ -174,6 +185,7 @@ public final class ExecutablePath {
         return null;
     }
 
+    // 按 nvm default 别名（如 22 或 v22.11.0）从已排序的版本列表里找首个匹配前缀的 bin 目录
     private static Path findMatchingNvmBin(List<Path> versionDirs, String defaultAlias) {
         if (defaultAlias.isBlank()) return null;
         String normalized = defaultAlias.startsWith("v") ? defaultAlias : "v" + defaultAlias;
@@ -186,6 +198,7 @@ public final class ExecutablePath {
         return null;
     }
 
+    // 列出 nvm 已安装的全部 Node 版本目录并按语义版本号降序排列
     private static List<Path> listNodeVersionDirs(Path versionsDir) {
         List<Path> dirs = new ArrayList<>();
         try (Stream<Path> stream = Files.list(versionsDir)) {
@@ -199,6 +212,7 @@ public final class ExecutablePath {
         return dirs;
     }
 
+    // 把 v22.11.0 转成 000022.000011.000000 定宽排序键，避免字典序把 v9 排在 v22 前面
     private static String parseSemverKey(String raw) {
         String clean = raw.startsWith("v") || raw.startsWith("V") ? raw.substring(1) : raw;
         String[] parts = clean.split("\\.");

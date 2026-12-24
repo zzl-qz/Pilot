@@ -56,6 +56,8 @@ public final class PilotNativeWebSearch {
                 || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // 只填入调用方显式提供的可选参数，其余交给 Rust 元搜索引擎使用内置默认值
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("query", request.query().strip());
         if (request.engines() != null && !request.engines().isEmpty()) {
@@ -84,6 +86,8 @@ public final class PilotNativeWebSearch {
         if (request == null || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // html 和 url 至少要有一个；传 html 时直接离线抽取，只传 url 时由 Rust 带 SSRF 防护抓取
         boolean hasHtml = request.html() != null && !request.html().isBlank();
         boolean hasUrl = request.url() != null && !request.url().isBlank();
         if (!hasHtml && !hasUrl) {
@@ -112,7 +116,9 @@ public final class PilotNativeWebSearch {
                 data.path("truncated").asBoolean(false)));
     }
 
+    // 解包并发元搜索结果：提取融合后的命中条、已用引擎和无响应引擎诊断原因
     private static QueryResult parseQueryResult(JsonNode data) {
+        // 先还原按 RRF 融合排序的命中条目
         List<SearchHit> hits = new ArrayList<>();
         for (JsonNode item : data.path("results")) {
             List<String> engines = readStringArray(item.path("engines"));
@@ -124,6 +130,8 @@ public final class PilotNativeWebSearch {
                     engines,
                     item.path("score").asDouble(0.0)));
         }
+
+        // 再提取参与引擎和失败引擎错误，方便外层汇总给调用方排障
         List<String> enginesUsed = readStringArray(data.path("engines_used"));
         List<EngineError> errors = new ArrayList<>();
         for (JsonNode item : data.path("unresponsive_engines")) {
@@ -141,6 +149,7 @@ public final class PilotNativeWebSearch {
                 data.path("elapsed_ms").asLong(0L));
     }
 
+    // 把 JSON 字符串数组转成去空白后的不可变 List
     private static List<String> readStringArray(JsonNode node) {
         if (node == null || !node.isArray() || node.isEmpty()) {
             return List.of();

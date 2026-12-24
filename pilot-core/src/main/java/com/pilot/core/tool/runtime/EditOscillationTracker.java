@@ -35,6 +35,7 @@ public class EditOscillationTracker {
         private int consecutiveReverts; // 连续命中历史版本的回退次数
         private int consecutivePatchFailures; // 连续补丁/编辑失败次数
 
+        // 记录一次成功落盘的 before -> after 状态迁移，并清零连续补丁失败计数
         private boolean recordTransition(String beforeHash, String afterHash) {
             consecutivePatchFailures = 0;
             if (states.isEmpty()) {
@@ -59,6 +60,7 @@ public class EditOscillationTracker {
             consecutivePatchFailures = 0;
         }
 
+        // 新摘要曾在历史环中出现过就累加回退计数，否则说明在往前推进并清零
         private void advanceState(String hash) {
             if (states.contains(hash)) {
                 consecutiveReverts++;
@@ -68,6 +70,7 @@ public class EditOscillationTracker {
             appendState(hash);
         }
 
+        // 写入环形队列尾部，超过 12 个版本淘汰最旧摘要
         private void appendState(String hash) {
             states.addLast(hash);
             while (states.size() > MAX_HISTORY_STATES) {
@@ -96,6 +99,8 @@ public class EditOscillationTracker {
         if (file == null || beforeContent == null || afterContent == null) {
             return false;
         }
+
+        // 先算前后内容 SHA-256，内容没变化不算一次编辑，有变化则原子推进该文件的版本环
         String beforeHash = Sha256.hex(beforeContent);
         String afterHash = Sha256.hex(afterContent);
         if (beforeHash.equals(afterHash)) {
@@ -157,6 +162,7 @@ public class EditOscillationTracker {
                 + " 的内容在最近几次编辑中反复在相同版本间来回切换（A→B→A→B）。请先用 git_diff 或 read_file 查看完整上下文与报错根因，切勿继续来回改写同一片段。";
     }
 
+    // 格式化连续补丁失败时的纠偏提示（若定位到候选行号则直接给出带行号的 @@ 建议）
     public static String formatPatchFailureWarning(String displayPath, int consecutiveFailures, Integer hintLine) {
         String pathLabel = formatPathLabel(displayPath);
         String actionHint = hintLine != null && hintLine > 0
@@ -166,6 +172,7 @@ public class EditOscillationTracker {
         return PATCH_FAILURE_MARKER + " " + pathLabel + " 已连续 " + consecutiveFailures + " 次补丁失败。" + actionHint;
     }
 
+    // 格式化普通编辑工具连续失败时的自纠偏提示
     public static String formatEditFailureWarning(String displayPath, int consecutiveFailures,
                                                   boolean editFileEnabled) {
         String pathLabel = formatPathLabel(displayPath);
@@ -179,6 +186,7 @@ public class EditOscillationTracker {
         return displayPath == null || displayPath.isBlank() ? "目标文件" : "文件 " + displayPath;
     }
 
+    // 归一化文件路径（存在时尽量解析软链），确保同一文件不同写法共享同一历史环
     private static Path normalize(Path file) {
         Path abs = file.toAbsolutePath().normalize();
         if (!Files.exists(abs)) return abs;

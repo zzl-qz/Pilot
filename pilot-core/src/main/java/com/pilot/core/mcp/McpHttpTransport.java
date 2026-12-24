@@ -47,6 +47,7 @@ class McpHttpTransport implements AutoCloseable {
     private volatile String sessionId; // 当前远端会话 ID（Mcp-Session-Id）
     private volatile String lastEventId; // 最近收到的 SSE 事件 ID（Last-Event-ID）
 
+    // 初始化远程 HTTP 传输：先校验 URL 安全策略，再创建禁重定向 HttpClient 与可选 OAuth 提供器
     McpHttpTransport(String name, McpServerConfig config, ObjectMapper mapper, Runnable onToolsListChanged) {
         String invalid = McpServerConfig.validateRemoteUrl(config.url());
         Checks.isTrue(invalid == null, () -> new McpException(invalid));
@@ -56,6 +57,8 @@ class McpHttpTransport implements AutoCloseable {
         this.mapper = mapper;
         this.onToolsListChanged = onToolsListChanged == null ? () -> {
         } : onToolsListChanged;
+
+        // 强制关闭自动重定向，防止跨域名跳转时把 Authorization 认证头漏给第三方
         this.http = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -68,6 +71,7 @@ class McpHttpTransport implements AutoCloseable {
         return !closed.get() && connected;
     }
 
+    // 完成远程 initialize + notifications/initialized 握手，遇到旧会话 404 时清会话重初始化一次
     void start(long initializeId, Map<String, Object> initParams, long deadline) {
         Checks.isTrue(!closed.get() && !connected, () -> new McpException("MCP 客户端不能重复启动"));
         try {
@@ -83,6 +87,7 @@ class McpHttpTransport implements AutoCloseable {
         }
     }
 
+    // 发送一次 JSON-RPC 请求；若远端因会话过期回 404，则重新握手后再补发一次
     JsonNode request(long id, String method, Map<String, Object> params, long deadline, AtomicBoolean dispatched) {
         Checks.isTrue(!closed.get(), () -> new McpException("MCP 服务器 " + name + " 已关闭"));
         try {
@@ -93,6 +98,7 @@ class McpHttpTransport implements AutoCloseable {
         }
     }
 
+    // 幂等关闭传输：尽力发一个 DELETE 通知远端释放会话，再关掉底层 HttpClient
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
@@ -105,6 +111,7 @@ class McpHttpTransport implements AutoCloseable {
         http.close();
     }
 
+    // 尽力向远端发 DELETE 回收 Mcp-Session-Id，网络不通直接吞掉不卡住退出流程
     private void sendSessionDelete(String sid) {
         if (sid == null || sid.isBlank()) return;
         HttpRequest deleteReq = baseRequest(baseUri, Duration.ofSeconds(3))
@@ -120,6 +127,7 @@ class McpHttpTransport implements AutoCloseable {
         }
     }
 
+    // 串行重初始化已过期的远端会话，双重检查避免多线程同时重复握手
     private synchronized void initializeExpiredSession(long id, Map<String, Object> params, long deadline,
             String failedSessionId) {
         String current = sessionId;
@@ -141,12 +149,15 @@ class McpHttpTransport implements AutoCloseable {
                 new RetryState(retryExpiredSession, true, null));
     }
 
+    // 发出 Streamable HTTP POST：收到 401 时先关闭旧响应流，再刷新 OAuth 令牌重试一次
     private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,
             AtomicBoolean dispatched, RetryState retry) {
         byte[] payload = McpHttpWire.encodeRequest(mapper, id, method, params);
         PreparedRequest prepared = buildJsonRpcPost(payload, deadline, true, retry.getOverrideToken());
         dispatched.set(true);
         HttpResponse<InputStream> response = send(prepared.getRequest(), method);
+
+        // 先在 try-with-resources 里读取或判定 401，确保旧流关干净后再发起令牌刷新重试
         boolean refreshUnauthorized = false;
         try (InputStream body = response.body()) {
             int code = response.statusCode();
@@ -167,12 +178,16 @@ class McpHttpTransport implements AutoCloseable {
         throw new McpException("读取远程 MCP 响应失败");
     }
 
+    // 处理 HTTP 响应：更新会话 ID、拦截重定向与非 2xx 错误，再按 Content-Type 走 SSE 或普通 JSON 解包
     private JsonNode consumeStreamableResponse(HttpResponse<InputStream> response, InputStream body, long id,
             long deadline, String sentSessionId, boolean retryExpiredSession) throws IOException {
+        // 带了旧 sessionId 却回 404，按 MCP 规范视为会话过期，交给外层重初始化
         int code = response.statusCode();
         Checks.isTrue(!(code == 404 && retryExpiredSession && sentSessionId != null && !sentSessionId.isBlank()),
                 () -> new ExpiredSessionException(sentSessionId));
         response.headers().firstValue("Mcp-Session-Id").filter(v -> !v.isBlank()).ifPresent(v -> sessionId = v.strip());
+
+        // 明确拦住 3xx 重定向与其它错误状态码
         Checks.isTrue(!(code >= 300 && code < 400), () -> {
             String location = response.headers().firstValue("Location").orElse("");
             return new McpException("远程 MCP 服务器返回重定向（HTTP " + code + (location.isBlank() ? "" : " -> " + location)
@@ -183,6 +198,8 @@ class McpHttpTransport implements AutoCloseable {
             return new McpException(
                     "远程 MCP 服务器 " + name + " 返回 HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet));
         });
+
+        // SSE 流逐块监听直到收到对应 id，普通 JSON 按 8 MiB 上限一次性读完解包
         String contentType = response.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
         if (contentType.contains("text/event-stream")) {
             return McpHttpWire.readSseResponse(body, id, deadline, eventId -> lastEventId = eventId,
@@ -196,6 +213,7 @@ class McpHttpTransport implements AutoCloseable {
         sendNotification(method, deadline, true, null);
     }
 
+    // 发送无 id 的 JSON-RPC 通知（如 notifications/initialized），同样支持 401 刷新令牌重试一次
     private void sendNotification(String method, long deadline, boolean retryUnauthorized, String overrideToken) {
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("jsonrpc", "2.0");
@@ -203,6 +221,8 @@ class McpHttpTransport implements AutoCloseable {
         PreparedRequest prepared = buildJsonRpcPost(McpHttpWire.encodeRaw(mapper, message), deadline, false,
                 overrideToken);
         HttpResponse<InputStream> response = send(prepared.getRequest(), method);
+
+        // 遇到 401 先放行退出 try-with-resources，关掉旧连接后再用新令牌重试
         boolean refreshUnauthorized = false;
         try (InputStream body = response.body()) {
             int code = response.statusCode();
@@ -266,6 +286,7 @@ class McpHttpTransport implements AutoCloseable {
         });
     }
 
+    // 发送受限 HTTP 请求，把超时、中断和 IO 异常统一翻译成可读的 McpException
     private HttpResponse<InputStream> send(HttpRequest request, String method) {
         try {
             Duration idleTimeout = request.timeout().orElse(Duration.ofSeconds(30));
@@ -280,6 +301,7 @@ class McpHttpTransport implements AutoCloseable {
         }
     }
 
+    // 组装 MCP JSON-RPC POST 请求，按需挂上 OAuth Bearer、Mcp-Session-Id 和断线续传的 Last-Event-ID
     private PreparedRequest buildJsonRpcPost(byte[] payload, long deadline, boolean includeEventId,
             String overrideBearerToken) {
         HttpRequest.Builder req = baseRequest(baseUri, McpHttpWire.remainingDuration(deadline), false)
@@ -287,6 +309,8 @@ class McpHttpTransport implements AutoCloseable {
                 .header("Accept", "application/json, text/event-stream")
                 .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
+
+        // 优先使用 401 刷新拿到的新令牌；若用户没手写 Authorization 头则走 OAuth 自动取令牌
         String oauthUsed = null;
         if (overrideBearerToken != null) {
             req.header("Authorization", "Bearer " + overrideBearerToken);
@@ -295,6 +319,8 @@ class McpHttpTransport implements AutoCloseable {
             oauthUsed = oauthProvider.bearerToken();
             req.header("Authorization", "Bearer " + oauthUsed);
         }
+
+        // 附上当前会话 ID 与最近 SSE 事件 ID，便于远端关联上下文或续传
         String sentSessionId = sessionId;
         if (sentSessionId != null && !sentSessionId.isBlank()) {
             req.header("Mcp-Session-Id", sentSessionId);
@@ -306,6 +332,7 @@ class McpHttpTransport implements AutoCloseable {
         return new PreparedRequest(req.build(), sentSessionId, oauthUsed);
     }
 
+    // 检查用户是否在配置里手动填了 Authorization 请求头
     private boolean hasConfiguredAuthorization() {
         for (Map.Entry<String, String> entry : config.headers().entrySet()) {
             String key = entry.getKey() == null ? "" : entry.getKey().strip();
@@ -320,11 +347,14 @@ class McpHttpTransport implements AutoCloseable {
         return baseRequest(target, timeout, true);
     }
 
+    // 构造基础请求：注入自定义 header（跳过受限底层头），未手写 Authorization 时按需附加 OAuth 令牌
     private HttpRequest.Builder baseRequest(URI target, Duration timeout, boolean attachOAuth) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(target);
         if (timeout != null) {
             builder.timeout(timeout);
         }
+
+        // 过滤掉 JDK HttpClient 禁止设置的底层传输头（如 Host、Content-Length）
         boolean hasAuthorization = false;
         for (Map.Entry<String, String> entry : config.headers().entrySet()) {
             String key = entry.getKey() == null ? "" : entry.getKey().strip();

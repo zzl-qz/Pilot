@@ -37,6 +37,8 @@ public class PilotNativeMedia implements ImageFiles.NativeImageCodec {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_INPUT_BYTES || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // 转成 Base64 传给 Rust 解码校验魔数与像素尺寸，超过 32 MiB 或原生不可用直接回退纯 Java
         String b64 = Base64.getEncoder().encodeToString(bytes);
         return PilotNativeLibrary.call("media.inspect", Map.of("base64", b64)).map(data -> {
             if (!data.path("valid").asBoolean(false)) {
@@ -60,11 +62,15 @@ public class PilotNativeMedia implements ImageFiles.NativeImageCodec {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_INPUT_BYTES || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // 组装缩放尺寸与目标/硬上限体积参数，交由 Rust SIMD 引擎处理
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("base64", Base64.getEncoder().encodeToString(bytes));
         req.put("max_dimension", Math.max(0, maxDimension));
         req.put("target_bytes", Math.max(0, targetBytes));
         req.put("hard_limit_bytes", Math.max(0, hardLimitBytes));
+
+        // 原生明确拒绝（ok=false）保留失败原因返回；若返回体 Base64 解码异常则返回空让调用方回退
         return PilotNativeLibrary.call("media.normalize", req).flatMap(data -> {
             if (!data.path("ok").asBoolean(false)) {
                 return Optional.of(new ImageFiles.Normalization(
@@ -86,6 +92,7 @@ public class PilotNativeMedia implements ImageFiles.NativeImageCodec {
         });
     }
 
+    // 容错 Base64 解码，遇到空串或非法字符返回 null
     private static byte[] decodeBase64Safe(String raw) {
         if (raw == null || raw.isEmpty()) {
             return null;

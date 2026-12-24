@@ -30,6 +30,7 @@ public final class DependencyCaches {
         return result;
     }
 
+    // 仅当环境变量未显式配置（不区分大小写）时写入默认缓存路径，尊重用户已有全局设置
     private static void putDefault(Map<String, String> env, String key, Path directory) {
         if (value(env, key).isBlank()) {
             env.keySet().removeIf(existing -> existing.equalsIgnoreCase(key));

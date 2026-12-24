@@ -27,6 +27,7 @@ final class OfficeDocx {
     private OfficeDocx() {
     }
 
+    // 按规格从零创建 Word 文档，可选写主标题后顺次落入内容块
     static void create(Path target, JsonNode spec) throws IOException {
         OfficeSupport.hardenZip();
         String title = OfficeSupport.text(spec, "title", 500, false);
@@ -40,6 +41,7 @@ final class OfficeDocx {
         }
     }
 
+    // 打开原 Word 文档并在末尾追加新块，另存到新路径不改原件
     static void edit(Path source, Path target, JsonNode spec) throws IOException {
         OfficeSupport.hardenZip();
         OfficeSupport.bounded(source, OfficeSupport.MAX_OFFICE_BYTES);
@@ -52,9 +54,12 @@ final class OfficeDocx {
         }
     }
 
+    // 读回检查 docx：统计段落数、表格数并抽取纯文本，打包成 JSON 供模型核对
     static String inspect(Path file) throws IOException {
         OfficeSupport.hardenZip();
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
+
+        // 先走 POI 确认结构可完整解析并数出段落和表格数量
         int paragraphs;
         int tables;
         try (InputStream in = Files.newInputStream(file); XWPFDocument document = new XWPFDocument(in)) {
@@ -69,6 +74,7 @@ final class OfficeDocx {
                 "text", OfficeSupport.extractText(file)));
     }
 
+    // 把解析好的内容块逐个追加到 Word 文档尾部
     private static void append(XWPFDocument document, List<OfficeBlocks.Block> blocks) {
         for (OfficeBlocks.Block block : blocks) {
             switch (block.getType()) {
@@ -82,6 +88,7 @@ final class OfficeDocx {
         }
     }
 
+    // 写入单个普通或标题段落，按字号自动拉大标题段后间距
     private static void paragraph(XWPFDocument document, String text, boolean bold, int size) {
         XWPFParagraph paragraph = document.createParagraph();
         paragraph.setSpacingAfter(size >= 16 ? 160 : 100);
@@ -94,7 +101,9 @@ final class OfficeDocx {
         run.setColor(bold ? "111827" : "1F2937");
     }
 
+    // 生成铺满页宽的 Word 表格，首行按表头样式加灰底加粗，列数不足的行自动补空串
     private static void table(XWPFDocument document, List<List<String>> rows) {
+        // 先按最宽一行定列数，避免各行列数不一致时越界
         int columns = rows.stream().mapToInt(List::size).max().orElse(1);
         XWPFTable table = document.createTable(rows.size(), columns);
         table.setWidth("100%");
@@ -110,6 +119,7 @@ final class OfficeDocx {
         }
     }
 
+    // 填充单个单元格；复用 POI 自带的首段落避免格内顶部多出一个空行
     private static void writeTableCell(XWPFTableCell cell, String value, boolean header) {
         if (header) cell.setColor("F3F4F6");
         XWPFParagraph p = cell.getParagraphs().isEmpty() ? cell.addParagraph() : cell.getParagraphs().getFirst();

@@ -227,6 +227,7 @@ public class ToolRegistry implements AutoCloseable {
     public EnableResult enableDetailed(List<String> names) {
         if (names == null) return new EnableResult(List.of(), Map.of(), List.of(), List.of());
 
+        // 逐个按「不存在 -> 声明规则拒绝 -> 运行时不可用 -> 延迟工具打开 / 已为核心工具」分类归档
         Set<String> opened = new LinkedHashSet<>();
         Map<String, String> unavailable = new LinkedHashMap<>();
         Set<String> alreadyCore = new LinkedHashSet<>();
@@ -264,6 +265,7 @@ public class ToolRegistry implements AutoCloseable {
      * 按关键词搜索已注册的延迟工具（留空或 * 返回全部延迟工具）
      */
     public List<Tool> searchDeferred(String query) {
+        // 先筛出声明规则允许暴露的全部延迟工具，空串或 * 直接全量返回
         String needle = Copies.trimmed(query).toLowerCase(Locale.ROOT);
         Predicate<String> declared = declarationFilter();
         List<Tool> allDeferred = tools().stream()
@@ -273,6 +275,7 @@ public class ToolRegistry implements AutoCloseable {
             return allDeferred;
         }
 
+        // 把查询按中英文分隔符拆词，命中工具名或描述里的任一词即纳入结果
         String[] terms = SEARCH_TERM_SEP.split(needle);
         List<Tool> matched = new ArrayList<>();
         for (Tool tool : allDeferred) {
@@ -380,6 +383,7 @@ public class ToolRegistry implements AutoCloseable {
         }
     }
 
+    // 仅当工具当前可用且（不是延迟工具或已被显式开启）时才向模型公开 schema
     private boolean listed(Tool tool) {
         if (!available(tool).available()) {
             return false;
@@ -387,6 +391,7 @@ public class ToolRegistry implements AutoCloseable {
         return !deferredNames.contains(tool.name()) || enabled.contains(tool.name());
     }
 
+    // 整串或任意拆词命中即算匹配
     private static boolean matchesAnyTerm(String hay, String fullNeedle, String[] terms) {
         if (hay.contains(fullNeedle)) {
             return true;

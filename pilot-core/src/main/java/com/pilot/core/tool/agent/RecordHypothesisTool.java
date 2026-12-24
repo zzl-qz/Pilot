@@ -135,6 +135,7 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         if (steering != null) correction = ToolSupport.evidencePreview(steering, 400);
     }
 
+    // 逐条剔除命令输出以及磁盘内容已变动的文件观察，并同步更新缓存字符数
     private void pruneStaleObservations() {
         var it = observations.entrySet().iterator();
         while (it.hasNext()) {
@@ -181,6 +182,7 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         }
     }
 
+    // 从 ReadGuard 取当前文件的内容摘要，路径越界或不可读时返回空跳过登记
     private Optional<String> resolveObservedDigest(String path) {
         if (resolvePath == null || reads == null) return Optional.of("");
         try {
@@ -284,6 +286,7 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         return notes.toString().strip();
     }
 
+    // 把假设引用的 callId 和版本附到复核笔记后面，跨版本的旧引用标明“历史引用，须复核”
     private void appendEntryReference(StringBuilder notes, Entry entry) {
         if (entry.evidenceCallId().isEmpty()) return;
         notes.append(entry.evidenceVersion() == version ? "　引用 " : "　历史引用，须复核 ")
@@ -292,6 +295,7 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
                 .append(ToolSupport.evidencePreview(entry.evidence(), 240));
     }
 
+    // 校验已结案假设的重开/改判规则：必须递增 round、写明 reason，改判终态还须给新证据
     private static String validateRevision(boolean revised, int round, int lastRound, String status, Args args) {
         if (!revised) return null;
         if (round == lastRound || Copies.trimmed(args.reason()).isEmpty()) {
@@ -303,7 +307,9 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         return null;
     }
 
+    // 在当前版本的真实工具观察里核验 evidence：要求唯一命中、改判不得复用旧证据、且证据文件尚未变动
     private EvidenceResolution verifyEvidence(String evidence, String requestedCallId, boolean revised, Entry previous) {
+        // 扫描全部（或指定 callId 的）观察，多次调用命中不同来源时要求显式传 evidenceCallId 消歧
         String matched = "";
         String source = "";
         HypothesisObservation matchedObs = null;
@@ -319,6 +325,8 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
             matched = quote;
             matchedObs = candidate;
         }
+
+        // 核对确实命中，且不违反改判不复用旧证据、证据文件新鲜未改这两条红线
         if (source.isEmpty()) {
             return EvidenceResolution.fail("ERROR: 无法在当前版本核对 evidence。引用已读的文件路径:行号或命令输出的一行原文，推断写在 reason。");
         }
@@ -332,6 +340,7 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         return EvidenceResolution.ok(source, matched);
     }
 
+    // 两次 read_file 读到的是同一个没改过的文件和同一行原文时，视为等价观察不算歧义
     private static boolean isSameUnchangedFile(
             HypothesisObservation matchedObs, String matched, HypothesisObservation candidate, String quote) {
         return matchedObs != null && !matchedObs.getPath().isEmpty()
@@ -342,8 +351,11 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
                 .equals(HypothesisObservation.normalizePathText(quote));
     }
 
+    // 只收割本次运行自己发起且已结束命令的正文输出（裁掉元数据头，且不收其他会话任务日志）
     private String commandOutput(ToolCall call, String result, boolean running) {
         result = result.replace("\r\n", "\n");
+
+        // run_command 登记本轮启动的任务 ID；command_logs/status 只认本轮登记过且无跨会话 ownerSessionId 的任务
         if (ToolNames.RUN_COMMAND.equals(call.name())) {
             String taskId = ToolResults.commandTaskId(result);
             if (!taskId.isBlank()) {
@@ -360,6 +372,7 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         return header.find() ? result.substring(header.end()) : "";
     }
 
+    // 复查文件观察对应的磁盘文件摘要与新鲜度是否仍与读取当时一致
     private boolean currentFile(HypothesisObservation source) {
         if (resolvePath == null || reads == null) {
             return resolvePath == null && reads == null;

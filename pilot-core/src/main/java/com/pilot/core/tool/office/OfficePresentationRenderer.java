@@ -24,6 +24,7 @@ public final class OfficePresentationRenderer {
     private OfficePresentationRenderer() {
     }
 
+    // 从零创建 16:9（960x540）PPTX 演示文稿，页数限制 1–40 页
     public static void create(JsonNode spec, Path target) throws Exception {
         JsonNode slides = spec.path("slides");
         OfficeSupport.requireArray(slides, 1, 40, "slides");
@@ -36,6 +37,7 @@ public final class OfficePresentationRenderer {
         }
     }
 
+    // 在已有 PPTX 末尾追加新幻灯片并另存到目标路径，校验追加后总页数不超 40 页
     public static void edit(Path source, Path target, JsonNode spec) throws Exception {
         OfficeSupport.bounded(source, OfficeSupport.MAX_OFFICE_BYTES);
         JsonNode slides = spec.path("append_slides");
@@ -50,6 +52,7 @@ public final class OfficePresentationRenderer {
         }
     }
 
+    // 逐页按统一版式画标题与要点列表，写完立刻量文本框高度防止文字溢出页面
     private static void addSlides(XMLSlideShow deck, JsonNode slides, String theme) {
         boolean dark = "dark".equals(theme);
         Color foreground = dark ? new Color(240, 246, 252) : new Color(25, 40, 55);

@@ -253,6 +253,7 @@ public class ReadTracker implements ReadGuard {
         return seen == null || seen.equals(stamp(key));
     }
 
+    // 记录文件最新指纹；若指纹相对上次变了，清空旧去重视图与旧已读行区间并递增修订号
     private void remember(Path key, FileStamp next) {
         snippetObserved.remove(key);
         FileStamp previous = observed.put(key, next);
@@ -265,6 +266,7 @@ public class ReadTracker implements ReadGuard {
         }
     }
 
+    // 同时写入「安全已读区间表」和「近期交付去重视图」，两张表生命周期彼此独立
     private void recordDeliveredNormalized(Path key, String stamp, int startLine, int endLine, int totalLines) {
         if (stamp == null || stamp.isBlank() || startLine < 1 || endLine < startLine || totalLines < 1) {
             return;
@@ -275,6 +277,7 @@ public class ReadTracker implements ReadGuard {
         delivered.record(key, stamp, added, totalLines);
     }
 
+    // 核对文件在磁盘上有没有被外部进程改过，决定是否允许边缘 ±3 行柔化容差
     private boolean isUnmodifiedOnDisk(Path key) {
         FileStamp seen = observed.get(key);
         if (seen != null) {
@@ -288,6 +291,7 @@ public class ReadTracker implements ReadGuard {
         return snippet == null || snippet.equals(stamp(key));
     }
 
+    // 归一化文件路径（展开已有真实目录的软链），避免 macOS /var 与 /private/var 被当成两个文件
     private static Path normalize(Path file) {
         Path abs = file.toAbsolutePath().normalize();
         try {
@@ -299,6 +303,7 @@ public class ReadTracker implements ReadGuard {
         }
     }
 
+    // 文件尚未落盘或自身是软链时，沿父目录向上找到最近存在的真实目录再拼回后缀
     private static Path resolveThroughExistingAncestor(Path abs) throws IOException {
         // 目标尚未创建或为符号链接时，回溯到最近存在的祖先目录解析真实路径
         Path cursor = abs.getParent();
@@ -316,6 +321,7 @@ public class ReadTracker implements ReadGuard {
         return resolved.normalize();
     }
 
+    // 采样文件 mtime、字节大小与内容 SHA-256 组成三元组指纹，读不到时返回无效占位指纹
     private static FileStamp stamp(Path file) {
         try {
             BasicFileAttributes attributes = Files.readAttributes(

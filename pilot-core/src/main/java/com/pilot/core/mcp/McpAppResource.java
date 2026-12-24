@@ -46,10 +46,12 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
      * 构造 MCP {@code initialize} 参数，声明只读 UI 扩展能力并兼容存量服务器
      */
     static Map<String, Object> initializeParams(String protocolVersion) {
+        // 声明只读 UI 能力，只开放 html / plain / json 三种文本类型
         Map<String, Object> uiCapability = new LinkedHashMap<>();
         uiCapability.put("readOnly", true);
         uiCapability.put("mimeTypes", List.of("text/html", "text/plain", "application/json"));
 
+        // 同时挂到 experimental 和 extensions 下面，兼容新老 MCP 服务器写法
         Map<String, Object> experimental = new LinkedHashMap<>();
         experimental.put("ui", uiCapability);
         experimental.put(UI_EXTENSION_ID, uiCapability);
@@ -61,6 +63,7 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
         capabilities.put("experimental", experimental);
         capabilities.put("extensions", extensions);
 
+        // 组装标准 initialize 请求体
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("protocolVersion", protocolVersion);
         params.put("capabilities", capabilities);
@@ -72,6 +75,7 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
      * 校验只读 UI 资源 URI：拒绝控制字符、空白、超长与危险协议，只接受 {@code ui://} 或已声明资源 URI
      */
     public static String validateUri(String rawUri, Set<String> declaredUris) {
+        // 第一关：判空、限长、拦空白和控制字符，防止畸形 URI 绕过协议校验
         String trimmed = Checks.isNotBlank(rawUri, () -> new McpException("MCP App 资源 URI 不能为空"));
         Checks.isTrue(trimmed.length() <= MAX_URI_LENGTH,
                 () -> new McpException("MCP App 资源 URI 超过长度上限（" + MAX_URI_LENGTH + "）"));
@@ -79,6 +83,8 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
             char c = trimmed.charAt(i);
             Checks.isTrue(c > 0x20 && c != 0x7f, () -> new McpException("MCP App 资源 URI 包含非法空白或控制字符"));
         }
+
+        // 第二关：解析 URI 并拦截 javascript/file/data 等危险协议
         URI parsed;
         try {
             parsed = URI.create(trimmed);
@@ -90,6 +96,8 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
         String lowerScheme = scheme.toLowerCase(Locale.ROOT);
         Checks.isTrue(!FORBIDDEN_SCHEMES.contains(lowerScheme),
                 () -> new McpException("MCP App 资源 URI 协议不受允许：" + lowerScheme));
+
+        // 第三关：ui:// 资源要求路径非空且禁止 .. 穿越；其他协议必须提前在受信任工具里声明过
         if ("ui".equals(lowerScheme)) {
             boolean hasTarget = (parsed.getAuthority() != null && !parsed.getAuthority().isBlank())
                     || (parsed.getPath() != null && !parsed.getPath().isBlank() && !"/".equals(parsed.getPath()));
@@ -106,6 +114,7 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
      * 解析并校验 {@code resources/read} 返回结果（禁止二进制、校验白名单 MIME 与 512 KiB 上限）
      */
     static McpAppResource parse(String requestedUri, JsonNode result) {
+        // 先取出匹配的 contents 条目，只读视图明确拒收二进制 blob
         Checks.isTrue(result != null && result.isObject(), () -> new McpException("MCP resources/read 返回结构无效"));
         JsonNode contents = result.path("contents");
         Checks.isTrue(contents.isArray() && !contents.isEmpty(),
@@ -116,6 +125,8 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
                 () -> new McpException("MCP App 只读视图不支持二进制 blob 资源"));
         Checks.isTrue(entry.has("text") && entry.path("text").isString(),
                 () -> new McpException("MCP App 资源缺少文本内容（text）"));
+
+        // 核对白名单 MIME 与 UTF-8 体积上限，再清洗危险 HTML 标签
         String mimeType = normalizeMimeType(entry.path("mimeType").asString(""));
         Checks.isTrue(ALLOWED_MIME_TYPES.contains(mimeType),
                 () -> new McpException("MCP App 资源内容类型不在白名单内：" + (mimeType.isEmpty() ? "(空)" : mimeType)));
@@ -156,12 +167,14 @@ public record McpAppResource(String uri, String mimeType, String text, String cs
         return cleaned;
     }
 
+    // 从 contents 列表里优先找 uri 精确匹配的条目，找不到就退回第一条有效对象
     private static JsonNode selectContentEntry(String requestedUri, JsonNode contents) {
         JsonNode fallback = null;
         for (JsonNode item : contents) {
             if (!item.isObject()) {
                 continue;
             }
+            // 先记住第一个合法对象当兜底，再看有没有精确命中请求 URI 的条目
             if (fallback == null) {
                 fallback = item;
             }

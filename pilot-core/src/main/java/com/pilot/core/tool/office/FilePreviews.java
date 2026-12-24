@@ -44,7 +44,9 @@ public final class FilePreviews {
     public record Result(int pages, String notice) {
     }
 
+    // 按文件类型决定是否走服务端光栅化预览；PDF 按输出目录分段加锁并复用已有 PNG 缓存
     public static Result generate(Path source, Path directory) throws IOException {
+        // 先卡大小和格式：OOXML 已改由前端浏览器直接渲染，这里只接 PDF
         OfficeSupport.bounded(source, OfficeSupport.MAX_OFFICE_BYTES);
         String ext = OfficeSupport.extension(source);
         if (!".pdf".equals(ext)) {
@@ -54,6 +56,7 @@ public final class FilePreviews {
             };
         }
 
+        // 同目录串行渲染，避免多个标签页同时打开一份 PDF 互相写花临时文件
         Path normalizedDir = directory.toAbsolutePath().normalize();
         Object lock = LOCKS[(normalizedDir.hashCode() & Integer.MAX_VALUE) % LOCKS.length];
         synchronized (lock) {
@@ -68,6 +71,7 @@ public final class FilePreviews {
         }
     }
 
+    // 读取缓存元信息并抽查首尾两张 PNG，确认缓存完整可用再直接复用
     private static Result readCached(Path directory) {
         Path meta = directory.resolve(META_FILE);
         if (!Files.isRegularFile(meta)) {
@@ -78,6 +82,8 @@ public final class FilePreviews {
             if (lines.size() < 2) {
                 return null;
             }
+
+            // 元信息第一行是总页数，后面都是提示文案；首尾页缺任意一张就当缓存失效重画
             int pages = Integer.parseInt(lines.get(0).strip());
             if (pages < 1
                     || !Files.isRegularFile(directory.resolve("page-1.png"))
@@ -91,6 +97,7 @@ public final class FilePreviews {
         }
     }
 
+    // 原子落盘预览缓存元信息，避免并发读到写了一半的 .preview-meta
     private static void writeCached(Path directory, Result result) {
         if (result.pages() < 1) {
             return;
@@ -104,12 +111,15 @@ public final class FilePreviews {
         }
     }
 
+    // 逐页把 PDF 光栅化为 PNG，最多只画前 MAX_PAGES 页防止大文档拖垮内存
     private static Result pdf(Path source, Path directory) throws IOException {
         try (PDDocument document = Loader.loadPDF(source.toFile())) {
             int rawPages = document.getNumberOfPages();
             int total = Math.min(rawPages, MAX_PAGES);
             PDFRenderer renderer = new PDFRenderer(document);
+            // 开启子采样，遇到超高分辨率内嵌扫描图时可大幅省内存
             renderer.setSubsamplingAllowed(true);
+
             for (int page = 1; page <= total; page++) {
                 BufferedImage img = OfficeSupport.renderPdfPage(
                         renderer, document.getPage(page - 1), page - 1, PDF_DPI, ImageType.RGB);
@@ -129,6 +139,7 @@ public final class FilePreviews {
         BufferedImage image = new BufferedImage(outW, outH, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         try {
+            // 开启抗锯齿与高质量缩放，再铺一层白底，防止透明背景幻灯片导出成黑底
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
@@ -142,6 +153,7 @@ public final class FilePreviews {
         return image;
     }
 
+    // 先写同目录 .tmp 再原子替换，避免前端预览读到半截 PNG
     private static void writeAtomic(BufferedImage image, Path target) throws IOException {
         Path temp = target.resolveSibling(target.getFileName() + ".tmp");
         if (!ImageIO.write(image, "png", temp.toFile())) {

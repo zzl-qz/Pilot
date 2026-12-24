@@ -52,6 +52,7 @@ final class OfficeFonts {
     private OfficeFonts() {
     }
 
+    // 扫一遍字符，只要出现超过 0x7F 的非 ASCII 字符就必须嵌入字体，标准 14 字体画不出中文
     static boolean needsEmbeddedFont(String text) {
         for (int i = 0; i < text.length(); i++) {
             if (text.charAt(i) > 0x7F) {
@@ -112,11 +113,13 @@ final class OfficeFonts {
      * 加载字体文件：单文件字体直接加载，TTC 集合逐个尝试取第一个可用子字体
      */
     static FontHandle load(PDDocument document, Path font) throws IOException {
+        // 单文件 .ttf/.otf 直接加载，不涉及集合句柄生命周期
         String suffix = font.getFileName().toString().toLowerCase(Locale.ROOT);
         if (!suffix.endsWith(".ttc")) {
             return new FontHandle(PDType0Font.load(document, font.toFile()), null, font.toString());
         }
 
+        // TTC 集合里打包了多个子字体，逐个试到第一个能正常嵌入的；集合必须留到文档 save 后再关
         TrueTypeCollection collection = new TrueTypeCollection(font.toFile());
         try {
             AtomicReference<PDType0Font> chosen = new AtomicReference<>();
@@ -131,6 +134,7 @@ final class OfficeFonts {
         }
     }
 
+    // 探测 Windows 系统自带中文字体目录（优先单文件 TTF，再试微软雅黑/宋体 TTC）
     private static void addWindowsFontCandidates(List<Path> candidates) {
         String winDir = System.getenv("SystemRoot");
         if (winDir == null || winDir.isBlank()) winDir = System.getenv("WINDIR");
@@ -142,6 +146,7 @@ final class OfficeFonts {
         }
     }
 
+    // 尝试加载 TTC 中的单个子字体，已有成功项就直接跳过，失败记最后一次异常用于排障
     private static void tryLoadTtcFont(PDDocument document, TrueTypeFont ttf, AtomicReference<PDType0Font> chosen,
                                        AtomicReference<IOException> last) {
         if (chosen.get() != null) return;
@@ -152,6 +157,7 @@ final class OfficeFonts {
         }
     }
 
+    // 拼出缺字体时的明确报错和三种可执行替代方案
     static String missingFontHint() {
         return "PDF 含非 ASCII 字符，但本机未找到可嵌入的中文字体，也没有可用的 font_path。"
                 + "可选替代：① 把一份开源中文字体（.ttf/.otf/.ttc）放进工作区并用 font_path 指定；"

@@ -77,6 +77,7 @@ class McpStdioTransport {
         this.onTerminated = onTerminated;
     }
 
+    // 仅当传输未关闭且底层子进程存活时视为在线
     boolean running() {
         if (closed.get()) {
             return false;
@@ -90,7 +91,9 @@ class McpStdioTransport {
         return current == null ? null : current.toHandle();
     }
 
+    // 清洗继承环境变量、拼入附加 PATH 与配置 env 后拉起本地子进程，并启动后台读帧线程
     void startProcess() {
+        // 先按操作系统补齐可执行命令（Windows 补 .cmd/uvx 路径），再用白名单清洗继承环境防密钥串流
         List<String> command = new ArrayList<>();
         command.add(resolveCommand(config.command()));
         command.addAll(config.args());
@@ -105,6 +108,8 @@ class McpStdioTransport {
         builder.environment().putAll(config.env());
         builder.redirectError(logFile == null ? ProcessBuilder.Redirect.DISCARD
                 : ProcessBuilder.Redirect.appendTo(logFile.toFile()));
+
+        // 拉起进程后立刻起守护线程读 stdout；启动失败要立刻关写线程池防止线程泄漏
         try {
             if (logFile != null && logFile.getParent() != null) {
                 Files.createDirectories(logFile.getParent());
@@ -121,6 +126,7 @@ class McpStdioTransport {
         }
     }
 
+    // 异步转同步发 JSON-RPC 请求：先登记 future 再入队写管道，超时或中断时按方法语义取消或熔断连接
     JsonNode request(long id, String method, Map<String, Object> params, long deadline) {
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         AtomicBoolean dispatched = new AtomicBoolean();
@@ -172,6 +178,7 @@ class McpStdioTransport {
         }
     }
 
+    // 发送无 id 的单向 JSON-RPC 通知（如 notifications/initialized）
     void sendNotification(String method, long deadline) {
         try {
             write(Map.of("jsonrpc", "2.0", "method", method), deadline, new AtomicBoolean())
@@ -184,6 +191,7 @@ class McpStdioTransport {
         }
     }
 
+    // 幂等终止传输：批量快速失败全部在途请求/写入、停写线程、杀子进程并异步关管道
     void terminate(McpException failure) {
         if (!closed.compareAndSet(false, true)) {
             return;
@@ -228,6 +236,7 @@ class McpStdioTransport {
         return List.of("npx", "npm", "pnpm", "yarn").contains(lower) ? command + ".cmd" : command;
     }
 
+    // 在 Windows PATH 里查找 uvx 真实可执行文件（兼容 .exe/.cmd），找不到原样返回
     private static String resolveUvxCommand(String command, String path) {
         if (path == null || path.isBlank()) return command;
         return ExecutablePath.executableCandidates(ExecutablePath.directories(path), command, true)
@@ -241,11 +250,13 @@ class McpStdioTransport {
         return resolveCommand(command, HostOs.isWindows(), ExecutablePath.inherited(System.getenv()));
     }
 
+    // 只有资源/提示读取这类无副作用查询允许单次超时软取消，tools/call 绝不软取消
     private static boolean isReadOnlyMetadataMethod(String method) {
         return "resources/list".equals(method) || "resources/read".equals(method)
                 || "prompts/list".equals(method) || "prompts/get".equals(method);
     }
 
+    // 请求超时或被中断后补发一条 MCP 规范的 notifications/cancelled，提醒子进程停手
     private void sendCancelNotification(long requestId, String reason) {
         if (!running()) {
             return;
@@ -259,6 +270,7 @@ class McpStdioTransport {
 
     // 序列化、排队、管道写入及 flush 共用同一绝对时限，读取线程绝不阻塞等待写入
     private CompletableFuture<Void> write(Map<String, Object> message, long deadline, AtomicBoolean dispatched) {
+        // 先登记在途写入并挂上硬超时，写管道卡死超时直接熔断整个连接
         CompletableFuture<Void> written = new CompletableFuture<>();
         writes.put(written, Boolean.TRUE);
         written.orTimeout(McpClient.remaining(deadline), TimeUnit.NANOSECONDS).whenComplete((ignored, error) -> {
@@ -267,6 +279,8 @@ class McpStdioTransport {
                 terminate(new McpException("MCP 发送超时，连接已关闭"));
             }
         });
+
+        // 投递给单线程有界写执行器，队列满或进程已停则立刻让 future 失败
         try {
             Checks.isTrue(running(), () -> new McpException("MCP 服务器 " + name + " 未运行"));
             writer.execute(() -> writeMessageTask(message, deadline, dispatched, written));
@@ -276,6 +290,7 @@ class McpStdioTransport {
         return written;
     }
 
+    // 在单写线程内序列化、限长校验并把一行 JSON 刷进子进程 stdin
     private void writeMessageTask(Map<String, Object> message, long deadline, AtomicBoolean dispatched,
             CompletableFuture<Void> written) {
         if (written.isDone() || closed.get()) return;
@@ -297,6 +312,7 @@ class McpStdioTransport {
         }
     }
 
+    // 后台读帧主循环：按行读取子进程 stdout，任一异常或 EOF 均终止传输并唤醒全部等待方
     private void readLoop(Process owner) {
         try (InputStream reader = new BufferedInputStream(owner.getInputStream())) {
             byte[] line;
@@ -310,6 +326,7 @@ class McpStdioTransport {
         }
     }
 
+    // 分发单条 JSON-RPC 报文：服务端通知、服务端反向请求或匹配 pending 表的响应
     private void dispatchFrame(byte[] line) {
         JsonNode node = McpJson.parse(line);
         if (node == null || node.isMissingNode()) return;
@@ -325,6 +342,7 @@ class McpStdioTransport {
         if (!hasMethod && node.has("id")) completePendingResponse(node);
     }
 
+    // 校验响应结构合法后完成对应 requestId 的 future，结构损坏直接抛错熔断连接
     private void completePendingResponse(JsonNode node) {
         CompletableFuture<JsonNode> future = pending.get(node.path("id").asLong(-1));
         if (future == null) return;
@@ -336,6 +354,7 @@ class McpStdioTransport {
         future.complete(node);
     }
 
+    // 应答子进程主动发来的请求：ping 正常回空对象，其余方法统一回 -32601 不支持
     private void answerServerRequest(JsonNode request) {
         Map<String, Object> reply = new LinkedHashMap<>();
         reply.put("jsonrpc", "2.0");

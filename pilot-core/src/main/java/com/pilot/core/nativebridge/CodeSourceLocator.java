@@ -56,6 +56,8 @@ public final class CodeSourceLocator {
         if (pathString == null || pathString.isBlank()) {
             return null;
         }
+
+        // 目录直接返回；如果是 jar/war 归档文件就回退到它的父目录，方便找旁边的 native/ 目录
         try {
             Path path = Path.of(pathString).toAbsolutePath().normalize();
             if (Files.isDirectory(path)) {
@@ -117,6 +119,7 @@ public final class CodeSourceLocator {
         return trimTrailingSlash(decoded, windows);
     }
 
+    // 截掉 Spring Boot 嵌套 JAR 里的 /!BOOT-INF/... 或 !/... 内部条目后缀，只保留外层归档路径
     private static String stripNestedBangSuffix(String value) {
         int slashBang = value.indexOf("/!");
         int bangSlash = value.indexOf("!/");
@@ -131,6 +134,7 @@ public final class CodeSourceLocator {
         return cut >= 0 ? value.substring(0, cut) : value;
     }
 
+    // 剥掉 file: 后可能带的 //localhost/ 或 /// 前缀，保留标准根路径斜杠
     private static String stripFileScheme(String rest) {
         if (startsWithIgnoreCase(rest, "//localhost/")) {
             return rest.substring("//localhost".length());
@@ -141,6 +145,7 @@ public final class CodeSourceLocator {
         return rest;
     }
 
+    // 判断是否还带着 http:/jrt: 等非本地协议前缀，避免把远程或模块化 URI 误当本地路径
     private static boolean hasOtherUriScheme(String value) {
         // 允许 Windows 盘符（如 C:/...）以及绝对路径（/...）
         if (value.startsWith("/") || (value.length() >= 2 && isAsciiLetter(value.charAt(0)) && value.charAt(1) == ':')) {
@@ -151,10 +156,13 @@ public final class CodeSourceLocator {
         return colon > 0 && (slash < 0 || colon < slash);
     }
 
+    // 手写 UTF-8 百分号解码（不用 URLDecoder，防把路径里的 '+' 误解成空格）
     private static String percentDecodeUtf8(String input) {
         if (input.indexOf('%') < 0) return input;
         ByteArrayOutputStream out = new ByteArrayOutputStream(input.length());
         int len = input.length();
+
+        // 合法 %XX 还原成原始字节，非转义字符原样写 UTF-8，最后整体按 UTF-8 拼回中文/空格路径
         for (int i = 0; i < len; i++) {
             int decoded = decodePercentByte(input, i);
             if (decoded >= 0) {
@@ -167,6 +175,7 @@ public final class CodeSourceLocator {
         return out.toString(StandardCharsets.UTF_8);
     }
 
+    // 尝试解码 index 处的 %XX 十六进制字节，不合法返回 -1
     private static int decodePercentByte(String input, int index) {
         if (input.charAt(index) != '%' || index + 2 >= input.length()) return -1;
         int hi = Character.digit(input.charAt(index + 1), 16);
@@ -174,6 +183,7 @@ public final class CodeSourceLocator {
         return hi >= 0 && lo >= 0 ? (hi << 4) | lo : -1;
     }
 
+    // 去掉路径尾部多余斜杠，但保留根路径 / 和 Windows 盘符根 C:\
     private static String trimTrailingSlash(String path, boolean windows) {
         String trimmed = path;
         while (trimmed.length() > 1 && (trimmed.endsWith("/") || (windows && trimmed.endsWith("\\")))) {
@@ -185,6 +195,7 @@ public final class CodeSourceLocator {
         return trimmed;
     }
 
+    // 按后缀判断是否属于归档文件（.jar / .war / .zip）
     private static boolean looksLikeArchive(String path) {
         String lower = path.toLowerCase(Locale.ROOT);
         return lower.endsWith(".jar") || lower.endsWith(".war") || lower.endsWith(".zip");

@@ -37,6 +37,8 @@ public final class PilotNativeAst {
         if (ext == null || ext.isBlank() || content == null) {
             return Optional.empty();
         }
+
+        // 调用 Rust tree-sitter 解析；不支持该后缀或动态库不可用时返回空，让上层平滑回退 Java 正则提取
         Optional<JsonNode> raw = PilotNativeLibrary.call("ast.extract",
                 Map.of("ext", ext, "content", content, "include_identifiers", includeIdentifiers));
         if (raw.isEmpty()) {
@@ -55,9 +57,12 @@ public final class PilotNativeAst {
                 parseIdentifiers(data.path("identifiers"))));
     }
 
+    // 解析符号数组并兜底合法 1-based 行号区间（endLine >= startLine >= 1）
     private static List<SymbolInfo> parseSymbols(JsonNode symArray) {
         if (!symArray.isArray()) return List.of();
         List<SymbolInfo> symbols = new ArrayList<>();
+
+        // 跳过空名占位节点，补齐默认类型与行号边界
         for (JsonNode item : symArray) {
             String name = item.path("name").asString("");
             if (name.isBlank()) continue;
@@ -75,6 +80,7 @@ public final class PilotNativeAst {
         return List.copyOf(symbols);
     }
 
+    // 收集去重且保序的源码标识符集合
     private static Set<String> parseIdentifiers(JsonNode idArray) {
         if (!idArray.isArray()) return Set.of();
         Set<String> identifiers = new LinkedHashSet<>();

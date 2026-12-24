@@ -155,6 +155,7 @@ public class PluginBundleRegistry {
         }
     }
 
+    // 先在同一根目录下建临时暂存目录完成安全拷贝和禁用标记同步，最后原子移动就位；失败自动清理暂存
     private void stageAndMoveBundle(Path rootDir, Path realSource, Path targetDir, PluginManifest manifest)
             throws IOException {
         Files.createDirectories(rootDir);
@@ -186,6 +187,7 @@ public class PluginBundleRegistry {
         LocatedBundle located = locateBundle(id, null)
                 .orElseThrow(() -> new IllegalArgumentException("未找到已安装的插件：" + id));
         try {
+            // 同时维护目录内的 .disabled 标记和根目录 plugins-state.json，保留原安装时间与来源路径
             PluginStateStore.syncDisabledMarker(located.getDir(), enabled);
             PluginStateStore.StoredState prev = PluginStateStore.loadAll(located.getRoot().directory()).get(id);
             Instant installedAt = prev != null && prev.getInstalledAt() != null
@@ -207,12 +209,15 @@ public class PluginBundleRegistry {
         return uninstall(id, null);
     }
 
+    // 按插件 id 和可选作用域卸载：删除前再验一次子目录边界和符号链接，防止删到根目录外
     public synchronized boolean uninstall(String id, String scope) {
         PluginBundleFiles.validateId(id);
         LocatedBundle located = locateBundle(id, scope).orElse(null);
         if (located == null) {
             return false;
         }
+
+        // 先校验删除目标确属根目录直属真实子目录，再删文件树并清理状态表条目
         Path target = PluginBundleFiles.resolveChildDirectory(located.getRoot().directory(), id);
         Checks.isTrue(!Files.isSymbolicLink(target), "拒绝卸载符号链接插件目录：" + id);
         try {
@@ -256,10 +261,13 @@ public class PluginBundleRegistry {
         return list().stream().filter(PluginBundle::enabled).toList();
     }
 
+    // 扫描单个安装根目录下的普通子目录（跳过隐藏目录、暂存目录和符号链接）并加载有效插件
     private void scanRoot(RootSpec root, Map<String, PluginBundle> byId) {
         if (!Files.isDirectory(root.directory())) {
             return;
         }
+
+        // 一次读出该根目录的持久化启停表，然后按目录名排序逐个解析插件清单
         Map<String, PluginStateStore.StoredState> states = PluginStateStore.loadAll(root.directory());
         List<Path> children;
         try (Stream<Path> stream = Files.list(root.directory())) {
@@ -278,10 +286,13 @@ public class PluginBundleRegistry {
         }
     }
 
+    // 解析单个插件子目录：校验目录名必须等于 manifest.id，且已由更高优先级根目录收录时直接让位
     private void scanPluginDir(RootSpec root, Path dir, Map<String, PluginStateStore.StoredState> states,
                                Map<String, PluginBundle> byId) {
         Path manifestFile = dir.resolve(PluginManifest.FILE_NAME);
         if (!Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) return;
+
+        // 目录名与 id 强制对齐，既防伪装遮蔽也让后续按 id 精准定位目录可靠
         try {
             PluginManifest manifest = PluginManifest.load(manifestFile);
             if (!dir.getFileName().toString().equals(manifest.id())) {
@@ -295,6 +306,7 @@ public class PluginBundleRegistry {
         }
     }
 
+    // 合并清单默认值、plugins-state.json 覆写与 .disabled 标记（任一处禁用即生效），并清点六类组件
     private PluginBundle buildBundle(RootSpec root, Path dir, PluginManifest manifest,
                                      PluginStateStore.StoredState stored) {
         boolean markerDisabled = Files.exists(dir.resolve(DISABLED_MARKER), LinkOption.NOFOLLOW_LINKS);
@@ -309,6 +321,7 @@ public class PluginBundleRegistry {
         return new PluginBundle(manifest, dir, root.scope(), enabled, installedAt, sourcePath, inventory);
     }
 
+    // 按优先级遍历根目录定位指定 id 的插件包（可选按 scope 过滤）
     private Optional<LocatedBundle> locateBundle(String id, String scope) {
         String normalizedScope = Copies.trimmed(scope);
         for (RootSpec root : roots) {
@@ -319,6 +332,7 @@ public class PluginBundleRegistry {
         return Optional.empty();
     }
 
+    // 在单个根目录下按 id 直达对应子目录并复核 plugin.json 里的 id 匹配
     private LocatedBundle locateBundleInRoot(RootSpec root, String id) {
         Path candidate = PluginBundleFiles.resolveChildDirectory(root.directory(), id);
         Path manifestFile = candidate.resolve(PluginManifest.FILE_NAME);
@@ -326,6 +340,8 @@ public class PluginBundleRegistry {
                 || !Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
+
+        // 读出清单并核实声明的 id 与目录名一致，避免目录被手工改名后误删错插件
         try {
             PluginManifest manifest = PluginManifest.load(manifestFile);
             return manifest.id().equals(id) ? new LocatedBundle(root, candidate, manifest) : null;
@@ -335,6 +351,7 @@ public class PluginBundleRegistry {
         }
     }
 
+    // 解析目标安装作用域对应的根目录，未传 scope 时默认装到优先级最高的根目录
     private RootSpec resolveTargetRoot(String targetScope) {
         Checks.isTrue(!roots.isEmpty(), () -> new IllegalStateException("未配置任何插件安装根目录"));
         String normalized = Copies.trimmed(targetScope);
@@ -351,6 +368,7 @@ public class PluginBundleRegistry {
         return roots.isEmpty() ? PluginBundle.SCOPE_USER : roots.getFirst().scope();
     }
 
+    // 按物理目录去重根目录列表（保留靠前的高优先级项），避免工作区恰好在用户目录下时扫两遍
     private static List<RootSpec> deduplicateRoots(List<RootSpec> input) {
         if (input == null || input.isEmpty()) {
             return List.of();

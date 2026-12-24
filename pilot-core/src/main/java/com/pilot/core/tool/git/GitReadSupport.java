@@ -39,6 +39,7 @@ final class GitReadSupport {
         return isInsideGitRepo(paths.root()) ? null : "ERROR: 当前工作区不是 Git 仓库";
     }
 
+    // 沿父目录向上找非软链 .git 标识（兼容主仓 .git 目录和 worktree 的 .git 指针文件）
     static boolean isInsideGitRepo(Path start) {
         for (Path dir = start.toAbsolutePath().normalize(); dir != null; dir = dir.getParent()) {
             Path dotGit = dir.resolve(".git");
@@ -49,6 +50,7 @@ final class GitReadSupport {
         return false;
     }
 
+    // 把工作区内相对路径归一化成 git 字面 pathspec（:(literal)...），防通配符误展开
     static String resolvePathspec(PathValidator paths, String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
             return null;
@@ -61,10 +63,13 @@ final class GitReadSupport {
         return ":(literal)" + relative;
     }
 
+    // 带 AgentScope 权限边界校验的 pathspec 解析：子代理路径受限时必须给出允许范围内的具体路径
     static String resolveScopedPathspec(PathValidator paths, AgentScope scope, String rawPath) {
         if (scope == null) {
             return resolvePathspec(paths, rawPath);
         }
+
+        // 受限子代理禁止空 path 或 "." 扫全仓，只能查询白名单范围内的具体子路径
         boolean restricted = !scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty();
         if (rawPath == null || rawPath.isBlank()) {
             Checks.isTrue(!restricted, "AgentScope 路径受限时必须指定 path");
@@ -85,6 +90,7 @@ final class GitReadSupport {
      */
     static String runScoped(PathValidator paths, AgentScope scope, String rawPath, String commandLabel,
                             List<String> baseCommand, Function<RunResult, String> formatter) {
+        // 先核对工作区在 Git 仓库内并解析安全 pathspec
         String repositoryError = repositoryError(paths);
         if (repositoryError != null) {
             return repositoryError;
@@ -95,6 +101,8 @@ final class GitReadSupport {
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }
+
+        // 拼上 -- <pathspec> 执行 git，交给调用方 formatter 渲染，返回 null 时走统一错误兜底
         List<String> command = new ArrayList<>(baseCommand);
         if (pathspec != null) {
             command.add("--");
@@ -120,6 +128,7 @@ final class GitReadSupport {
         return execute(workspace, gitArgs, true);
     }
 
+    // 清洗环境变量并带超时/字节上限执行 git 子进程，禁用交互式凭据弹窗和分页器
     private static RunResult execute(Path workspace, List<String> gitArgs, boolean allowHooks) {
         // 统一禁用 quotepath、fsmonitor、外部 diff 与默认 hooks，确保三平台输出稳定安全
         List<String> command = new ArrayList<>(gitArgs.size() + 12);
@@ -162,12 +171,16 @@ final class GitReadSupport {
         }
     }
 
+    // 把超长 git 输出按行上限截断，并在末尾附上总行数与缩小范围的操作建议
     static String truncateLines(String raw, int maxLines, String hint) {
+        // 先统一换行符再拆行，没超上限直接去掉末尾空白返回
         String normalized = raw == null ? "" : raw.replace("\r\n", "\n").replace('\r', '\n');
         List<String> lines = normalized.lines().toList();
         if (lines.size() <= maxLines) {
             return normalized.stripTrailing();
         }
+
+        // 只拼前 maxLines 行并补截断提示尾巴
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < maxLines; i++) {
             if (i > 0) {

@@ -109,10 +109,13 @@ public record WebSearchConfig(
                 PublicSources.DEFAULT, Map.of());
     }
 
+    // 解析目标提供商的 API Key：显式指定 > 分提供商专属表 > AUTO 模式下从通用 Key 反推
     public String resolveApiKey(WebSearchProvider target) {
         if (target == null || !target.requiresApiKey()) {
             return "";
         }
+
+        // 优先用当前显式选中的单 Key，再查分厂商专属表，最后兼容旧版只填了一个通用 Key 的配置
         if (provider == target && !apiKey.isBlank()) {
             return apiKey;
         }
@@ -135,6 +138,8 @@ public record WebSearchConfig(
      */
     public List<WebSearchProvider> configuredApiProviders() {
         List<WebSearchProvider> list = new ArrayList<>();
+
+        // 按固定优先级把配了专属 Key 的商用源排出来，最后再补上通用 apiKey 推断出的那一家
         for (WebSearchProvider candidate : WebSearchProvider.apiProviders()) {
             String specific = providerKeys.get(candidate);
             if (specific != null && !specific.isBlank()) {
@@ -158,6 +163,7 @@ public record WebSearchConfig(
         return list.isEmpty() ? null : list.get(0);
     }
 
+    // 解析请求端点：SearXNG 走本机地址，商用源按“专属端点 > 通用端点 > 厂商默认地址”依次兜底
     public URI resolveEndpoint(WebSearchProvider target) {
         if (target == WebSearchProvider.SEARXNG) {
             return searxngEndpoint;
@@ -165,6 +171,8 @@ public record WebSearchConfig(
         if (target != null && providerEndpoints.containsKey(target)) {
             return providerEndpoints.get(target);
         }
+
+        // 通用 apiEndpoint 只配给当前显式选中或自动推断命中的厂商，避免串到别的商用源
         if (apiEndpoint != null
                 && (target == provider || (provider == WebSearchProvider.AUTO && inferGenericApiProvider() == target))) {
             return apiEndpoint;
@@ -198,7 +206,9 @@ public record WebSearchConfig(
         return trimmed.substring(0, Math.min(6, trimmed.length())) + "…" + trimmed.substring(trimmed.length() - 4);
     }
 
+    // 当用户只填了通用 apiKey/apiEndpoint 没选厂商时，先按域名关键词、再按 Key 特征前缀猜提供商
     private WebSearchProvider inferGenericApiProvider() {
+        // 1. 优先从自定义端点主机名识别厂商
         if (apiEndpoint != null && apiEndpoint.getHost() != null) {
             String host = apiEndpoint.getHost().toLowerCase(Locale.ROOT);
             if (host.contains("bocha")) {
@@ -217,6 +227,8 @@ public record WebSearchConfig(
                 return WebSearchProvider.EXA;
             }
         }
+
+        // 2. 没配自定义端点时，根据各家特征前缀识别（Tavily 以 tvly- 开头，Brave 以 BSA 开头）
         if (apiKey.startsWith("tvly-")) {
             return WebSearchProvider.TAVILY;
         }
@@ -226,6 +238,7 @@ public record WebSearchConfig(
         return null;
     }
 
+    // 去掉端点末尾多余斜杠，避免后面拼路径时出现双斜杠
     private static URI stripTrailingSlash(URI uri) {
         String text = uri.toString();
         while (text.endsWith("/") && text.length() > "http://a".length()) {

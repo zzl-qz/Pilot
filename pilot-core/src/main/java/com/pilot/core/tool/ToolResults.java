@@ -78,6 +78,8 @@ public final class ToolResults {
         if (result == null || result.isEmpty()) {
             return false;
         }
+
+        // 只截取 "\n输出:\n" 之前的运行时元数据头逐行扫描，防止被命令打印的文本伪造环境提示
         int outputIndex = result.indexOf("\n输出:\n");
         String header = outputIndex >= 0 ? result.substring(0, outputIndex) : result;
         int start = 0;

@@ -35,6 +35,7 @@ final class McpSchemaNormalizer {
     private McpSchemaNormalizer() {
     }
 
+    // 把 MCP 原始 inputSchema 逐级瘦身到 <= 4 KiB，按描述长度缩减 -> 去描述 -> 砍可选属性三轮兜底
     static Map<String, Object> normalize(JsonNode schema) {
         if (schema == null || !schema.isObject()) {
             return Map.of("type", "object", "properties", Map.of());
@@ -71,6 +72,7 @@ final class McpSchemaNormalizer {
         return trimPropertiesToBudget(slim2);
     }
 
+    // 提前收集根节点下的 $defs 和 definitions，后面遇到本地 $ref 时用来查表内联
     private static Map<String, JsonNode> extractDefinitions(JsonNode root) {
         Map<String, JsonNode> defs = new LinkedHashMap<>();
         for (String key : List.of("$defs", "definitions")) {
@@ -81,6 +83,7 @@ final class McpSchemaNormalizer {
         return defs;
     }
 
+    // 递归清洗任意 Schema 节点；超过 10 层直接折叠成裸 object，防止深层嵌套拖垮模型或栈溢出
     private static Object cleanNode(JsonNode node, CleanSpec spec, int depth, int refDepth) {
         if (node == null || node.isNull()) {
             return null;
@@ -88,6 +91,8 @@ final class McpSchemaNormalizer {
         if (depth > MAX_SCHEMA_DEPTH) {
             return Map.of("type", "object");
         }
+
+        // 按节点类型分派给对象、数组或基础值转换
         if (node.isObject()) {
             return cleanObjectNode(node, spec, depth, refDepth);
         }
@@ -97,6 +102,7 @@ final class McpSchemaNormalizer {
         return primitiveValue(node);
     }
 
+    // 清洗对象节点：浅层 $ref 直接内联展开，其余键跳过冗余元字段后逐项清洗
     private static Object cleanObjectNode(JsonNode node, CleanSpec spec, int depth, int refDepth) {
         JsonNode refNode = node.get("$ref");
         if (refNode != null && refNode.isString() && refDepth < MAX_REF_DEPTH) {
@@ -112,13 +118,16 @@ final class McpSchemaNormalizer {
         return out;
     }
 
+    // 判断字段是否需要剥离（$schema/$defs 等始终剥离，压缩模式下顺带剥离 title/default）
     private static boolean isSkippedSchemaKey(String key, boolean dropExtras) {
         return STRIPPED_KEYS.contains(key) || "$ref".equals(key)
                 || (dropExtras && ("title".equals(key) || "default".equals(key)));
     }
 
+    // 按字段语义分别处理 description 截断、enum 限条和 properties 递归清洗
     private static void putCleanedProperty(Map<String, Object> out, String key, JsonNode val, CleanSpec spec,
             int depth, int refDepth) {
+        // description 按本轮字数预算裁剪成单行，预算为 0 时直接丢弃
         if ("description".equals(key)) {
             String trimmed = spec.getDescLimit() > 0 && val != null && val.isString()
                     ? trimDescription(val.asString(""), spec.getDescLimit()) : "";
@@ -127,6 +136,8 @@ final class McpSchemaNormalizer {
             }
             return;
         }
+
+        // enum 最多保留 24 项，properties 递归清洗每个子字段，其余键通用清洗
         if ("enum".equals(key) && val != null && val.isArray()) {
             out.put(key, cleanEnumArray(val, spec, depth, refDepth));
             return;
@@ -141,12 +152,15 @@ final class McpSchemaNormalizer {
         }
     }
 
+    // 展开本地 #/$defs/xxx 或 #/definitions/xxx 引用，用 activeRefs 栈防循环引用死递归
     private static Object resolveLocalRef(JsonNode node, String ref, CleanSpec spec, int depth, int refDepth) {
         String defName = localDefinitionName(ref);
         JsonNode target = defName == null ? null : spec.getDefs().get(defName);
         if (target == null || !spec.getActiveRefs().add(defName)) {
             return Map.of("type", "object");
         }
+
+        // 递归展开目标定义，若目标本身没写 description 则补上当前引用处的局部说明，finally 里退栈
         try {
             Object resolved = cleanNode(target, spec, depth + 1, refDepth + 1);
             if (!(resolved instanceof Map<?, ?> resolvedMap)) {
@@ -161,6 +175,7 @@ final class McpSchemaNormalizer {
         }
     }
 
+    // 目标定义缺少 description 时，把引用节点旁边的 description 补进来
     private static void copyLocalDescriptionIfAbsent(Map<String, Object> merged, JsonNode localDesc, int descLimit) {
         if (merged.containsKey("description") || descLimit <= 0 || localDesc == null || !localDesc.isString()) {
             return;
@@ -171,6 +186,7 @@ final class McpSchemaNormalizer {
         }
     }
 
+    // 截取枚举数组前 24 项并清洗元素值
     private static List<Object> cleanEnumArray(JsonNode val, CleanSpec spec, int depth, int refDepth) {
         int limit = Math.min(val.size(), MAX_ENUM_ITEMS);
         List<Object> items = new ArrayList<>(limit);
@@ -180,6 +196,7 @@ final class McpSchemaNormalizer {
         return items;
     }
 
+    // 递归清洗 properties 下的每个属性定义
     private static Map<String, Object> cleanPropertiesObject(JsonNode val, CleanSpec spec, int depth, int refDepth) {
         Map<String, Object> props = new LinkedHashMap<>();
         for (String propName : val.propertyNames()) {
@@ -191,6 +208,7 @@ final class McpSchemaNormalizer {
         return props;
     }
 
+    // 递归清洗数组里的每一项
     private static List<Object> cleanArrayNode(JsonNode node, CleanSpec spec, int depth, int refDepth) {
         List<Object> list = new ArrayList<>(node.size());
         for (JsonNode item : node) {
@@ -199,6 +217,7 @@ final class McpSchemaNormalizer {
         return list;
     }
 
+    // 复合节点继续递归清洗，标量节点直接转 Java 原生值
     private static Object primitiveOrClean(JsonNode node, CleanSpec spec, int depth, int refDepth) {
         if (node == null || node.isNull()) {
             return null;
@@ -209,7 +228,9 @@ final class McpSchemaNormalizer {
         return primitiveValue(node);
     }
 
+    // 把 JSON 标量节点还原成 String/Boolean/Long/Double，供后面序列化成普通 Map
     private static Object primitiveValue(JsonNode node) {
+        // 按字符串、布尔、整数、浮点顺序映射，兜底转文本
         if (node.isString()) {
             return node.asString();
         }
@@ -225,6 +246,7 @@ final class McpSchemaNormalizer {
         return node.toString();
     }
 
+    // 只认本地 #/$defs/ 和 #/definitions/ 引用，远程 URL 引用一律忽略不拉取
     private static String localDefinitionName(String ref) {
         if (ref.startsWith("#/$defs/")) {
             return ref.substring("#/$defs/".length());
@@ -235,6 +257,7 @@ final class McpSchemaNormalizer {
         return null;
     }
 
+    // 压成单行并按字符上限截断，避开把 UTF-16 代理对（emoji 等）从中间劈断
     private static String trimDescription(String raw, int limit) {
         if (raw == null || raw.isBlank() || limit <= 0) {
             return "";
@@ -250,6 +273,7 @@ final class McpSchemaNormalizer {
         return single.substring(0, end) + "…";
     }
 
+    // 最后一轮瘦身：优先塞入 required 字段，逐个试探总字节数直到贴近 4 KiB 上限
     @SuppressWarnings("unchecked")
     private static Map<String, Object> trimPropertiesToBudget(Map<String, Object> schema) {
         Map<String, Object> result = new LinkedHashMap<>();
@@ -264,6 +288,7 @@ final class McpSchemaNormalizer {
         return utf8Size(result) <= MAX_SCHEMA_BYTES ? result : Map.of("type", "object", "properties", Map.of());
     }
 
+    // 提取 required 列表里的字段名并保持原顺序
     private static Set<String> collectRequiredNames(Object rawRequired) {
         if (!(rawRequired instanceof List<?> reqList)) return Set.of();
         Set<String> requiredSet = new LinkedHashSet<>();
@@ -273,6 +298,7 @@ final class McpSchemaNormalizer {
         return requiredSet;
     }
 
+    // 按「必填优先、选填在后」逐个往里装属性，一超 4 KiB 就撤回最后一个并停手
     private static void fitPropertiesToBudget(Map<String, Object> result, Map<String, Object> sourceProps,
             Set<String> requiredSet, Map<String, Object> keptProps) {
         for (String key : orderedPropertyKeys(sourceProps, requiredSet)) {
@@ -286,6 +312,7 @@ final class McpSchemaNormalizer {
         }
     }
 
+    // 排好属性装填顺序：必填字段排前面，选填字段排后面
     private static List<String> orderedPropertyKeys(Map<String, Object> sourceProps, Set<String> requiredSet) {
         List<String> orderedKeys = new ArrayList<>();
         for (String req : requiredSet) {
@@ -297,6 +324,7 @@ final class McpSchemaNormalizer {
         return orderedKeys;
     }
 
+    // 裁剪 properties 后同步清理 required，避免出现 required 引用了已被砍掉的属性
     private static void syncRequiredField(Map<String, Object> result, Set<String> requiredSet,
             Map<String, Object> keptProps) {
         List<String> keptRequired = requiredSet.stream().filter(keptProps::containsKey).toList();
@@ -307,6 +335,7 @@ final class McpSchemaNormalizer {
         }
     }
 
+    // 估算序列化成 JSON 后的 UTF-8 字节长度，序列化异常时返回最大值迫使上层降级
     private static int utf8Size(Map<String, Object> map) {
         try {
             return MAPPER.writeValueAsString(map).getBytes(StandardCharsets.UTF_8).length;

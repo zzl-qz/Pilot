@@ -80,6 +80,8 @@ public class McpTrustStore {
             return false;
         }
         String ws = workspaceKey(workspace);
+
+        // 锁内只允许 S1（tools 为空）且配置哈希匹配时写入基线，落盘失败按未钉住降级
         synchronized (this) {
             ServerTrust existing = servers.getOrDefault(ws, Map.of()).get(server);
             if (existing == null || !existing.configHash().equals(configHash) || !existing.tools().isEmpty()) {
@@ -120,6 +122,8 @@ public class McpTrustStore {
         if (current == null || !current.containsKey(server)) {
             return;
         }
+
+        // 先把删除后的快照原子写盘，落盘成功再更新内存表，防磁盘和内存状态分叉
         Map<String, ServerTrust> updated = new LinkedHashMap<>(current);
         updated.remove(server);
         save(snapshotWith(ws, updated));
@@ -134,6 +138,7 @@ public class McpTrustStore {
      * 服务器配置指纹：stdio 钉住 command+args+env（兼容 v1），远程钉住 transport+url+headers
      */
     public static String hash(McpServerConfig config) {
+        // 远程 HTTP：按固定字段顺序和键字典序拼接 transport/url/headers 再算 SHA-256
         if (config.isRemote()) {
             StringBuilder canonical = new StringBuilder("mcp-remote-config-v1\n");
             canonical.append("transport=").append(escape(String.valueOf(config.transport()))).append('\n');
@@ -149,6 +154,8 @@ public class McpTrustStore {
             }
             return sha256(canonical.toString());
         }
+
+        // 本地 stdio：按固定顺序拼接 command、保序 args 与键排序后的 env，避免 Map 迭代顺序影响指纹
         StringBuilder canonical = new StringBuilder("mcp-config-v1\n");
         canonical.append("command=").append(escape(String.valueOf(config.command()))).append('\n');
         canonical.append("args=").append(config.args().size()).append('\n');
@@ -182,6 +189,7 @@ public class McpTrustStore {
         return sha256(canonical.toString());
     }
 
+    // 把工具可选的 _meta.ui 规范拼接进工具指纹，防止只改 UI 地址绕过钉住检查
     private static void appendUiMeta(McpToolInfo.UiMeta ui, StringBuilder canonical) {
         if (ui == null) return;
         canonical.append("\nui={\"height\":").append(ui.height() == null ? "null" : ui.height());
@@ -193,6 +201,7 @@ public class McpTrustStore {
         canonical.append(",\"title\":").append(escape(ui.title())).append('}');
     }
 
+    // 先落盘再改内存：落盘抛错时内存里保持原状，绝不出现内存说已信任但重启后丢失
     private void commit(String ws, String server, ServerTrust updated) {
         Map<String, ServerTrust> current = servers.getOrDefault(ws, Map.of());
         Map<String, ServerTrust> next = new LinkedHashMap<>(current);
@@ -201,6 +210,7 @@ public class McpTrustStore {
         servers.put(ws, Map.copyOf(next));
     }
 
+    // 拷贝一份替换掉单个工作区条目的全量不可变快照，供原子写盘使用
     private Map<String, Map<String, ServerTrust>> snapshotWith(String ws, Map<String, ServerTrust> updated) {
         Map<String, Map<String, ServerTrust>> next = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, ServerTrust>> entry : servers.entrySet()) {
@@ -214,10 +224,13 @@ public class McpTrustStore {
         return next;
     }
 
+    // 将全量信任快照序列化成带版本号的 JSON 并原子写回磁盘
     private void save(Map<String, Map<String, ServerTrust>> snapshot) {
         if (file == null) {
             return;
         }
+
+        // 把两层 Map 组装成 {version, servers} 结构，原子落盘防写一半断电损坏
         Map<String, Object> serversJson = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, ServerTrust>> wsEntry : snapshot.entrySet()) {
             Map<String, Object> byServer = new LinkedHashMap<>();
@@ -236,6 +249,7 @@ public class McpTrustStore {
         }
     }
 
+    // 把单台服务器的信任记录转成可序列化 JSON Map
     private static Map<String, Object> serverJson(ServerTrust trust) {
         Map<String, Object> tools = new LinkedHashMap<>();
         for (Map.Entry<String, ToolPin> pin : trust.tools().entrySet()) {
@@ -251,10 +265,13 @@ public class McpTrustStore {
         return server;
     }
 
+    // 启动时从磁盘加载信任记录；文件超限、损坏或版本不对一律打告警并按全部未信任降级
     private void load() {
         if (file == null || !Files.isRegularFile(file)) {
             return;
         }
+
+        // 先校验文件体积（<= 1 MiB）再解析 JSON，防异常大文件拖慢启动
         try {
             if (Files.size(file) > McpJson.MAX_CONFIG_BYTES) {
                 log.warn("MCP 信任记录 {} 超过大小上限，所有服务器按未信任处理", file);
@@ -271,6 +288,8 @@ public class McpTrustStore {
             log.warn("MCP 信任记录 {} 无法读取，所有服务器按未信任处理: {}", file, e.getMessage());
             return;
         }
+
+        // 核对结构版本号后再逐个工作区还原内存索引
         if (root.path("version").asInt(-1) != FORMAT_VERSION) {
             log.warn("MCP 信任记录 {} 版本不识别（期望 {}），所有服务器按未信任处理", file, FORMAT_VERSION);
             return;
@@ -285,6 +304,7 @@ public class McpTrustStore {
         }
     }
 
+    // 解析单个工作区节点下的全部服务器信任条目
     private static Map<String, ServerTrust> parseWorkspaceServers(JsonNode wsNode) {
         Map<String, ServerTrust> byServer = new LinkedHashMap<>();
         for (String name : wsNode.propertyNames()) {
@@ -293,6 +313,7 @@ public class McpTrustStore {
         return Map.copyOf(byServer);
     }
 
+    // 把单台服务器的 JSON 节点还原成 ServerTrust，时间戳格式损坏时兜底回 Instant.EPOCH
     private static ServerTrust trustJson(JsonNode node) {
         Map<String, ToolPin> tools = new LinkedHashMap<>();
         JsonNode toolsNode = node.path("tools");
@@ -300,6 +321,8 @@ public class McpTrustStore {
             JsonNode pin = toolsNode.path(tool);
             tools.put(tool, new ToolPin(pin.path("hash").asString(""), pin.path("allowed").asBoolean(false)));
         }
+
+        // 兼容坏掉的 trustedAt 字符串，不让单个字段导致整条信任记录崩溃
         Instant trustedAt;
         try {
             trustedAt = Instant.parse(node.path("trustedAt").asString(""));
@@ -313,12 +336,14 @@ public class McpTrustStore {
         return workspace.toAbsolutePath().normalize().toString();
     }
 
-    // 规范化 JSON 值：对象按 key 排序，数组保序，missing/null 统一为 null
+    // 规范化 JSON 值：对象按 key 排序，数组保序，missing/null 统一为 null，确保语义等价的 JSON 算同哈希
     private static void canonical(JsonNode node, StringBuilder out) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             out.append("null");
             return;
         }
+
+        // 对象按键名排序输出，消除服务端字段顺序波动带来的误报漂移
         if (node.isObject()) {
             List<String> names = new ArrayList<>();
             node.propertyNames().forEach(names::add);
@@ -332,6 +357,8 @@ public class McpTrustStore {
             out.append('}');
             return;
         }
+
+        // 数组按原顺序递归输出，标量直接用 JSON 文本表示
         if (node.isArray()) {
             out.append('[');
             for (JsonNode item : node) {
@@ -358,7 +385,9 @@ public class McpTrustStore {
         out.append('"');
     }
 
+    // 按 JSON 字符串规则转义引号、反斜杠与控制字符，避免换行等字符污染规范文本边界
     private static void appendEscapedChar(char c, StringBuilder out) {
+        // 常见空白和引号走短转义，其余不可见控制字符统一转 \\uXXXX
         switch (c) {
             case '"' -> out.append("\\\"");
             case '\\' -> out.append("\\\\");

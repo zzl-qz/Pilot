@@ -75,6 +75,7 @@ class HypothesisObservation {
         return "";
     }
 
+    // 统一路径分隔符并剥掉前导 "./"，避免 Windows 反斜杠或相对前缀导致匹配失败
     static String normalizePathText(String raw) {
         String normalized = raw == null ? "" : raw.strip().replace('\\', '/');
         while (normalized.startsWith("./")) {
@@ -83,11 +84,14 @@ class HypothesisObservation {
         return normalized;
     }
 
+    // 解析形如 "path:10-20" 或 "path:L10-L20: 起始行原文" 的文件行范围引用
     private static LineRange parseLineRange(String normalizedPath, String normalizedCitation) {
         String prefix = normalizedPath + ":";
         if (!normalizedCitation.startsWith(prefix)) {
             return null;
         }
+
+        // 按 '-' 拆出起止行号，并把结束行号后面的可选原文片段留作起始行校验
         String rest = normalizedCitation.substring(prefix.length());
         int dash = rest.indexOf('-');
         if (dash <= 0 || dash >= rest.length() - 1) {
@@ -102,6 +106,7 @@ class HypothesisObservation {
         return start > 0 && end >= start ? new LineRange(start, end, expectedBody) : null;
     }
 
+    // 解析行号 token，兼容带 L/l 前缀（如 L42）
     private static int parseLineNumberToken(String token) {
         if (token == null || token.isEmpty()) {
             return -1;
@@ -110,6 +115,7 @@ class HypothesisObservation {
         return parsePositiveInt(digits);
     }
 
+    // 寻找结束行号与后面附加正文之间的第一个冒号或空白分隔符
     private static int findRangeBodySeparator(String text) {
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -120,6 +126,7 @@ class HypothesisObservation {
         return -1;
     }
 
+    // 剥掉行范围后面附带正文前导的冒号和空白
     private static String stripRangeBodyPrefix(String raw) {
         String text = raw.strip();
         if (text.startsWith(":")) {
@@ -128,6 +135,7 @@ class HypothesisObservation {
         return text;
     }
 
+    // 只解析不超过 9 位的纯数字正整数，避免超长串引发 NumberFormatException
     private static int parsePositiveInt(String text) {
         if (text == null || text.isEmpty() || text.length() > 9 || !text.chars().allMatch(Character::isDigit)) {
             return -1;
@@ -135,6 +143,7 @@ class HypothesisObservation {
         return Integer.parseInt(text);
     }
 
+    // 剥掉命令输出行首常见的 [INFO]/[ERROR]/[WARN] 前缀，方便模型引用不带日志级别的核心正文
     private static String stripLogLevelPrefix(String line) {
         for (String prefix : LOG_LEVEL_PREFIXES) {
             if (line.startsWith(prefix) && line.length() > prefix.length()

@@ -133,8 +133,11 @@ public class AgentProfileCatalog {
         return new AgentProfileCatalog(ordered(byName), List.copyOf(problems));
     }
 
+    // 扫描单个外部目录直属的 .md 普通文件（跳过符号链接防目录逃逸），按文件名排序后逐个加载
     private static void scanRoot(Path root, Map<String, AgentProfile> byName, List<AgentProblem> problems) {
         if (root == null || !Files.isDirectory(root)) return;
+
+        // 先按文件名排序再加载，保证数量达到 32 上限时淘汰顺序在各平台保持一致
         List<Path> files;
         try (Stream<Path> entries = Files.list(root)) {
             files = entries.filter(Files::isRegularFile)
@@ -163,12 +166,15 @@ public class AgentProfileCatalog {
         return Collections.unmodifiableMap(sorted);
     }
 
+    // 从 classpath 的 agents/index.txt 清单加载内置角色，同名角色已被项目/用户级定义时直接让位
     private static void loadBuiltins(Map<String, AgentProfile> byName, List<AgentProblem> problems) {
         ClassLoader loader = AgentProfileCatalog.class.getClassLoader();
         String indexText = readResource(loader, BUILTIN_INDEX);
         if (indexText == null || indexText.isBlank()) {
             return;
         }
+
+        // 逐行读取内置角色名（忽略空行和 # 注释），检查容量后解析落表
         for (String line : indexText.lines().toList()) {
             String name = line.strip();
             if (name.isEmpty() || name.startsWith("#") || byName.containsKey(name)) {
@@ -186,6 +192,7 @@ public class AgentProfileCatalog {
         }
     }
 
+    // 读取 classpath 下的 UTF-8 文本资源，不存在或读失败返回 null
     private static String readResource(ClassLoader loader, String path) {
         try (InputStream stream = loader.getResourceAsStream(path)) {
             return stream == null ? null : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
@@ -194,6 +201,7 @@ public class AgentProfileCatalog {
         }
     }
 
+    // 读取单个外部代理 .md 文件：卡住命名规范和 192KB 体积上限后交给统一解析器
     private static void load(Path file, Map<String, AgentProfile> byName, List<AgentProblem> problems) {
         String fileName = file.getFileName().toString();
         String name = fileName.substring(0, fileName.length() - ".md".length());
@@ -220,6 +228,7 @@ public class AgentProfileCatalog {
         parseAndStore(name, file.toString(), text, byName, problems);
     }
 
+    // 检查有效代理数是否达到 32 个上限，超限时记入 invalid 问题列表明确告知用户
     private static boolean hasCapacity(String name, String source, Map<String, AgentProfile> byName,
                                        List<AgentProblem> problems) {
         if (byName.size() >= MAX_PROFILES) {
@@ -229,6 +238,7 @@ public class AgentProfileCatalog {
         return true;
     }
 
+    // 解析单个代理定义并写入目录表，校验失败仅记入 problems 不中断其余文件扫描
     private static void parseAndStore(String name, String source, String text, Map<String, AgentProfile> byName,
                                       List<AgentProblem> problems) {
         try {

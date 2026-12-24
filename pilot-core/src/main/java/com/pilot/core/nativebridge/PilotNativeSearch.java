@@ -66,6 +66,8 @@ public final class PilotNativeSearch {
         if (spec == null || spec.root() == null) {
             return Optional.empty();
         }
+
+        // 拼装路径、正则与上下文参数并调 Rust ripgrep 核心，按行还原命中结果与分隔符标记
         Map<String, Object> req = buildPatternRequest(
                 spec.root(), spec.workspaceRoot(), spec.pattern(), spec.glob(), spec.skippedDirs());
         req.put("context_lines", Math.max(0, spec.contextLines()));
@@ -103,6 +105,8 @@ public final class PilotNativeSearch {
         if (spec == null || spec.root() == null) {
             return Optional.empty();
         }
+
+        // 组装 IDE 面板的精细搜索选项（大小写、整词、正则、预览半径与 gitignore 开关）
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("root", normalizePath(spec.root()));
         if (spec.workspaceRoot() != null) {
@@ -120,6 +124,7 @@ public final class PilotNativeSearch {
         req.put("skipped_dirs", spec.skippedDirs() == null ? List.of() : List.copyOf(spec.skippedDirs()));
         req.put("respect_git_ignore", spec.respectGitIgnore());
 
+        // 解包逐条行列命中与前后预览行，供 IDE 侧栏直接高亮渲染
         return PilotNativeLibrary.call("search.ide", req).map(data -> {
             List<IdeMatch> items = parseArray(data.path("items"), n -> new IdeMatch(
                     n.path("path").asString(""),
@@ -144,6 +149,8 @@ public final class PilotNativeSearch {
         if (spec == null || spec.root() == null) {
             return Optional.empty();
         }
+
+        // 透传搜索根目录、工作区边界和跳过目录清单，由 Rust 并行扫描并按修改时间倒序返回
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("root", normalizePath(spec.root()));
         if (spec.workspaceRoot() != null) {
@@ -159,6 +166,7 @@ public final class PilotNativeSearch {
                 data.path("truncated").asBoolean(false)));
     }
 
+    // 组装正文搜索与按文件统计共用的基础请求参数
     private static Map<String, Object> buildPatternRequest(Path root, Path workspaceRoot, String pattern, String glob,
                                                            Set<String> skippedDirs) {
         Map<String, Object> req = new LinkedHashMap<>();

@@ -66,6 +66,7 @@ public interface ToolCallJournal {
      * 空账本实现：不记录也不重放
      */
     static ToolCallJournal none() {
+        // 无持久化场景或单测默认空实现：所有读写与清理均直接空转返回
         return new ToolCallJournal() {
             @Override
             public Optional<Recorded> replay(String runId, ToolCall call) {

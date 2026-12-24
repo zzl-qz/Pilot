@@ -76,6 +76,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         this.fetchTimeout = Checks.isNotNull(fetchTimeout, "网页抓取超时不能为空");
     }
 
+    // 抓取公开网页入口：先算总超时截止点并校验首个 URL，再进入带 SSRF 复核的重定向循环
     @Override
     public String execute(Args args) {
         String raw = args == null ? null : args.url();
@@ -85,6 +86,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         int maxChars = args.max_chars() == null ? DEFAULT_MAX_CHARS : args.max_chars();
         long deadlineNanos = System.nanoTime() + fetchTimeout.toNanos();
 
+        // 先做公网地址合法性校验再发请求，所有网络/体积/中断异常统一转成可读 ERROR 文本
         try {
             URI initialUri = URI.create(raw.strip()).normalize();
             validator.validate(initialUri);
@@ -120,6 +122,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         }
     }
 
+    // 手动接管最多 5 次重定向（不用 HttpClient 自动跳转），保证每一跳都能做 SSRF 和循环检测
     private String fetchWithRedirects(URI initialUri, int maxChars, long deadlineNanos)
             throws IOException, InterruptedException {
         URI current = initialUri;
@@ -135,11 +138,14 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         return "ERROR: 网页重定向次数超过 " + MAX_REDIRECTS + " 次上限";
     }
 
+    // 用剩余超时预算发起单跳 GET 请求，并把响应交给分流处理器决定继续跳转还是渲染正文
     private HopOutcome executeHop(URI current, int hop, long deadlineNanos, URI initialUri, int maxChars,
             Set<String> visited) throws IOException, InterruptedException {
+        // 每跳共享同一截止时间，剩多少时间就给这跳多少超时，防止多次重定向叠加把总耗时拖爆
         long remainingNanos = deadlineNanos - System.nanoTime();
         if (remainingNanos <= 0L) return HopOutcome.done("ERROR: 网页请求超时");
         Duration hopTimeout = Duration.ofNanos(Math.max(1_000_000L, remainingNanos));
+
         HttpRequest request = HttpRequest.newBuilder(current)
                 .timeout(hopTimeout)
                 .header("User-Agent", USER_AGENT)
@@ -154,6 +160,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         }
     }
 
+    // 处理单跳响应：3xx 解析跳转，200 复核公网地址后再读正文，其余状态直接报错
     private HopOutcome handleHopResponse(BoundedHttp.Exchange response, URI current, int hop, URI initialUri,
             int maxChars, Set<String> visited) throws IOException {
         int status = response.statusCode();
@@ -165,6 +172,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         return HopOutcome.done(readAndRenderBody(response, initialUri, current, maxChars));
     }
 
+    // 解析 Location 跳转地址：拦截缺头、超跳数、重定向成环和跳往内网地址
     private HopOutcome resolveRedirect(BoundedHttp.Exchange response, URI current, int hop, Set<String> visited) {
         String location = response.headers().firstValue("location").orElse("").strip();
         if (location.isEmpty()) return HopOutcome.done("ERROR: 网页返回重定向（HTTP " + response.statusCode() + "）但缺少 Location 头");
@@ -175,6 +183,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         return redirectError != null ? HopOutcome.done(redirectError) : HopOutcome.redirect(next);
     }
 
+    // 校验目标 URL 是否为合法公网地址，被拒时返回带统一前缀的错误提示
     private String validateTarget(URI target, String reasonPrefix) {
         try {
             validator.validate(target);
@@ -229,14 +238,17 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         PublicHttpUrls.validate(uri);
     }
 
+    // 校验媒体类型、按 2 MiB 限额读完并解压响应体，再抽取标题和清洗正文（带“不可信资料”隔离头）
     private static String readAndRenderBody(BoundedHttp.Exchange response, URI initialUri, URI finalUri, int maxChars)
             throws IOException {
+        // 1. 拒绝二进制文件，只放行 HTML/纯文本/Markdown/JSON/XML
         String contentType = response.headers().firstValue("content-type").orElse("");
         String lowerType = contentType.toLowerCase(Locale.ROOT);
         if (!isSupportedContentType(lowerType)) {
             return "ERROR: 仅支持 HTML、纯文本、Markdown、JSON 或 XML 网页";
         }
 
+        // 2. 限额读完字节流，gzip 响应同样受 2 MiB 解压后上限保护防压缩炸弹
         byte[] body;
         try (InputStream stream = response.body()) {
             body = stream.readNBytes(MAX_BYTES + 1);
@@ -251,6 +263,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
             body = WebSearchHttpSupport.gunzipBounded(body, MAX_BYTES);
         }
 
+        // 3. 探测编码解码正文，HTML 抽主体并识别空壳 SPA，超长时按 maxChars 截断
         boolean html = lowerType.contains("text/html") || lowerType.contains("application/xhtml+xml");
         Charset charset = WebHtmlExtractor.detectCharset(contentType, body, html);
         String decoded = WebHtmlExtractor.stripBom(new String(body, charset));
@@ -266,6 +279,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
             text = text.substring(0, maxChars) + "\n[内容已截断]";
         }
 
+        // 4. 组装带来源、重定向轨迹和“不可信资料”提示的输出，防网页内容触发提示词注入
         StringBuilder out = new StringBuilder();
         out.append("来源: ").append(finalUri);
         if (!finalUri.equals(initialUri)) {

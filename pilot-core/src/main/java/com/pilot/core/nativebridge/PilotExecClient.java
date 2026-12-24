@@ -104,6 +104,7 @@ public final class PilotExecClient {
         return probeWithTimeout(PROBE_TIMEOUT_SECONDS);
     }
 
+    // 带超时与双重检查锁执行能力探测：命中有效缓存直接返回，否则单线程跑一次并回填缓存
     static Optional<ProbeInfo> probeWithTimeout(long timeoutSeconds) {
         Optional<Path> bin = binary();
         if (bin.isEmpty()) {
@@ -111,6 +112,8 @@ public final class PilotExecClient {
         }
         Path path = bin.get();
         long now = System.nanoTime();
+
+        // 热路径无锁读缓存；路径变了或瞬态负缓存过期再进锁重测
         ProbeCache cached = cachedProbe;
         if (cached != null && cached.isActive(path, now)) {
             return Optional.ofNullable(cached.getInfo());
@@ -127,6 +130,7 @@ public final class PilotExecClient {
         }
     }
 
+    // 线程中断绝不写缓存；确定性结果永久缓存，瞬态超时只写短 TTL 负缓存以便后续自动恢复
     private static void cacheProbeOutcome(Path path, ProbeOutcome outcome) {
         if (outcome.isInterrupted()) return;
         if (!outcome.isTransientFailure()) {
@@ -137,6 +141,7 @@ public final class PilotExecClient {
         if (backoff > 0L) cachedProbe = new ProbeCache(path, null, true, System.nanoTime() + backoff);
     }
 
+    // 兼容旧测试入口：只返回 ProbeInfo 并把中断标记通过单元素数组带出
     static ProbeInfo runProbe(Path path, long timeoutSeconds, boolean[] interruptedOut) {
         ProbeOutcome outcome = runProbeDetailed(path, timeoutSeconds);
         if (outcome.isInterrupted() && interruptedOut != null && interruptedOut.length > 0) {
@@ -145,11 +150,13 @@ public final class PilotExecClient {
         return outcome.getInfo();
     }
 
+    // 拉起 pilot-exec probe 子进程，用两个虚拟线程并发排空 stdout/stderr 防管道写满死锁，并按超时区分瞬态与永久失败
     static ProbeOutcome runProbeDetailed(Path path, long timeoutSeconds) {
         Process process = null;
         FutureTask<byte[]> stdoutReader = null;
         FutureTask<byte[]> stderrReader = null;
         try {
+            // 先关 stdin 再用虚拟线程并行读 stdout/stderr，避免任一管道塞满导致子进程卡死
             process = new ProcessBuilder(path.toString(), "probe").start();
             process.getOutputStream().close();
             InputStream stdoutStream = process.getInputStream();
@@ -159,12 +166,15 @@ public final class PilotExecClient {
             Thread.startVirtualThread(stdoutReader);
             Thread.startVirtualThread(stderrReader);
 
+            // 等待子进程退出；超时强杀并标成瞬态失败（例如杀毒软件首启扫描卡顿）
             long clampedTimeout = Math.max(1L, timeoutSeconds);
             if (!process.waitFor(clampedTimeout, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 log.warn("探测 pilot-exec（{}）超时（>{}s），将按瞬态失败处理并在后续允许重试", path, clampedTimeout);
                 return new ProbeOutcome(null, true, false);
             }
+
+            // 解析探测 JSON；非 0 退出码视为当前平台确定性不支持
             byte[] out = stdoutReader.get(1L, TimeUnit.SECONDS);
             byte[] err = readStderrBestEffort(stderrReader);
             logStderrIfPresent(path, err);
@@ -190,6 +200,7 @@ public final class PilotExecClient {
             Thread.currentThread().interrupt();
             return new ProbeOutcome(null, true, true);
         } finally {
+            // 无论正常返回还是异常退出，彻底强杀残留进程并取消读线程
             if (process != null && process.isAlive()) {
                 process.destroyForcibly();
             }
@@ -202,6 +213,7 @@ public final class PilotExecClient {
         }
     }
 
+    // 最多等 500ms 拿 stderr 诊断信息，拿不到也不阻塞主探测流程
     private static byte[] readStderrBestEffort(FutureTask<byte[]> stderrReader) {
         try {
             return stderrReader.get(500L, TimeUnit.MILLISECONDS);
@@ -213,6 +225,7 @@ public final class PilotExecClient {
         }
     }
 
+    // 探测有 stderr 输出时截断到 512 字符打 warn，方便排查缺动态库或权限问题
     private static void logStderrIfPresent(Path path, byte[] errBytes) {
         if (errBytes == null || errBytes.length == 0) {
             return;
@@ -237,6 +250,7 @@ public final class PilotExecClient {
         }
     }
 
+    // 读完整个流但只在内存里保留前 maxBytes 字节，既防 OOM 又保证子进程不会写阻塞
     private static byte[] drainBounded(InputStream input, int maxBytes) throws IOException {
         byte[] buf = new byte[4096];
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -284,6 +298,8 @@ public final class PilotExecClient {
         if (binOpt.isEmpty() || command == null || command.isEmpty()) {
             return Optional.empty();
         }
+
+        // 拼装 pilot-exec pty --framed 启动参数，行列数夹紧到合法区间并按需透传 --cwd
         List<String> argv = new ArrayList<>(command.size() + 10);
         argv.add(binOpt.get().toString());
         argv.add("pty");
@@ -299,6 +315,7 @@ public final class PilotExecClient {
         argv.add("--");
         argv.addAll(command);
 
+        // 合并 stderr 到 stdout、替换为清洗后的环境变量，再包成支持二进制控制帧的 FramedPtyProcess
         ProcessBuilder builder = new ProcessBuilder(argv).redirectErrorStream(true);
         if (workdir != null && Files.isDirectory(workdir)) {
             builder.directory(workdir.toFile());
@@ -319,6 +336,8 @@ public final class PilotExecClient {
         if (binOpt.isEmpty() || spec == null || spec.command() == null || spec.command().isEmpty()) {
             return Optional.empty();
         }
+
+        // 依次映射工作目录、可写/禁写/禁读路径以及网络与端口封锁参数，最后用 -- 隔开业务命令
         List<String> argv = new ArrayList<>();
         argv.add(binOpt.get().toString());
         argv.add("sandbox");
@@ -342,6 +361,7 @@ public final class PilotExecClient {
         return Optional.of(List.copyOf(argv));
     }
 
+    // 过滤出合法 TCP/UDP 端口（1~65535）并逐个拼成 --deny-port 参数
     private static void appendDenyPorts(List<String> argv, Set<Integer> denyPorts) {
         if (denyPorts == null) return;
         for (Integer port : denyPorts) {
@@ -351,6 +371,7 @@ public final class PilotExecClient {
         }
     }
 
+    // 路径非空时追加一对 <flag, path> 参数
     private static void appendOptionalPath(List<String> argv, String flag, Path path) {
         if (path != null) {
             argv.add(flag);
@@ -358,6 +379,7 @@ public final class PilotExecClient {
         }
     }
 
+    // 批量追加多个路径对应的重复命令行标志
     private static void appendPathFlags(List<String> argv, String flag, List<Path> paths) {
         if (paths == null) {
             return;

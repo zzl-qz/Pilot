@@ -84,6 +84,8 @@ public final class UnifiedDiff {
     public static String deleteFile(String path, String oldText) {
         String target = normalize(path);
         List<String> lines = split(oldText);
+
+        // 先写标准 git 删除文件头，空文件删完直接返回不附多余 hunk
         StringBuilder out = new StringBuilder();
         out.append("diff --git a/").append(target).append(" b/").append(target).append('\n');
         out.append("deleted file mode 100644\n");
@@ -121,6 +123,7 @@ public final class UnifiedDiff {
         int last = -1;
         boolean inHunk = false;
 
+        // 逐行扫描各 hunk：空格和删行推进旧行号游标，纯插入把锚点钉在紧邻旧行上
         for (String line : diff.split("\n", -1)) {
             if (line.startsWith("@@")) {
                 flush(ranges, first, last);
@@ -163,6 +166,8 @@ public final class UnifiedDiff {
         if (diff == null || diff.isBlank()) {
             return new int[] {0, 0};
         }
+
+        // 只数 @@ 正文里的 +/- 行，遇到新文件 diff --git 头立刻退出 hunk 防把 ---/+++ 文件头误算进去
         boolean inHunk = false;
         for (String line : diff.split("\n", -1)) {
             if (line.startsWith("diff --git ")) {
@@ -185,12 +190,14 @@ public final class UnifiedDiff {
         return new int[] {added, removed};
     }
 
+    // 把当前收拢好的有效行号闭区间写入结果表
     private static void flush(List<int[]> ranges, int first, int last) {
         if (first > 0 && last >= first) {
             ranges.add(new int[] {first, last});
         }
     }
 
+    // 构造新增文件的 git 补丁（--- /dev/null -> +++ b/path）
     private static String newFile(String path, String text) {
         List<String> lines = split(text);
         StringBuilder out = new StringBuilder();
@@ -209,6 +216,7 @@ public final class UnifiedDiff {
      * 按上下文窗口合并相邻改动并逐块输出 hunk
      */
     private static String hunks(List<Op> ops) {
+        // 先标出全部改动操作的位置，没有改动直接返回空串
         List<Integer> changes = new ArrayList<>();
         for (int i = 0; i < ops.size(); i++) {
             if (ops.get(i).getType() != ' ') {
@@ -219,6 +227,7 @@ public final class UnifiedDiff {
             return "";
         }
 
+        // 把间距不超过 2*CONTEXT 的相邻改动归并到同一个 hunk，并同步推进旧/新起始行号
         StringBuilder out = new StringBuilder();
         int line = 0;
         int oldStart = 1;
@@ -244,10 +253,13 @@ public final class UnifiedDiff {
         return out.toString();
     }
 
+    // 渲染单个 hunk 块及其 @@ -oldStart,oldCount +newStart,newCount @@ 行号头
     private static String hunk(List<Op> ops, int from, int to, int oldStart, int newStart) {
         int oldCount = 0;
         int newCount = 0;
         StringBuilder body = new StringBuilder();
+
+        // 统计旧文件覆盖行数（空格+删行）和新文件覆盖行数（空格+增行）
         for (int i = from; i < to; i++) {
             Op op = ops.get(i);
             body.append(op.getType()).append(op.getLine()).append('\n');
@@ -299,6 +311,7 @@ public final class UnifiedDiff {
         return ops;
     }
 
+    // 超出 LCS 格子上限的大文件差异：在受限编辑距离内试跑 Myers，超限退回整段替换
     private static void appendLargeDiff(List<Op> ops, List<String> left, List<String> right) {
         // Myers 的搜索成本随总行数和编辑距离增长，按输入规模动态收紧搜索深度
         int limit = (int) Math.min(MAX_EDIT_DISTANCE, MAX_CELLS / ((long) left.size() + right.size()));
@@ -307,6 +320,7 @@ public final class UnifiedDiff {
         }
     }
 
+    // 试跑带编辑距离上限的 Myers diff，超限时由监听器抛受检内部异常及时熔断
     private static boolean tryAppendMyersDiff(List<Op> ops, List<String> left, List<String> right, int limit) {
         try {
             var patch = DiffUtils.diff(left, right, new MyersDiff<>(), new EditDistanceLimit(limit), true);
@@ -332,7 +346,9 @@ public final class UnifiedDiff {
         right.forEach(line -> ops.add(new Op('+', line)));
     }
 
+    // 标准倒推 LCS 动态规划：先填公共子序列长度表，再正向回溯产出最简删除/新增序列
     private static List<Op> lcsOps(List<String> left, List<String> right) {
+        // 1. 从右下角倒推填满 LCS 长度表
         int n = left.size();
         int m = right.size();
         int[][] table = new int[n + 1][m + 1];
@@ -344,6 +360,7 @@ public final class UnifiedDiff {
             }
         }
 
+        // 2. 从左上角回溯：相等行保留上下文，不相等时优先走较长分支（平手时先出删除再出新增）
         List<Op> ops = new ArrayList<>(n + m);
         int i = 0;
         int j = 0;
@@ -384,6 +401,7 @@ public final class UnifiedDiff {
         return lines;
     }
 
+    // 把路径统一成 git 风格的相对正斜杠形式，去掉开头的 ./ 和 /
     private static String normalize(String path) {
         String value = path == null ? "" : path.replace('\\', '/').strip();
         while (value.startsWith("./")) {

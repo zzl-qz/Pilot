@@ -136,6 +136,7 @@ public final class PilotNativeLocator {
                 + Copies.firstNonBlank(System.getProperty("pilot.data.dir"), System.getenv("PILOT_DATA_DIR"));
     }
 
+    // 汇总会影响 pilot-exec 路径解析的系统属性和环境变量，拼成缓存指纹
     private static String execConfigKey() {
         return Copies.firstNonBlank(System.getProperty(PROP_NATIVE_EXEC), System.getenv(ENV_NATIVE_EXEC)) + "\0"
                 + Copies.firstNonBlank(System.getProperty(PROP_NATIVE_DIR), System.getenv(ENV_NATIVE_DIR)) + "\0"
@@ -177,12 +178,14 @@ public final class PilotNativeLocator {
         }
     }
 
+    // 命中配置指纹时复查可执行文件是否还在磁盘上（防缓存目录被外部清理后返回失效路径）
     private static Optional<Path> resolveCachedExec(ExecCache cache, String key) {
         if (cache == null || !key.equals(cache.getConfigKey())) return null;
         if (cache.getPath() == null) return Optional.empty();
         return isUsableExecutable(cache.getPath()) ? Optional.of(cache.getPath()) : null;
     }
 
+    // 实际查找 pilot-exec：显式指定路径优先，否则按可信目录和内嵌 classpath 资源依次找
     private static Path resolveExecBinaryUncached() {
         String explicit = Copies.firstNonBlank(System.getProperty(PROP_NATIVE_EXEC), System.getenv(ENV_NATIVE_EXEC));
         if (!explicit.isEmpty()) {
@@ -195,6 +198,7 @@ public final class PilotNativeLocator {
         return findFirstExisting(execBinaryFileName(), true).orElse(null);
     }
 
+    // 先扫磁盘上的可信候选目录，都找不到再从 fat JAR 的 META-INF/native 里释放
     private static Optional<Path> findFirstExisting(String fileName, boolean requireExecutable) {
         for (Path dir : candidateDirectories()) {
             Path candidate = dir.resolve(fileName);
@@ -206,12 +210,15 @@ public final class PilotNativeLocator {
         return extractFromClasspath(platformTriple(), fileName, requireExecutable);
     }
 
+    // 从 JAR 包 META-INF/native/<triple>/<fileName> 读取内嵌产物并释放到本地缓存目录
     private static Optional<Path> extractFromClasspath(String triple, String fileName, boolean requireExecutable) {
         String resourcePath = "META-INF/native/" + triple + "/" + fileName;
         ClassLoader loader = PilotNativeLocator.class.getClassLoader();
         if (loader == null) {
             return Optional.empty();
         }
+
+        // 资源存在时按内容哈希落盘到 native-cache，IO 异常只打告警并回退纯 Java
         try (InputStream in = loader.getResourceAsStream(resourcePath)) {
             if (in == null) {
                 return Optional.empty();
@@ -231,6 +238,8 @@ public final class PilotNativeLocator {
         if (input == null || cacheRoot == null) {
             return Optional.empty();
         }
+
+        // 先全量读入算内容哈希，不同版本的二进制落到不同子目录，天然隔离避免覆盖正在运行的进程文件
         byte[] bytes = input.readAllBytes();
         if (bytes.length == 0) {
             return Optional.empty();
@@ -240,6 +249,7 @@ public final class PilotNativeLocator {
         Path targetDir = cacheRoot.resolve(dirName);
         Path targetFile = targetDir.resolve(fileName);
 
+        // 持锁写临时文件 -> 赋可执行权限 -> 原子 rename，防止并发线程读到写一半的半截二进制
         synchronized (EXTRACT_LOCK) {
             if (isCachedTargetReady(targetFile, bytes.length, requireExecutable)) {
                 return Optional.of(targetFile.toAbsolutePath().normalize());
@@ -259,6 +269,7 @@ public final class PilotNativeLocator {
         return ok ? Optional.of(targetFile.toAbsolutePath().normalize()) : Optional.empty();
     }
 
+    // 检查已释放缓存文件大小与可执行位是否完整，避免重复写盘
     private static boolean isCachedTargetReady(Path targetFile, int expectedSize, boolean requireExecutable)
             throws IOException {
         if (!Files.isRegularFile(targetFile) || Files.size(targetFile) != expectedSize) return false;
@@ -266,6 +277,7 @@ public final class PilotNativeLocator {
         return requireExecutable ? isUsableExecutable(targetFile) : Files.isRegularFile(targetFile);
     }
 
+    // 在 macOS/Linux 上把释放出来的原生文件设为 0755，Windows 无需处理
     private static void ensurePosixExecutable(Path path) {
         if (HostOs.isWindows()) {
             return;
@@ -286,6 +298,7 @@ public final class PilotNativeLocator {
         return (data != null ? data : PilotTemp.root()).resolve("native-cache");
     }
 
+    // 按优先级拼装可信搜索目录：显式指定目录 > 安装目录/开发态构建目录 > 数据目录
     private static List<Path> candidateDirectories() {
         List<Path> dirs = new ArrayList<>();
         String triple = platformTriple();
@@ -295,6 +308,7 @@ public final class PilotNativeLocator {
         return dirs;
     }
 
+    // 追加 pilot.native.dir / PILOT_NATIVE_DIR 显式配置的目录
     private static void addExplicitNativeDirs(List<Path> dirs, String triple) {
         Path base = parseConfiguredPath(PROP_NATIVE_DIR, ENV_NATIVE_DIR);
         if (base == null) return;
@@ -302,6 +316,7 @@ public final class PilotNativeLocator {
         dirs.add(base.resolve(triple));
     }
 
+    // 追加安装包旁边的 native/ 目录；本地 Maven 开发态顺带探测同源仓库的 pilot-native/target
     private static void addCodeSourceDirs(List<Path> dirs, String triple) {
         Path codeDir = codeSourceDirectory();
         if (codeDir == null) return;
@@ -315,6 +330,7 @@ public final class PilotNativeLocator {
         if (isDevBuildClassesDirectory(codeDir)) addDevTargetDirs(dirs, codeDir);
     }
 
+    // 追加 PILOT_DATA_DIR 下的 native/<triple> 和 bin 目录
     private static void addDataDirs(List<Path> dirs, String triple) {
         Path data = parseConfiguredPath("pilot.data.dir", "PILOT_DATA_DIR");
         if (data == null) return;
@@ -341,6 +357,8 @@ public final class PilotNativeLocator {
         if (name == null || parent == null) {
             return false;
         }
+
+        // 只放行 Maven 构建产出目录（target/classes、target/test-classes 或旁边有 pom.xml 的 target），防误扫普通安装路径
         String leaf = name.toString();
         if ("target".equals(leaf) && Files.isRegularFile(parent.resolve("pom.xml"))) {
             return true;
@@ -349,6 +367,7 @@ public final class PilotNativeLocator {
                 && ("classes".equals(leaf) || "test-classes".equals(leaf));
     }
 
+    // 从开发态 classes 目录向上最多找 4 层，追加同仓 pilot-native/target/{release,debug}
     private static void addDevTargetDirs(List<Path> dirs, Path start) {
         Path cursor = start;
         for (int depth = 0; depth < 4 && cursor != null; depth++) {
@@ -359,6 +378,7 @@ public final class PilotNativeLocator {
         }
     }
 
+    // 判断目标文件是否为可执行文件（Windows 不检查 POSIX 可执行位）
     private static boolean isUsableExecutable(Path path) {
         if (path == null || !Files.isRegularFile(path)) {
             return false;
@@ -370,6 +390,7 @@ public final class PilotNativeLocator {
         return CodeSourceLocator.resolveArchiveOrClassesDir(PilotNativeLocator.class);
     }
 
+    // 读开关配置：系统属性优先于环境变量，只有明确写 "false" 才关闭
     private static boolean readBooleanFlag(String prop, String env, boolean defaultValue) {
         String val = Copies.firstNonBlank(System.getProperty(prop), System.getenv(env));
         if (val.isEmpty()) {
@@ -378,6 +399,7 @@ public final class PilotNativeLocator {
         return !"false".equalsIgnoreCase(val);
     }
 
+    // 安全解析路径字符串，遇到非法字符返回 null 而不抛异常中断启动
     private static Path parsePathSafe(String raw) {
         try {
             return Path.of(raw).toAbsolutePath().normalize();

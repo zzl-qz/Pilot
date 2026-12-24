@@ -59,8 +59,10 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         return GitBranchTool.isProtectedBranch(GitBranchTool.currentBranch(pathValidator.root()));
     }
 
+    // 生成人工确认弹窗文案：按 amend 和当前是否处于保护分支组合提示具体风险
     @Override
     public String approvalDescription(Map<String, Object> args) {
+        // 先判定本次是否改写历史以及是不是直接提交到 main/master/release/*
         boolean amend = isTruthyAmendFlag(args == null ? null : args.get("amend"));
         String currentBranch = GitBranchTool.currentBranch(pathValidator.root());
         boolean onProtected = GitBranchTool.isProtectedBranch(currentBranch);
@@ -95,6 +97,7 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         }
     }
 
+    // 按「显式暂存 -> 拦截敏感文件 -> 允许 Hooks 执行 commit」顺序完成本地提交
     private ToolResult stageAndCommit(Args args) {
         String cleanMessage = Checks.isNotBlank(args.message(), "提交信息不能为空");
         boolean commitOnly = Boolean.TRUE.equals(args.only());
@@ -126,6 +129,7 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         return ToolResult.text(formatted);
     }
 
+    // 扫描本次将进入提交的文件列表，命中敏感路径直接拦截报错
     private String rejectSensitiveTargets(List<String> onlyPaths) {
         for (String relPath : collectCommitCandidates(onlyPaths)) {
             if (isSensitiveCommitPath(relPath)) {
@@ -135,6 +139,7 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         return null;
     }
 
+    // --only 模式只检查指定 paths，否则读取暂存区全部已暂存文件（-z 防止含空格或中文路径被转义）
     private List<String> collectCommitCandidates(List<String> onlyPaths) {
         if (!onlyPaths.isEmpty()) return onlyPaths;
         GitReadSupport.RunResult staged = GitReadSupport.run(
@@ -147,6 +152,7 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         return candidates;
     }
 
+    // 同时检查相对路径与解析软链后的真实路径，防止用软链把 .env/私钥偷渡进提交
     private boolean isSensitiveCommitPath(String relPath) {
         if (SensitiveFileGuard.isSensitivePath(relPath)) {
             return true;
@@ -159,6 +165,7 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         }
     }
 
+    // 使用 -- :(literal) 精确暂存指定文件，防止路径里的通配符或连字符被 git 误解释
     private String stagePaths(List<String> relativePaths) {
         List<String> addCommand = new ArrayList<>(relativePaths.size() + 2);
         addCommand.add("add");
@@ -170,6 +177,7 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         return addResult.ok() ? null : GitWriteSupport.formatResult("add", addResult, "");
     }
 
+    // 兼容布尔、数字 1 和字符串 "true"/"1"，供 confirm 阶段提前识别 amend
     private static boolean isTruthyAmendFlag(Object rawAmend) {
         if (Boolean.TRUE.equals(rawAmend)) {
             return true;
@@ -184,6 +192,7 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         return false;
     }
 
+    // 拼装 git commit 命令，onlyPaths 非空时附带 --only -- :(literal)... 避免误带其他暂存改动
     private static List<String> buildCommitCommand(String cleanMessage, boolean isAmend, List<String> onlyPaths) {
         List<String> commitCommand = new ArrayList<>();
         commitCommand.add("commit");
@@ -195,6 +204,8 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         }
         commitCommand.add("-m");
         commitCommand.add(cleanMessage);
+
+        // --only 模式用 -- 和 :(literal) 封死路径参数，避免特殊文件名触发通配符或选项解析
         if (onlyPaths.isEmpty()) return commitCommand;
         commitCommand.add("--");
         for (String relativePath : onlyPaths) {

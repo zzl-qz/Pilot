@@ -38,6 +38,8 @@ public final class ClasspathSelfHeal {
                 return snapshotFiles;
             }
             prepared = true;
+
+            // 只有从 classes 目录开发启动时才拍快照；打包成 fat jar 启动时 dirs 为空直接跳过
             List<Path> dirs = classpathDirectories();
             if (dirs.isEmpty()) {
                 return 0;
@@ -61,6 +63,7 @@ public final class ClasspathSelfHeal {
         return restore(classpathDirectories(), base);
     }
 
+    // 遍历所有 classpath 目录，按目录路径哈希隔离落盘 .class 快照
     static int snapshot(List<Path> classDirs, Path base) {
         int copied = 0;
         for (Path dir : classDirs) {
@@ -88,6 +91,7 @@ public final class ClasspathSelfHeal {
         }
     }
 
+    // 逐个 classpath 目录比对快照，只把已被删掉的 .class 补回去，不覆盖新编出来的类
     static int restore(List<Path> classDirs, Path base) {
         int restored = 0;
         for (Path dir : classDirs) {
@@ -114,6 +118,7 @@ public final class ClasspathSelfHeal {
         }
     }
 
+    // 仅当目标路径已不存在时才从快照补回，避免把用户刚编译成功的新版 class 盖回旧版
     private static boolean restoreSingleFile(Path source, Path live) {
         if (Files.exists(live)) return false;
         try {
@@ -139,6 +144,7 @@ public final class ClasspathSelfHeal {
         return dirs;
     }
 
+    // 把单个 classpath 条目解析为规范化目录路径，jar 文件或非法条目一律跳过
     private static Path resolveExistingDir(String entry) {
         if (entry == null || entry.isBlank()) return null;
         try {

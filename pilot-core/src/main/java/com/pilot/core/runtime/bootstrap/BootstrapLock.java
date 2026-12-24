@@ -41,6 +41,7 @@ class BootstrapLock implements AutoCloseable {
         }
     }
 
+    // 在截止时间前按 100ms 间隔轮询抢占排他文件锁，超时直接报错不无限挂起
     private static FileLock awaitLock(FileChannel channel, long deadline) throws Exception {
         while (System.nanoTime() < deadline) {
             FileLock lock = tryLockOnce(channel);
@@ -50,6 +51,7 @@ class BootstrapLock implements AutoCloseable {
         throw new IOException("等待另一个环境准备进程超时");
     }
 
+    // 非阻塞尝试加锁一次，同 JVM 重入冲突转为返回 null 交给上层轮询等待
     private static FileLock tryLockOnce(FileChannel channel) throws IOException {
         try {
             return channel.tryLock();

@@ -159,6 +159,7 @@ public final class CoreToolExposure {
                 && sessionDeferred(mode).contains(toolName);
     }
 
+    // 组装指定编辑模式下的主会话延迟工具集：把非本模式的互斥编辑工具收进延迟表，确保 manage_service 永不延迟
     private static Set<String> buildSessionDeferred(EditMode mode) {
         Set<String> deferred = new LinkedHashSet<>(BASE_SESSION_DEFERRED);
         Set<String> canonical = canonicalEditTools(mode);

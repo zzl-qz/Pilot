@@ -63,6 +63,8 @@ public final class PilotNativeGit {
         if (path == null || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // oldText 为 null 表示新建文件（不传 old_text），由 Rust 侧直接按新文件生成 diff
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("path", path);
         if (oldText != null) {
@@ -161,6 +163,8 @@ public final class PilotNativeGit {
         if (workspace == null || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // 仅在调用方指定了路径过滤或对比基准（HEAD/index）时才带对应字段
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("workspace", workspace.toAbsolutePath().normalize().toString());
         if (paths != null && !paths.isEmpty()) {
@@ -173,7 +177,9 @@ public final class PilotNativeGit {
         return PilotNativeLibrary.call("git.working_diff", req).map(PilotNativeGit::parseWorkingDiffResult);
     }
 
+    // 把 Rust git.status_porcelain 返回的 JSON 解包成 StatusResult
     private static StatusResult parseStatusResult(JsonNode data) {
+        // 先还原逐文件 porcelain 状态条目，再组装仓库级汇总信息
         List<StatusEntry> entries = parseArray(data.path("entries"), n -> new StatusEntry(
                 n.path("path").asString(""),
                 n.path("status").asString(""),
@@ -190,7 +196,9 @@ public final class PilotNativeGit {
                 entries);
     }
 
+    // 把 Rust git.log_recent 返回的提交链 JSON 解包成 LogResult
     private static LogResult parseLogResult(JsonNode data) {
+        // 提取每条 commit 元数据并挂到当前分支/HEAD 上下文下
         List<CommitItem> commits = parseArray(data.path("commits"), n -> new CommitItem(
                 n.path("sha").asString(""),
                 n.path("short_sha").asString(""),
@@ -206,7 +214,9 @@ public final class PilotNativeGit {
                 commits);
     }
 
+    // 把 Rust git.worktrees 返回的 JSON 解包成 WorktreesResult
     private static WorktreesResult parseWorktreesResult(JsonNode data) {
+        // 逐项映射主工作树及各 linked worktree 的锁定/可清理状态
         List<WorktreeInfo> list = parseArray(data.path("worktrees"), n -> new WorktreeInfo(
                 n.path("name").asString(""),
                 n.path("path").asString(""),
@@ -224,7 +234,9 @@ public final class PilotNativeGit {
                 list);
     }
 
+    // 把 Rust git.working_diff 返回的分文件与汇总 diff 解包成 WorkingDiffResult
     private static WorkingDiffResult parseWorkingDiffResult(JsonNode data) {
+        // 拆出单文件变更统计，再拼上总 diff 与截断标记
         List<WorkingFileDiff> files = parseArray(data.path("files"), n -> new WorkingFileDiff(
                 n.path("path").asString(""),
                 n.path("status").asString(""),
@@ -241,6 +253,7 @@ public final class PilotNativeGit {
                 data.path("truncated").asBoolean(false));
     }
 
+    // 把 JSON 数组节点安全映射成不可变 List
     private static <T> List<T> parseArray(JsonNode arr, Function<JsonNode, T> mapper) {
         if (!arr.isArray()) return List.of();
         List<T> items = new ArrayList<>();

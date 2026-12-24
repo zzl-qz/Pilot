@@ -41,6 +41,8 @@ public record McpToolInfo(String name, String description, JsonNode inputSchema,
             if (meta == null || !meta.isObject()) {
                 return null;
             }
+
+            // 兼容两种 MCP Apps 协议写法：_meta.ui.resourceUri 与扁平的 _meta["ui/resourceUri"]
             JsonNode uiNode = meta.path("ui");
             String uri = uiNode.isObject() ? uiNode.path("resourceUri").asString("").strip() : "";
             if (uri.isEmpty()) {
@@ -49,6 +51,8 @@ public record McpToolInfo(String name, String description, JsonNode inputSchema,
             if (uri.isEmpty()) {
                 return null;
             }
+
+            // 提取标题、封顶高度（<= 4096px）和声明权限列表
             String title = uiNode.isObject() ? uiNode.path("title").asString("").strip() : "";
             Integer height = null;
             if (uiNode.isObject() && uiNode.path("height").isNumber()) {
@@ -61,10 +65,13 @@ public record McpToolInfo(String name, String description, JsonNode inputSchema,
             return new UiMeta(uri, title, height, permissions);
         }
 
+        // 解析 UI 权限声明，兼容 ["clipboard"] 数组和 {"clipboard": true} 布尔对象两种格式
         private static List<String> parsePermissions(JsonNode node) {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return List.of();
             }
+
+            // 用 LinkedHashSet 去重并保序，数组取非空项、对象只收值为 true 的键
             Set<String> items = new LinkedHashSet<>();
             if (node.isArray()) {
                 for (JsonNode item : node) {

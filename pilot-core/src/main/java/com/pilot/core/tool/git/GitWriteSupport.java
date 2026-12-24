@@ -20,6 +20,7 @@ final class GitWriteSupport {
     private GitWriteSupport() {
     }
 
+    // 校验分支或引用名合法且无选项注入（禁止 '-' 开头、..、@{ 和 .lock 尾巴）
     static String validateRefName(String fieldLabel, String rawRef) {
         String trimmed = Checks.isNotBlank(rawRef, fieldLabel + " 不能为空");
         boolean unsafe = !SAFE_REF_PATTERN.matcher(trimmed).matches() || trimmed.contains("..")
@@ -28,6 +29,7 @@ final class GitWriteSupport {
         return trimmed;
     }
 
+    // 校验可选 stash 引用必须严格匹配 stash@{数字}
     static String validateOptionalStashRef(String rawRef) {
         if (Texts.isBlank(rawRef)) {
             return null;
@@ -38,6 +40,7 @@ final class GitWriteSupport {
         return trimmed;
     }
 
+    // 逐条校验路径可写且严格落在当前仓库根目录下，返回统一正斜杠相对路径
     static List<String> resolveWritableRelativePaths(PathValidator paths, List<String> rawPaths) {
         Path repoRoot = paths.root();
         List<String> resolvedPaths = new ArrayList<>(rawPaths.size());
@@ -51,6 +54,7 @@ final class GitWriteSupport {
         return List.copyOf(resolvedPaths);
     }
 
+    // 统一格式化 git 写命令执行结果，成功且无输出时返回兜底提示文案
     static String formatResult(String commandLabel, GitReadSupport.RunResult result, String emptyFallback) {
         if (!result.ok()) {
             String detail = result.getError() != null ? result.getError() : result.getOutput().strip();

@@ -72,6 +72,7 @@ final class OfficePdf {
         return createWithPdfBox(target, title, fallbackBlocks, paths, configuredFont, needsCjk);
     }
 
+    // 尝试调用 Rust 内嵌 Typst 引擎排版，原生库不可用或没带 CJK 字体时返回 empty 交回 PDFBox
     private static Optional<String> tryCreateWithTypst(Path target, JsonNode spec, String title, String markdown,
             List<OfficeBlocks.Block> blocks, List<Path> explicitFonts, boolean needsCjk) throws IOException {
         if (!PilotNativePdf.isAvailable()) {
@@ -110,6 +111,7 @@ final class OfficePdf {
                 + (needsCjk ? "，已嵌入 CJK" : "，纯 ASCII") + "）");
     }
 
+    // 纯 Java PDFBox 兜底生成：纯 ASCII 直接用标准字体，含中文则逐个候选字体试写直到成功
     private static String createWithPdfBox(Path target, String title, List<OfficeBlocks.Block> blocks,
             PathValidator paths, String configuredFont, boolean needsCjk) throws IOException {
         if (!needsCjk) {
@@ -131,8 +133,11 @@ final class OfficePdf {
                 + " 已尝试 " + candidates.size() + " 个字体，最后错误：" + (last == null ? "未知" : last.getMessage()));
     }
 
+    // 当 Typst 不可用但调用方只给了 markdown 时，把最常见的标题和列表行粗略拆成块交给 PDFBox 兜底
     private static List<OfficeBlocks.Block> markdownToFallbackBlocks(String markdown) {
         List<OfficeBlocks.Block> out = new ArrayList<>();
+
+        // 逐行按 Markdown 前缀归类成标题、要点或正文段，空行直接略过
         for (String line : markdown.replace("\r\n", "\n").split("\n")) {
             String trimmed = line.strip();
             if (trimmed.isEmpty()) {
@@ -154,6 +159,7 @@ final class OfficePdf {
         return out;
     }
 
+    // 用指定字体打开一份全新 PDF 文档完成渲染和落盘，确保 TTC 字体句柄在 save 结束后才关闭
     private static String write(Path target, String title, List<OfficeBlocks.Block> blocks, Path fontPath)
             throws IOException {
         try (PDDocument document = new PDDocument();
@@ -166,6 +172,7 @@ final class OfficePdf {
         }
     }
 
+    // 依次写入标题与各内容块，执行字体子集化后保存；把 PDFBox 缺字时的 IllegalArgumentException 转为 IOException 触发换字体重试
     private static void renderAndSaveDocument(PDDocument document, PDFont font, String title,
                                               List<OfficeBlocks.Block> blocks, OutputStream out) throws IOException {
         try {
@@ -176,6 +183,8 @@ final class OfficePdf {
             }
             writeBlocks(writer, blocks);
             writer.finish();
+
+            // 嵌入字体要先做子集化再保存，避免整套十几兆中文字库原样打进 PDF
             if (font instanceof PDType0Font embedded && embedded.willBeSubset()) embedded.subset();
             document.save(out);
         } catch (IllegalArgumentException e) {
@@ -183,6 +192,7 @@ final class OfficePdf {
         }
     }
 
+    // 把各个内容块分发给 PageWriter 逐个排版
     private static void writeBlocks(PageWriter writer, List<OfficeBlocks.Block> blocks) throws IOException {
         for (OfficeBlocks.Block block : blocks) {
             switch (block.getType()) {
@@ -196,6 +206,7 @@ final class OfficePdf {
         }
     }
 
+    // 读回检查 PDF：返回页数与前 10 页纯文本摘要，确认文件没写坏
     static String inspect(Path file) throws IOException {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         try (PDDocument document = Loader.loadPDF(file.toFile())) {
@@ -209,6 +220,7 @@ final class OfficePdf {
         }
     }
 
+    // 最多抽取前 10 页文本做读回核对，避免超长 PDF 输出撑爆上下文
     private static String extractPreviewText(PDDocument document, int pages) throws IOException {
         if (pages <= 0) return "";
         PDFTextStripper stripper = new PDFTextStripper();
@@ -223,11 +235,14 @@ final class OfficePdf {
     static ToolResult render(Path file, Object pagesArg) throws IOException {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         try (PDDocument document = Loader.loadPDF(file.toFile())) {
+            // 先校验总页数与用户请求的页码范围，再逐页渲染到产物目录
             int total = document.getNumberOfPages();
             Checks.isTrue(total >= 1 && total <= MAX_PAGES, "PDF 页数须为 1–" + MAX_PAGES + "，当前 " + total);
             int[] range = OfficeSupport.parsePageRange(pagesArg, total, total, MAX_PAGES, false);
             OfficeSupport.RenderedPdf result = OfficeSupport.renderPdfPages(document, file, range,
                     new OfficeSupport.PdfRenderOptions("office-pdf/", DPI, MAX_PNG_BYTES, 4, false));
+
+            // 最多随消息附前四页图片，剩下页提示模型改用 pages 范围分段看
             String text = "已渲染 " + result.renderedPages() + " 页，图片目录：" + result.directory()
                     + "。每次只附前四页，其余页用 pages 指定范围分段渲染；图片在产物目录，不能用 read_file 读取。"
                     + "PDF 渲染不检验 Word 排版。";
@@ -253,8 +268,10 @@ final class OfficePdf {
             newPage();
         }
 
+        // 按页宽自动折行输出一整段文字，快碰到下边距就自动换新页
         private void line(String text, float size) throws IOException {
             float step = Math.max(LEADING, size * 1.45f);
+            // 逐行绘制：放不下就先翻页，保证每行都落在本页可视区域内
             for (String part : wrap(text, size, PDRectangle.A4.getWidth() - LEFT - RIGHT)) {
                 if (y - step < BOTTOM) {
                     newPage();
@@ -269,6 +286,7 @@ final class OfficePdf {
             }
         }
 
+        // 等宽绘制二维表格：先算每行所有格子的折行高度，整行放不下就换页，再画边框和文字
         private void table(List<List<String>> rows) throws IOException {
             if (rows == null || rows.isEmpty()) {
                 return;
@@ -328,6 +346,7 @@ final class OfficePdf {
             y -= 8f;
         }
 
+        // 逐行画出单个单元格内已经折好行的文字，表头字色更深以示区分
         private void drawTableCellLines(float x, float firstLineY, float fontSize, float lineStep, boolean header,
                                         List<String> cellLines) throws IOException {
             for (int li = 0; li < cellLines.size(); li++) {
@@ -341,6 +360,7 @@ final class OfficePdf {
             }
         }
 
+        // 关掉当前页流并追加一页新 A4 纸，把光标 y 重置回页顶
         private void newPage() throws IOException {
             if (stream != null) {
                 stream.close();
@@ -350,9 +370,12 @@ final class OfficePdf {
             y = TOP;
         }
 
+        // 按当前字体的真实字符宽度逐字测量折行（支持手动换行符，兼容中英文混排）
         private List<String> wrap(String text, float size, float maxWidth) throws IOException {
             List<String> lines = new ArrayList<>();
             StringBuilder current = new StringBuilder();
+
+            // 逐字符累加宽度，超出 maxWidth 就把当前缓冲切出为一行（首字符超宽时也至少保留一个字防死循环）
             for (int i = 0; i < text.length(); i++) {
                 char ch = text.charAt(i);
                 if (ch == '\n') {
@@ -371,6 +394,7 @@ final class OfficePdf {
             return lines;
         }
 
+        // 收尾关闭最后一页内容流，save 之前必须调用否则页面内容丢失
         private void finish() throws IOException {
             if (stream != null) {
                 stream.close();

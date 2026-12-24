@@ -119,6 +119,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
         }
     }
 
+    // 执行完整搜索并产出结构化报告，供工具输出与设置页“测试连接”共用
     private SearchReport executeDetailed(Args args, boolean bypassCooldown) {
         long startNanos = System.nanoTime();
         String query = args == null ? null : args.query();
@@ -152,12 +153,15 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
         return WebSearchFormatter.buildNoResultReport(plan, tried, failedOrEmpty, config, elapsedMs(startNanos));
     }
 
+    // 按执行计划逐个尝试搜索源：后面还有健康备源时跳过冷却中的源，任一源出内容即返回
     private SearchReport executePlan(HttpClient client, WebSearchConfig config, SearchRequest request,
             List<WebSearchProvider> plan, boolean bypassCooldown, List<String> tried,
             List<ProviderOutcome> failedOrEmpty, long startNanos) throws InterruptedException {
         for (int i = 0; i < plan.size(); i++) {
             WebSearchProvider current = plan.get(i);
             String fp = config.fingerprintFor(current);
+
+            // 只有后面还剩未冷却备源时才跳过冷却源，避免全部跳过导致“一源都不试就报错”
             CooldownEntry cooling = !bypassCooldown && hasActiveFallback(plan, i, config) ? activeCooldown(fp) : null;
             if (cooling != null) {
                 failedOrEmpty.add(ProviderOutcome.failure(current.id(), current.label(),
@@ -165,6 +169,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
                 continue;
             }
 
+            // 命中内容就清掉该源冷却并立即返回；遇到鉴权/限流/断连等硬失败则记入 45 秒短时冷却
             tried.add(current.id());
             ProviderOutcome outcome = WebSearchClients.execute(client, mapper, config, current, request);
             if (outcome.hasContent()) {
@@ -178,14 +183,17 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
         return null;
     }
 
+    // 包装成功报告：按需用公开知识源补齐偏少结果，汇总前面失败源的回退提示并渲染 Markdown
     private SearchReport buildSuccessReport(HttpClient client, WebSearchConfig config, WebSearchProvider current,
             ProviderOutcome outcome, SearchRequest request, List<WebSearchProvider> plan, int index,
             List<String> tried, List<ProviderOutcome> failedOrEmpty, long startNanos) throws InterruptedException {
+        // SearXNG 结果太少时尝试拉公开知识源合并补齐
         ProviderOutcome merged = supplementWithPublicIfNeeded(
                 client, config, current, outcome, request, plan, index, tried);
         boolean augmented = merged != outcome;
         outcome = merged;
 
+        // 拼接前序回退原因与本源诊断提示，生成最终可读文本
         List<String> warnings = new ArrayList<>();
         if (!failedOrEmpty.isEmpty()) {
             warnings.add(WebSearchFormatter.buildFallbackNotice(outcome.sourceLabel(), failedOrEmpty));
@@ -197,6 +205,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
                 List.copyOf(warnings), null, text, elapsedMs(startNanos));
     }
 
+    // 若满足补齐条件则追加查一次公开只读源，把两批结果合并重排
     private ProviderOutcome supplementWithPublicIfNeeded(HttpClient client, WebSearchConfig config,
             WebSearchProvider current, ProviderOutcome outcome, SearchRequest request, List<WebSearchProvider> plan,
             int index, List<String> tried) throws InterruptedException {
@@ -207,6 +216,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
         return supplement.hits().isEmpty() ? outcome : mergeSupplementalOutcome(outcome, supplement, request);
     }
 
+    // 仅当主源是 SearXNG、允许回退、命中不足 3 条且计划下一跳正好是 PUBLIC 时才触发补齐
     private static boolean shouldSupplementWithPublic(WebSearchProvider current, WebSearchConfig config,
             ProviderOutcome outcome, SearchRequest request, List<WebSearchProvider> plan, int index) {
         return current == WebSearchProvider.SEARXNG
@@ -216,6 +226,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
                 && plan.get(index + 1) == WebSearchProvider.PUBLIC;
     }
 
+    // 检查计划后续是否还有未处于冷却期的备用源
     private boolean hasActiveFallback(List<WebSearchProvider> plan, int index, WebSearchConfig config) {
         for (int j = index + 1; j < plan.size(); j++) {
             if (activeCooldown(config.fingerprintFor(plan.get(j))) == null) {
@@ -225,6 +236,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
         return false;
     }
 
+    // 查询指定配置指纹是否仍在冷却窗口内，已过期则顺手懒删除
     private CooldownEntry activeCooldown(String fingerprint) {
         CooldownEntry entry = cooldowns.get(fingerprint);
         if (entry == null) {
@@ -242,6 +254,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
         cooldowns.put(fingerprint, new CooldownEntry(System.nanoTime() + COOLDOWN_DURATION.toNanos(), reason));
     }
 
+    // 冷却表超容量时先清过期项，仍满则整表重置防频繁换 Key 撑爆内存
     private void evictCooldownsIfFull() {
         if (cooldowns.size() < MAX_COOLDOWN_ENTRIES) return;
         long now = System.nanoTime();
@@ -249,6 +262,7 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
         if (cooldowns.size() >= MAX_COOLDOWN_ENTRIES) cooldowns.clear();
     }
 
+    // 合并主源与公开源命中并重新去重打分，保留主源的直答与知识卡片
     private static ProviderOutcome mergeSupplementalOutcome(ProviderOutcome primary, ProviderOutcome supplement,
             SearchRequest request) {
         List<SearchHit> combined = new ArrayList<>(primary.hits().size() + supplement.hits().size());
@@ -264,9 +278,12 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
                 warnings, null, false, false);
     }
 
+    // 按配置编排搜索源尝试顺序：AUTO 为“所有已配商用源 -> SearXNG -> 公开源”，指定源在开启回退时按同样链路兜底
     private static List<WebSearchProvider> buildExecutionPlan(WebSearchConfig config) {
         List<WebSearchProvider> plan = new ArrayList<>();
         WebSearchProvider selected = config.provider();
+
+        // 1. AUTO / SEARXNG / PUBLIC 三种模式各自走固定路由顺序
         if (selected == WebSearchProvider.AUTO) {
             plan.addAll(config.configuredApiProviders());
             plan.add(WebSearchProvider.SEARXNG);
@@ -282,6 +299,8 @@ public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args
             plan.add(WebSearchProvider.PUBLIC);
             return plan;
         }
+
+        // 2. 显式指定某家商用源：放第一位；开启 fallback 时追加其他已配商用源、SearXNG 和公开源兜底
         plan.add(selected);
         if (!config.fallbackEnabled()) return plan;
         for (WebSearchProvider backup : config.configuredApiProviders()) {

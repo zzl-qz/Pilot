@@ -226,6 +226,7 @@ public class McpToolsTool implements Tool {
         return cached != null && cached.getRevision() == revision;
     }
 
+    // 消费本线程暂存的权限/审批快照，优先取刚点过批准的 approval 快照，并用引用相等防跨调用串用
     private Checked consumeGuard(Map<String, Object> args) {
         Checked inspected = checked.get();
         Checked approved = approval.get();
@@ -237,10 +238,14 @@ public class McpToolsTool implements Tool {
         return inspected != null && inspected.getArgs() == args ? inspected : null;
     }
 
+    // 获取工具清单：同连接同版本号直接走缓存，否则触发拉取并动态注册延迟原生工具适配器
     private List<McpToolInfo> resolveTools(String server, Checked guard) {
+        // 先看当前活连接的缓存能不能直接命中，省掉重复 RPC
         McpClient live = manager.currentRunningClient(workspace, server, guard == null ? null : guard.getSelection());
         List<McpToolInfo> cached = cachedToolsFor(server, live);
         if (cached != null) return cached;
+
+        // 未命中则通过 manager 拉取，拉完顺带更新缓存并通知注册延迟原生工具
         List<McpToolInfo> fetched = guard == null ? manager.tools(workspace, server)
                 : manager.tools(workspace, server, guard.getSelection(), guard.isAllowStart());
         McpClient current = manager.currentRunningClient(workspace, server, null);
@@ -253,6 +258,7 @@ public class McpToolsTool implements Tool {
         return fetched;
     }
 
+    // 只有客户端实例与 toolsRevision 都一致时缓存才算有效
     private List<McpToolInfo> cachedToolsFor(String server, McpClient live) {
         if (live == null) return null;
         CachedTools cached = toolListCache.get(server);
@@ -262,6 +268,7 @@ public class McpToolsTool implements Tool {
         return null;
     }
 
+    // 把新发现的 MCP 工具包装成原生适配器并回调注册器，方便后续经 enable_tools 直接调用
     private void notifyDiscoveredNativeTools(String server, List<McpToolInfo> tools) {
         Consumer<List<McpNativeToolAdapter>> registrar = nativeToolRegistrar;
         if (registrar == null || tools == null || tools.isEmpty()) {
@@ -274,7 +281,9 @@ public class McpToolsTool implements Tool {
         registrar.accept(McpNativeToolAdapter.disambiguate(adapters));
     }
 
+    // 在全部已运行的 MCP 服务器里按空格分词做多词 AND 模糊检索，不会顺手冷启动未运行服务器
     private String searchAcrossRunningServers(String query) {
+        // 先筛出当前工作区已经在跑的服务器；一个都没跑就直接引导用户先启动
         Map<String, McpServerConfig> configured = manager.servers(workspace);
         if (configured.isEmpty()) {
             return "当前工作区没有配置 MCP 服务器（.mcp.json）。";
@@ -289,6 +298,8 @@ public class McpToolsTool implements Tool {
             return "当前没有已运行的 MCP 服务器可供跨服搜索（已配置：" + String.join(", ", configured.keySet())
                     + "）。请先调用 mcp_tools(server=\"...\") 启动目标服务器。";
         }
+
+        // 在各已运行服务器的已知工具里做分词匹配，顺手同步延迟原生工具注册
         String[] tokens = query.toLowerCase(Locale.ROOT).split("\\s+");
         List<SearchHit> hits = new ArrayList<>();
         int totalTools = 0;
@@ -305,6 +316,7 @@ public class McpToolsTool implements Tool {
         return McpToolsFormatter.renderSearchHits(manager, workspace, query, hits, nativeToolRegistrar != null);
     }
 
+    // 把服务器名、工具名和描述拼成检索串，命中全部关键词则收入 hits
     private static void collectMatchingTools(String server, List<McpToolInfo> tools, String[] tokens,
             List<SearchHit> hits) {
         String lowerServer = server.toLowerCase(Locale.ROOT);
@@ -315,6 +327,7 @@ public class McpToolsTool implements Tool {
         }
     }
 
+    // 校验所有非空搜索词都出现在目标文本中
     private static boolean matchesAllTokens(String haystack, String[] tokens) {
         for (String token : tokens) {
             if (!token.isEmpty() && !haystack.contains(token)) return false;
@@ -322,6 +335,7 @@ public class McpToolsTool implements Tool {
         return true;
     }
 
+    // 处理 kind=resources：给了 uri 就读详情，没给就列出资源清单
     private String handleResources(String server, String uri, String query, Checked guard) {
         if (uri != null && !uri.isBlank()) {
             JsonNode result = guard == null ? manager.readResource(workspace, server, uri)
@@ -333,6 +347,7 @@ public class McpToolsTool implements Tool {
         return McpToolsFormatter.renderResourceList(server, resources, query);
     }
 
+    // 处理 kind=prompts：给了 prompt 就渲染模板内容，没给就列出提示模板
     private String handlePrompts(String server, String promptName, String query, Map<String, Object> args,
             Checked guard) {
         if (promptName == null || promptName.isBlank()) {
@@ -347,6 +362,7 @@ public class McpToolsTool implements Tool {
         return McpToolsFormatter.renderPromptContent(server, promptName, result, fence);
     }
 
+    // 把 arguments 里的键值对转成纯字符串映射，供 MCP prompts/get 传参
     private static Map<String, String> extractPromptArguments(Map<String, Object> args) {
         Map<String, String> promptArgs = new LinkedHashMap<>();
         if (args == null || !(args.get("arguments") instanceof Map<?, ?> rawMap)) return promptArgs;

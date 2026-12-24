@@ -83,6 +83,7 @@ public final class UnifiedDiffAdapter {
                 || head.startsWith("*** Delete File: ");
     }
 
+    // 把裸露的 V4A 补丁体前后补齐 Begin/End Patch 包裹行
     private static String wrapBareV4a(List<String> lines, int first) {
         int last = lastNonBlank(lines);
         boolean hasEnd = last >= first && END_PATCH.equals(lines.get(last).strip());
@@ -95,6 +96,7 @@ public final class UnifiedDiffAdapter {
         return String.join("\n", out);
     }
 
+    // 如果整个补丁被 ```...``` Markdown 代码块包着，就剥掉最外层围栏
     private static String stripOuterCodeFence(String text) {
         List<String> lines = text.lines().toList();
         int start = firstNonBlank(lines);
@@ -110,6 +112,7 @@ public final class UnifiedDiffAdapter {
         return text;
     }
 
+    // 识别 diff --git 头或成对的 --- / +++ 文件路径头
     private static boolean looksLikeUnifiedDiff(List<String> lines, int start) {
         String first = lines.get(start);
         if (first.startsWith("diff --git ")) return true;
@@ -121,10 +124,13 @@ public final class UnifiedDiffAdapter {
         return false;
     }
 
+    // 把整段 Git / Unified Diff 按文件分节无损转写为 V4A 补丁
     private static String translateUnifiedToV4a(List<String> lines, int start) {
         List<String> out = new ArrayList<>();
         out.add(BEGIN_PATCH);
         int i = start;
+
+        // 跳过 git mode/index 辅助元行，遇到 diff --git 或 --- 就交给单文件分节解析器消费
         while (i < lines.size()) {
             String line = lines.get(i);
             if (line.isBlank() || isIgnoredMetaLine(line)) {
@@ -145,6 +151,7 @@ public final class UnifiedDiffAdapter {
         return String.join("\n", out);
     }
 
+    // 解析单个文件的 Unified Diff 节，识别新增/删除/更新/重命名并转写成对应 V4A 指令
     private static int parseFileSection(List<String> lines, int start, List<String> out) {
         // 1. 扫描文件头元信息（rename / --- / +++），遇到 @@ 或下一文件头停止
         int i = start;
@@ -193,9 +200,12 @@ public final class UnifiedDiffAdapter {
         return consumeUpdateHunks(lines, i, out);
     }
 
+    // 消费新增文件的 + 行正文，按 hunk 剩余行数跟踪边界防止把正文里的 --- 误判成新文件
     private static int consumeAddBody(List<String> lines, int start, List<String> out) {
         int i = start;
         int newRemaining = 0;
+
+        // 丢弃 @@ 头和 "\ No newline" 标记，仅保留 + 开头的实际新增内容行
         while (i < lines.size()) {
             String line = lines.get(i);
             if (isNextFileBoundary(lines, i, newRemaining > 0)) {
@@ -220,10 +230,13 @@ public final class UnifiedDiffAdapter {
         return i;
     }
 
+    // 消费更新文件的各个 hunk，按行消耗新旧剩余计数并将裸空行规范成单空格上下文行
     private static int consumeUpdateHunks(List<String> lines, int start, List<String> out) {
         int i = start;
         int oldRemaining = 0;
         int newRemaining = 0;
+
+        // 维护 oldRemaining/newRemaining，确保处于 hunk 内部时不误切 YAML/Markdown 的 --- 分隔线
         while (i < lines.size()) {
             String line = lines.get(i);
             if (isNextFileBoundary(lines, i, oldRemaining > 0 || newRemaining > 0)) break;
@@ -252,6 +265,7 @@ public final class UnifiedDiffAdapter {
         return i;
     }
 
+    // 跳过删除文件或无效分节的正文，直到下一个文件边界
     private static int skipUntilNextFile(List<String> lines, int start) {
         int i = start;
         while (i < lines.size() && !isNextFileBoundary(lines, i, false)) {
@@ -260,6 +274,7 @@ public final class UnifiedDiffAdapter {
         return i;
     }
 
+    // 判断当前行是不是下一个文件的起始边界
     private static boolean isNextFileBoundary(List<String> lines, int index, boolean inActiveHunk) {
         String line = lines.get(index);
         if (line.startsWith("diff --git ")) {
@@ -282,6 +297,8 @@ public final class UnifiedDiffAdapter {
         if (!line.startsWith("@@")) {
             return null;
         }
+
+        // 依次线性扫完 -oldSpan、+newSpan 和闭合 @@，全程零正则防回溯
         int len = line.length();
         int pos = skipSpaces(line, 2);
         if (pos >= len || line.charAt(pos) != '-') {
@@ -306,10 +323,13 @@ public final class UnifiedDiffAdapter {
         return new HunkCounts(oldSpan.getCount(), newSpan.getCount());
     }
 
+    // 解析单个 hunk 范围 L[,N]：省略逗号时默认覆盖 1 行（起始行号为 0 则覆盖 0 行）
     private static HunkSpan parseHunkSpan(String line, int start) {
         int len = line.length();
         int i = start;
         int startNum = 0;
+
+        // 先读起始行号，再看后面有没有 ",行数"；没有就按 Unified Diff 约定推导默认行数
         while (i < len && Character.isDigit(line.charAt(i))) {
             startNum = startNum * 10 + (line.charAt(i) - '0');
             i++;
@@ -335,6 +355,7 @@ public final class UnifiedDiffAdapter {
         return pos;
     }
 
+    // 判断 --- / +++ 后面的文本像不像合法 diff 路径（排除普通正文里的 --- 标题或分隔线）
     private static boolean looksLikeDiffFilePath(String raw) {
         String cleaned = stripDiffHeaderMeta(raw);
         if (cleaned.isEmpty()) {
@@ -343,6 +364,8 @@ public final class UnifiedDiffAdapter {
         if (DEV_NULL.equals(cleaned) || "dev/null".equals(cleaned)) {
             return true;
         }
+
+        // 至少包含路径分隔符或扩展名点，且去掉 a/ b/ 后存在非符号字符才算真实文件路径
         if (cleaned.indexOf('/') < 0 && cleaned.indexOf('.') < 0) {
             return false;
         }
@@ -359,6 +382,7 @@ public final class UnifiedDiffAdapter {
         return false;
     }
 
+    // 剥离 diff 文件头里制表符后面的时间戳以及外层引号
     private static String stripDiffHeaderMeta(String raw) {
         String cleaned = Copies.trimmed(raw);
         int tab = cleaned.indexOf('\t');
@@ -371,6 +395,7 @@ public final class UnifiedDiffAdapter {
         return cleaned;
     }
 
+    // 识别 git diff 附带的 mode/index/similarity 等无正文元信息行
     private static boolean isIgnoredMetaLine(String line) {
         return line.startsWith("index ")
                 || line.startsWith("old mode ")
@@ -383,6 +408,7 @@ public final class UnifiedDiffAdapter {
                 || line.startsWith("copy to ");
     }
 
+    // 清理 diff 文件路径并剥掉 git 默认加上的 a/ 或 b/ 前缀
     private static String parseDiffPath(String raw) {
         String cleaned = stripDiffHeaderMeta(raw);
         if (DEV_NULL.equals(cleaned) || "dev/null".equals(cleaned)) {

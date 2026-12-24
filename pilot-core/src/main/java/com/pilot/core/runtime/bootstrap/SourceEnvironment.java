@@ -135,6 +135,7 @@ public class SourceEnvironment {
         return new Execution(result.code(), result.output());
     }
 
+    // 持锁检查手机连接桥依赖和原生自检，Windows 缺运行库时自动引导修复
     private Mobile prepareMobileUnlocked(Path configured) throws Exception {
         Path libraries = configured != null
                 ? configured.toAbsolutePath().normalize()
@@ -168,6 +169,7 @@ public class SourceEnvironment {
         return mobileResult(new Mobile(libraries, javaHome, true, "手机连接环境已就绪"));
     }
 
+    // Windows 复测：退出码 12 表示缺 VC++ 运行库，拉起安装脚本后再复测一次
     private int probeWindowsBridge(Path javaHome, Path libraries) throws Exception {
         int probe = probe(javaHome, libraries);
         if (probe != 12) return probe;
@@ -188,7 +190,9 @@ public class SourceEnvironment {
                 root, childEnvironment(home, null), BRIDGE_CHECK_TIMEOUT, false).code();
     }
 
+    // 下载并静默安装微软 VC++ 运行库（0/3010/1638 均视为已就绪或无需重复安装）
     private void installWindowsRuntime() throws Exception {
+        // 1. 取出已验哈希的 vc_redist.x64.exe 和随包 PowerShell 安装脚本落到缓存目录
         Path archive = assets.download(assets.asset("vcredist"));
         Path installer = cache.resolve("vc_redist.x64.exe");
         Files.copy(archive, installer, StandardCopyOption.REPLACE_EXISTING);
@@ -203,6 +207,7 @@ public class SourceEnvironment {
             }
         }
 
+        // 2. 调 PowerShell 提权安装；3010 表示需重启但库已就位，1638 表示系统已有更新版本
         BootstrapProcess.Execution result = BootstrapProcess.execute(
                 List.of("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", script.toString(), "-Installer", installer.toString()),
@@ -212,6 +217,7 @@ public class SourceEnvironment {
         }
     }
 
+    // 准备与连接桥目标架构匹配的私有 JDK 25；若本地缓存验跑不通过则强制重装一次
     private Path managedBridgeJava() throws Exception {
         RuntimeAssets.Asset asset = assets.asset("jdk25." + bridgePlatform.key());
         boolean cached = Files.exists(cache.resolve(asset.home()).resolve(".pilot-verified"));
@@ -225,11 +231,13 @@ public class SourceEnvironment {
         return home;
     }
 
+    // 实跑 java -XshowSettings:properties 核实版本号 >= 25 且架构精确匹配 bridgePlatform
     private boolean usableBridgeJava(Path home) {
         if (!Files.isRegularFile(home.resolve("bin").resolve(platform.executable("javac")))) {
             return false;
         }
         try {
+            // 光看目录名不够，必须真起进程查 os.arch 与规范版本，防损坏解压或架构错配
             BootstrapProcess.Execution result = BootstrapProcess.execute(
                     List.of(java(home), "-XshowSettings:properties", "-version"),
                     root, environment, VERSION_PROBE_TIMEOUT, false);
@@ -243,6 +251,7 @@ public class SourceEnvironment {
         }
     }
 
+    // 检测当前 x64 macOS 进程是否实际跑在 Apple Silicon Rosetta 翻译层下
     private boolean appleSiliconHost() {
         if (!"mac".equals(platform.os()) || !"x64".equals(platform.arch())) {
             return false;
@@ -257,6 +266,7 @@ public class SourceEnvironment {
         }
     }
 
+    // 优先复用系统 PATH 中达标的 Node 22.13+，找不到再自动安装项目私有 Node
     private Path ensureNode() throws Exception {
         // 1. 优先复用系统 PATH 中已满足版本与架构要求的 Node
         for (Path candidate : pathExecutables(platform.executable("node"))) {
@@ -282,12 +292,14 @@ public class SourceEnvironment {
         return platform.windows() ? home.resolve("node.exe") : home.resolve("bin/node");
     }
 
+    // 实跑 node 与配套 npm --version，确认版本、架构和 npm 链条全都完好可用
     private boolean usableNode(Path node) {
         try {
             Path npm = npmCli(node);
             if (npm == null) {
                 return false;
             }
+            // 先查 Node 自身版本与架构，再连带验证 npm-cli.js 能正常跑起来，防阉割版 Node
             BootstrapProcess.Execution result = BootstrapProcess.execute(
                     List.of(node.toString(), "-p", "'PILOT_NODE_RUNTIME '+process.versions.node+' '+process.arch"),
                     root, environment, VERSION_PROBE_TIMEOUT, false);
@@ -315,6 +327,7 @@ public class SourceEnvironment {
                 && BootstrapPlatform.detect(platform.os(), match.group(3)).arch().equals(platform.arch());
     }
 
+    // 定位与当前 node 二进制配套的 npm-cli.js（优先解析同目录软链指向的真实脚本）
     private static Path npmCli(Path node) {
         List<Path> candidates = new ArrayList<>(List.of(
                 node.getParent().resolve("node_modules/npm/bin/npm-cli.js"),
@@ -341,6 +354,7 @@ public class SourceEnvironment {
                 .toList();
     }
 
+    // 在项目级构建锁下执行前后端构建，launch 模式下构建完顺势拉起服务端 jar
     private void launch(Path node, String[] args, boolean startServer) throws Exception {
         Map<String, String> env = childEnvironment(currentJavaHome(), node);
         env.put(RuntimeEnvironment.BOOTSTRAP_NODE, node.toString());
@@ -364,6 +378,7 @@ public class SourceEnvironment {
         BootstrapProcess.run(server, root, env, SERVER_RUN_LIMIT);
     }
 
+    // 先核对安装前端依赖，再用项目私有 Maven Classworlds 启动器构建 pilot-server
     private void build(Path node, Map<String, String> env) throws Exception {
         Path npm = npmCli(node);
         if (npm == null) {
@@ -399,6 +414,7 @@ public class SourceEnvironment {
         BootstrapProcess.run(build, root, env, BUILD_TIMEOUT);
     }
 
+    // 拼装子进程环境变量：把私有 Node/Java 置顶进 PATH，离线模式顺手关掉所有联网拉取开关
     private Map<String, String> childEnvironment(Path javaHome, Path node) {
         Map<String, String> env = new HashMap<>(environment);
         String key = ExecutablePath.key(env);
@@ -409,6 +425,8 @@ public class SourceEnvironment {
         env.put(key, prefix + env.getOrDefault(key, ""));
         env.put("JAVA_HOME", javaHome.toString());
         env.put(RuntimeEnvironment.BOOTSTRAP_DIR, cache.toString());
+
+        // 离线启动时把 npm、桌面、浏览器、本地搜索等联网制备全关死，但保留手机桥复用本地缓存的机会
         if (!offline) return env;
         env.put("NPM_CONFIG_OFFLINE", "true");
         env.put("PILOT_RUNTIME_PROVISION", "false");

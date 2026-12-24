@@ -46,8 +46,10 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         this.workspace = Checks.isNotNull(workspace, "工作区路径不能为空");
     }
 
+    // 按 action 分发：默认 save 写待审草稿，支持 list / update / delete 管理已有记忆
     @Override
     public String execute(Args args) {
+        // 归一化 action，空值默认走 save
         String action = args.action() == null || args.action().isBlank()
                 ? "save" : args.action().strip().toLowerCase(Locale.ROOT);
         String scope = args.scope();
@@ -71,11 +73,14 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         return null;
     }
 
+    // 把一条新经验记入待审阅草稿区，必须经用户在设置里采纳后才会真正注入后续会话
     private String saveDraft(Args args, String scope) {
         String note = args.note();
         if (note == null || note.isBlank()) {
             return "ERROR: 缺少参数 note";
         }
+
+        // 未传 type 时默认归类为 feedback，落盘失败直接转成 ERROR 文案
         MemoryType type;
         try {
             type = MemoryType.parseOrDefault(args.type(), MemoryType.FEEDBACK);
@@ -91,6 +96,7 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         }
     }
 
+    // 汇总列出已采纳记忆（最多 30 条）与待审阅草稿
     private String listMemories(String scope) {
         try {
             StringBuilder out = new StringBuilder();
@@ -102,6 +108,7 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         }
     }
 
+    // 追加已采纳记忆摘要行
     private static void appendEntries(StringBuilder out, List<MemoryStore.Entry> entries) {
         if (entries.isEmpty()) {
             out.append("已采纳记忆：无");
@@ -114,6 +121,7 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         }
     }
 
+    // 追加待审阅草稿摘要行
     private static void appendDrafts(StringBuilder out, List<MemoryStore.Draft> drafts) {
         if (drafts.isEmpty()) return;
         out.append("\n待审阅草稿（").append(drafts.size()).append(" 条）：");
@@ -123,6 +131,7 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         }
     }
 
+    // 按 slug 原地更新已采纳记忆；未传的 type 和 title 沿用原条目值
     private String updateMemory(Args args, String scope) {
         String slug = args.slug();
         if (slug == null || slug.isBlank()) {
@@ -132,6 +141,8 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         if (note == null || note.isBlank()) {
             return "ERROR: action=update 缺少参数 note";
         }
+
+        // 先查出原条目以保留原作用域与未改字段，再保存覆盖
         try {
             var existing = store.readEntry(workspace, scope, slug.strip());
             if (existing.isEmpty()) {
@@ -150,10 +161,13 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
         }
     }
 
+    // 按 slug 删除过期或冲突的已采纳记忆
     private String deleteMemory(String slug, String scope) {
         if (slug == null || slug.isBlank()) {
             return "ERROR: action=delete 缺少参数 slug";
         }
+
+        // 先确认条目存在，再按条目实际归属的作用域执行删除
         try {
             var existing = store.readEntry(workspace, scope, slug.strip());
             if (existing.isEmpty()) {

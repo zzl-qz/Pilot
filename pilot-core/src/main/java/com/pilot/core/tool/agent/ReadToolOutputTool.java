@@ -89,18 +89,22 @@ public class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutpu
                 + "\n" + value.substring(offset, end);
     }
 
+    // 优先从会话账本按 run_id+call_id 取档，取不到时再回落读本地溢出文件
     private Optional<String> loadContent(Args args) {
         Optional<String> archived = loadArchived(args);
         if (archived.isPresent()) return archived;
         return hasText(args.spillId()) ? readSpillFile(args.spillId().strip()) : Optional.empty();
     }
 
+    // 从工具调用账本读取已归档的完整工具输出
     private Optional<String> loadArchived(Args args) {
         if (!hasText(args.runId()) || !hasText(args.callId())) return Optional.empty();
         return journal.observation(args.runId().strip(), args.callId().strip());
     }
 
+    // 读取溢出临时文件：先拦路径穿越、盘符和软链，确保严格落在 spilloverDir 内部
     private Optional<String> readSpillFile(String spillId) {
+        // 先做字符级与路径段拦截，再 normalize 校验 startsWith 且禁止跟随符号链接
         String normalized = spillId.replace('\\', '/');
         if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains(":") || normalized.equals("..")
                 || normalized.startsWith("../") || normalized.contains("/../") || normalized.endsWith("/..")) {
@@ -121,6 +125,7 @@ public class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutpu
         return Path.of(System.getProperty("java.io.tmpdir"), "pilot-tool-outputs");
     }
 
+    // offset 越过输出末尾时返回末尾 500 字预览，免得模型反复瞎猜偏移量
     private static String renderEofPreview(String value, int requestedOffset, String limitNotice) {
         int total = value.length();
         String header = "offset=" + total + " next_offset=" + total + " total=" + total + " eof=true" + limitNotice;
@@ -136,6 +141,7 @@ public class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutpu
                 + tailPreview.length() + " 字符预览]\n" + tailPreview;
     }
 
+    // 按 1-based 行号切片并附带 "行号 | 原文"，同时受行数和总字符预算双重封顶
     private static String renderLineSlice(String value, Integer rawStart, Integer rawCount, int charLimit,
                                           String limitNotice) {
         String[] lines = value.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
@@ -144,6 +150,8 @@ public class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutpu
         if (start > lines.length) {
             return "ERROR: line_start 超出总行数 " + lines.length;
         }
+
+        // 逐行拼接直到达到行数或字符上限（单行超长时至少吐出一行截断结果，防止死循环卡住）
         StringBuilder body = new StringBuilder();
         int idx = start - 1;
         int emitted = 0;
@@ -166,12 +174,15 @@ public class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutpu
                 + limitNotice + "\n" + body;
     }
 
+    // 在原始输出里按大小写不敏感子串筛选命中行，统计总命中数并受行数与字符预算约束输出
     private static String renderQueryMatches(String value, String query, Integer rawStart, Integer rawCount,
                                              int charLimit, String limitNotice) {
         String[] lines = value.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         String needle = query.toLowerCase(Locale.ROOT);
         int startLine = rawStart == null ? 1 : rawStart;
         int maxLines = rawCount == null ? DEFAULT_LINE_COUNT : rawCount;
+
+        // 扫完所有后续行以便准确统计 totalMatches，展示部分达到 maxLines 或 charLimit 后标记 truncated
         StringBuilder body = new StringBuilder();
         int totalMatches = 0;
         int emitted = 0;

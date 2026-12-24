@@ -77,6 +77,7 @@ class McpClientPool {
         });
     }
 
+    // 按服务器名后缀精准淘汰所有工作区下该服务器的旧客户端
     private void discardServerClients(String server) {
         String suffix = "\u0000" + server;
         clients.forEach((clientKey, client) -> {
@@ -116,6 +117,7 @@ class McpClientPool {
         }
     }
 
+    // 复核拿锁前后配置、PATH 和工作区没被偷改，防审批与执行之间出现 TOCTOU 漂移
     static void validateExpected(McpManager.Selection selected, McpManager.Selection expected) {
         Checks.isTrue(
                 Objects.equals(selected.config(), expected.config())
@@ -124,6 +126,7 @@ class McpClientPool {
                 () -> new McpException("MCP 配置在权限检查后已变化，请重新发现并确认启动配置"));
     }
 
+    // 校验服务器已配置且配置合法可用
     static McpServerConfig requireUsable(String server, McpServerConfig config) {
         Checks.isNotNull(config, () -> new McpException("没有名为 " + server + " 的 MCP 服务器；请先用 mcp_tools 查看配置"));
         Checks.isTrue(config.usable(), () -> new McpException(
@@ -131,6 +134,7 @@ class McpClientPool {
         return config;
     }
 
+    // 在单服务器锁内复核状态：能复用活连接就直接返回，否则清理失效句柄并按需拉起新客户端
     private McpClient acquireLocked(Path workspace, String server, String clientKey, McpManager.Selection expected,
             boolean allowStart, Supplier<McpManager.Selection> selector,
             BiConsumer<McpServerConfig, List<McpToolInfo>> onStarted) {
@@ -145,6 +149,7 @@ class McpClientPool {
         return startClient(workspace, server, clientKey, selected, config, selector, onStarted);
     }
 
+    // 淘汰配置已过期的旧连接；不允许冷启动时顺手关停旧连接并报错，提示重新发现
     private McpClient retireStaleClient(String server, String clientKey, McpManager.Selection selected,
             boolean allowStart) {
         McpClient existing = selected.client();
@@ -157,6 +162,7 @@ class McpClientPool {
         return null;
     }
 
+    // 回收不再活跃的旧句柄（崩溃重连和普通停用分开收尾）
     private static void closeInactiveClient(McpClient existing) {
         if (existing == null) return;
         if (existing.crashed()) {
@@ -166,6 +172,7 @@ class McpClientPool {
         }
     }
 
+    // 当调用方不具备冷启动权限时，只放行复查前已在跑（或刚崩溃待重连）的同一个连接
     private void validateRunningPermission(McpClient existing, McpManager.Selection expected, boolean allowStart) {
         boolean sameOrCrashedReconnect = existing != null
                 && (existing == expected.client() || (expected.client() != null && expected.client().crashed()))
@@ -174,11 +181,14 @@ class McpClientPool {
                 () -> new McpException("MCP 连接状态已变化或尚未启动；请先用 mcp_tools 重新发现并按权限确认，未执行本次调用"));
     }
 
+    // 真正拉起新 MCP 客户端：完成握手、拉全量工具、二次校验配置未漂移后再挂进连接池
     private McpClient startClient(Path workspace, String server, String clientKey, McpManager.Selection selected,
             McpServerConfig config, Supplier<McpManager.Selection> selector,
             BiConsumer<McpServerConfig, List<McpToolInfo>> onStarted) {
         Path log = logDir == null ? null : logDir.resolve(safe(server) + ".log");
         McpClient fresh = new McpClient(server, config, workspace, log, mapper, selected.extraPath());
+
+        // 启动、握手、拉工具清单并再次确认配置没被中途修改，失败则清理进程并记下失败原因
         try {
             fresh.start(McpManager.START_TIMEOUT);
             List<McpToolInfo> declared = fresh.tools(McpManager.LIST_TIMEOUT);
@@ -191,6 +201,8 @@ class McpClientPool {
             failures.put(clientKey, e.getMessage());
             throw e;
         }
+
+        // 入池后立刻再看一眼连接池是不是在启动期间被关掉了，防止孤儿进程漏网
         failures.remove(clientKey);
         clients.put(clientKey, fresh);
         if (closed) {
@@ -200,6 +212,7 @@ class McpClientPool {
         return fresh;
     }
 
+    // 仅当池里还是预期实例时移除并关闭，避免误杀并发新建的客户端
     private void discard(String clientKey, McpClient expected) {
         if (clients.remove(clientKey, expected)) {
             expected.close();

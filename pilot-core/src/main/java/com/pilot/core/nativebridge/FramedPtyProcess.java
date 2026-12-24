@@ -41,6 +41,7 @@ public class FramedPtyProcess extends Process {
      * 即时同步三端 PTY/ConPTY 窗口尺寸（线程安全，与输入流互斥写帧）
      */
     public void resize(int cols, int rows) throws IOException {
+        // 先把行列夹紧到安全范围，再持写锁发 5 字节大端控制帧（避免与输入数据帧写串字节）
         int safeCols = Math.clamp(cols, 20, 400);
         int safeRows = Math.clamp(rows, 5, 200);
         synchronized (writeLock) {
@@ -136,6 +137,7 @@ public class FramedPtyProcess extends Process {
             write(new byte[] {(byte) b}, 0, 1);
         }
 
+        // 按 1 MiB 切片封装为数据帧（0x01 + 4 字节大端长度 + 载荷），持锁写入防止与 resize 帧交错
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
             Objects.checkFromIndexSize(off, len, b.length);
@@ -146,6 +148,8 @@ public class FramedPtyProcess extends Process {
                 if (closed) {
                     throw new IOException("PTY stdin stream closed");
                 }
+
+                // 超过 1 MiB 的大块粘贴输入拆成多帧顺序写完，最后统一 flush
                 int cursor = off;
                 int remaining = len;
                 while (remaining > 0) {
@@ -175,6 +179,7 @@ public class FramedPtyProcess extends Process {
             }
         }
 
+        // 先尽力发 1 字节 FRAME_EOF 通知远端关闭 PTY 输入，再关闭底层管道
         @Override
         public void close() throws IOException {
             synchronized (writeLock) {

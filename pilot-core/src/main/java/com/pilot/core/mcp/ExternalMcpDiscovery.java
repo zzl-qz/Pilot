@@ -128,18 +128,25 @@ public class ExternalMcpDiscovery {
         return new DiscoveryReport(candidates, warnings);
     }
 
+    /**
+     * 扫描单个外部配置文件，按格式分发给 TOML 或 JSON 解析器
+     */
     private void scanSingleSource(DiscoverySource source, List<ExternalMcpCandidate> candidates,
             List<DiscoveryWarning> warnings) {
         Path filePath = source.filePath().toAbsolutePath().normalize();
         if (!Files.isRegularFile(filePath)) {
             return;
         }
+
+        // 先把文件路径统一成正斜杠方便展示，再按 1 MiB 上限安全读入字节
         String displayPath = filePath.toString().replace('\\', '/');
         ScanContext scanContext = new ScanContext(source.sourceId(), displayPath, candidates, warnings);
         byte[] bytes = readLimitedBytes(filePath, scanContext);
         if (bytes == null) {
             return;
         }
+
+        // Codex 用 TOML，其余外部客户端都是 JSON
         if (source.format() == SourceFormat.CODEX_TOML) {
             parseCodexToml(new String(bytes, StandardCharsets.UTF_8), scanContext);
         } else {
@@ -147,8 +154,12 @@ public class ExternalMcpDiscovery {
         }
     }
 
+    /**
+     * 带 1 MiB 上限读取外部配置文件，超限或 IO 失败记告警而不是抛错中断扫描
+     */
     private byte[] readLimitedBytes(Path filePath, ScanContext scanContext) {
         try {
+            // 先查体积再读盘，防止异常大文件把内存打爆
             long fileSize = Files.size(filePath);
             if (fileSize > McpJson.MAX_CONFIG_BYTES) {
                 scanContext.getWarnings().add(new DiscoveryWarning(scanContext.getSourceId(),
@@ -157,12 +168,16 @@ public class ExternalMcpDiscovery {
             }
             return Files.readAllBytes(filePath);
         } catch (IOException ioError) {
+            // 报错信息里可能带路径或凭证片段，进告警前统一脱敏
             scanContext.getWarnings().add(new DiscoveryWarning(scanContext.getSourceId(),
                     scanContext.getDisplayPath(), "无法读取配置文件：" + SecretScrubber.scrub(ioError.getMessage())));
             return null;
         }
     }
 
+    /**
+     * 解析 JSON 格式外部配置，逐条抽取合法的 MCP 候选服务
+     */
     private void parseJsonFile(byte[] bytes, ScanContext scanContext) {
         JsonNode rootNode = parseJsonRoot(bytes, scanContext);
         if (rootNode == null || !rootNode.isObject()) {
@@ -176,6 +191,9 @@ public class ExternalMcpDiscovery {
         }
     }
 
+    /**
+     * 解析 JSON 根节点，语法损坏时记录脱敏告警并返回 null
+     */
     private JsonNode parseJsonRoot(byte[] bytes, ScanContext scanContext) {
         try {
             return McpJson.parse(bytes);
@@ -186,6 +204,9 @@ public class ExternalMcpDiscovery {
         }
     }
 
+    /**
+     * 汇总全局 mcpServers 以及 Claude projects 下的项目级 mcpServers
+     */
     private Map<String, JsonNode> collectJsonServerNodes(JsonNode rootNode) {
         Map<String, JsonNode> collected = new LinkedHashMap<>();
         collectServerMap(rootNode.path("mcpServers"), collected);
@@ -198,6 +219,9 @@ public class ExternalMcpDiscovery {
         return collected;
     }
 
+    /**
+     * 把单个 mcpServers 对象里的有效条目并入结果表，同名服务保留先发现的
+     */
     private void collectServerMap(JsonNode serversNode, Map<String, JsonNode> target) {
         if (!serversNode.isObject()) {
             return;
@@ -210,6 +234,9 @@ public class ExternalMcpDiscovery {
         }
     }
 
+    /**
+     * 将单条 JSON 服务器节点转成脱敏候选对象，既无 url 也无 command 则跳过
+     */
     private ExternalMcpCandidate buildCandidateFromJson(String serverName, JsonNode entry, ScanContext scanContext) {
         String rawType = entry.path("type").asString("").strip().toLowerCase(Locale.ROOT);
         String command = entry.path("command").asString("").strip();
@@ -224,6 +251,9 @@ public class ExternalMcpDiscovery {
         return buildCandidate(spec, scanContext);
     }
 
+    /**
+     * 解析 Codex 的 config.toml，抽取其中的 mcp_servers 配置项
+     */
     private void parseCodexToml(String content, ScanContext scanContext) {
         for (ExternalMcpTomlParser.ParsedEntry parsed : ExternalMcpTomlParser.parseMcpServers(content)) {
             boolean remote = REMOTE_TYPES.contains(parsed.getTransport().toLowerCase(Locale.ROOT))
@@ -238,6 +268,9 @@ public class ExternalMcpDiscovery {
         }
     }
 
+    /**
+     * 先按原始配置算出与信任库一致的 SHA-256 指纹，再把展示字段全部脱敏打包
+     */
     private ExternalMcpCandidate buildCandidate(RawServerSpec spec, ScanContext scanContext) {
         McpServerConfig rawConfig = spec.isRemote()
                 ? McpServerConfig.remote(spec.getName(), McpServerConfig.TRANSPORT_HTTP, spec.getUrl(),
@@ -251,6 +284,9 @@ public class ExternalMcpDiscovery {
                 McpTrustStore.hash(rawConfig), false, spec.isDisabled());
     }
 
+    /**
+     * 按候选字段优先级取第一个非空字符串，兼容各客户端不同的 URL 键名
+     */
     private static String firstNonBlankText(JsonNode node, String firstKey, String secondKey, String thirdKey) {
         for (String key : List.of(firstKey, secondKey, thirdKey)) {
             String value = node.path(key).asString("").strip();
@@ -261,6 +297,9 @@ public class ExternalMcpDiscovery {
         return "";
     }
 
+    /**
+     * 从 JSON 数组安全提取字符串列表，忽略非字符串元素
+     */
     private static List<String> readStringList(JsonNode arrayNode) {
         if (!arrayNode.isArray()) {
             return List.of();
@@ -274,6 +313,9 @@ public class ExternalMcpDiscovery {
         return values;
     }
 
+    /**
+     * 从 JSON 对象安全提取字符串键值表，忽略非字符串值
+     */
     private static Map<String, String> readStringMap(JsonNode objectNode) {
         if (!objectNode.isObject()) {
             return Map.of();

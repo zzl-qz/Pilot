@@ -72,6 +72,7 @@ class SwarmSessionBoard {
      * 原子认领指定子任务（taskId 为空时自动认领首个 open 子任务）
      */
     synchronized ClaimOutcome claimTask(String taskId, String worker) {
+        // 1. 没指定 taskId 时自动捞第一条 open 任务；指定了就直接按 ID 查
         String targetId = taskId;
         SwarmTask existing;
         if (targetId.isEmpty()) {
@@ -90,6 +91,7 @@ class SwarmSessionBoard {
             }
         }
 
+        // 2. 已完成或已被别人占用的任务拒绝认领；本人重复认领幂等放行
         if (SwarmBoardService.STATUS_DONE.equals(existing.getStatus())) {
             return new ClaimOutcome(false, existing, "子任务 " + targetId + " 已由 " + existing.getOwner() + " 完成");
         }
@@ -112,6 +114,7 @@ class SwarmSessionBoard {
         Checks.isTrue(!SwarmBoardService.STATUS_DONE.equals(existing.getStatus()),
                 () -> new IllegalStateException("子任务 " + taskId + " 已完成，不能释放"));
 
+        // 只允许原认领者本人、coordinator 或无人认领的任务执行释放，防并发互抢
         boolean allowed = "coordinator".equalsIgnoreCase(actor)
                 || existing.getOwner().isEmpty()
                 || existing.getOwner().equalsIgnoreCase(actor);
@@ -129,6 +132,8 @@ class SwarmSessionBoard {
      */
     synchronized List<SwarmTask> releaseOwnedTasks(String worker, String reason) {
         List<SwarmTask> released = new ArrayList<>();
+
+        // 扫一遍任务表，仅把该 worker 名下未完成的 claimed 任务退回 open 并清空 owner
         for (Map.Entry<String, SwarmTask> entry : tasks.entrySet()) {
             SwarmTask task = entry.getValue();
             if (!SwarmBoardService.STATUS_CLAIMED.equals(task.getStatus())
@@ -169,6 +174,7 @@ class SwarmSessionBoard {
             return "";
         }
 
+        // 按四种状态分桶计数，拼成一行状态摘要供系统提示词注入
         int open = 0;
         int claimed = 0;
         int done = 0;
@@ -195,6 +201,7 @@ class SwarmSessionBoard {
         return new BoardSnapshot(sessionId, List.copyOf(tasks.values()), List.copyOf(messages));
     }
 
+    // 判断消息是否命中目标成员（@all 匹配所有成员）
     private static boolean matchesMention(SwarmMessage msg, String needle) {
         for (String mention : msg.getMentions()) {
             String lower = mention.toLowerCase(Locale.ROOT);

@@ -50,6 +50,7 @@ public class McpNativeToolAdapter implements Tool {
         this.toolName = Checks.isNotNull(toolName, "原生工具名不能为空");
     }
 
+    // 生成合法的原生工具名 mcp__<server>__<tool>，超过 64 字符时截断并拼上 8 位短哈希防撞名
     public static String nativeName(String server, String tool) {
         String safeServer = server.replaceAll("[^A-Za-z0-9_-]", "_");
         String safeTool = tool.replaceAll("[^A-Za-z0-9_-]", "_");
@@ -68,6 +69,8 @@ public class McpNativeToolAdapter implements Tool {
         if (adapters == null || adapters.size() <= 1) {
             return adapters == null ? List.of() : List.copyOf(adapters);
         }
+
+        // 先统计每个归一化名称出现次数，不冲突的名字直接占坑，避免重命名后又撞上正常工具
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (McpNativeToolAdapter adapter : adapters) {
             counts.merge(adapter.name(), 1, Integer::sum);
@@ -78,6 +81,8 @@ public class McpNativeToolAdapter implements Tool {
                 used.add(adapter.name());
             }
         }
+
+        // 只给发生重名的适配器换上带哈希后缀的新名字，保留原有顺序
         List<McpNativeToolAdapter> resolved = new ArrayList<>(adapters.size());
         for (McpNativeToolAdapter adapter : adapters) {
             if (counts.getOrDefault(adapter.name(), 0) == 1) {
@@ -166,6 +171,7 @@ public class McpNativeToolAdapter implements Tool {
         return delegate.executeResult(wrapArgs(args));
     }
 
+    // 把模型直接传入的参数原样包装成 mcp_call 需要的 {server, tool, arguments} 结构
     private Map<String, Object> wrapArgs(Map<String, Object> args) {
         Map<String, Object> wrapped = new LinkedHashMap<>();
         wrapped.put("server", server);
@@ -174,14 +180,19 @@ public class McpNativeToolAdapter implements Tool {
         return wrapped;
     }
 
+    // 逐步加长 SHA-256 哈希后缀直到不重名，极端撞车时再追加数字序号兜底
     private static String uniqueSuffixedName(String server, String tool, String baseName, Set<String> used) {
         String digest = Sha256.hex(server + "\u0000" + tool);
+
+        // 先尝试 8、12、16... 位哈希后缀，保证同名集合里结果确定且尽量短
         for (int len = 8; len <= digest.length(); len += 4) {
             String candidate = appendHashSuffix(baseName, digest.substring(0, len));
             if (!used.contains(candidate)) {
                 return candidate;
             }
         }
+
+        // 兜底：真撞上整条哈希时补递增序号
         for (int i = 2;; i++) {
             String candidate = appendHashSuffix(baseName, digest.substring(0, 8) + "_" + i);
             if (!used.contains(candidate)) {
@@ -190,6 +201,7 @@ public class McpNativeToolAdapter implements Tool {
         }
     }
 
+    // 在 64 字符上限内截断前缀并拼上 _<suffixToken>
     private static String appendHashSuffix(String baseName, String suffixToken) {
         String suffix = "_" + suffixToken;
         int maxBase = Math.max(0, 64 - suffix.length());

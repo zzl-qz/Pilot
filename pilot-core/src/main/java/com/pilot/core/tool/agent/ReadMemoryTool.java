@@ -52,11 +52,15 @@ public class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Ar
         this.clock = Checks.isNotNull(clock, "时钟不能为空");
     }
 
+    // 按入参路由：给了 slug 读单条详情，否则按 query/type 检索已采纳记忆列表
     @Override
     public String execute(Args args) {
+        // 优先走按 slug 精准读取
         if (args.slug() != null && !args.slug().isBlank()) {
             return readSingleEntry(args.slug(), args.scope());
         }
+
+        // 未给 slug 时必须至少提供 query 或 type 之一，校验分类合法后执行检索
         if ((args.query() == null || args.query().isBlank()) && (args.type() == null || args.type().isBlank())) {
             return "ERROR: 请提供 slug（读取单条详情）或 query / type（检索记忆列表）";
         }
@@ -69,6 +73,7 @@ public class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Ar
         return searchEntries(args.scope(), args.query(), type);
     }
 
+    // 读取单条记忆全文，并按更新时间动态补上陈旧度提醒
     private String readSingleEntry(String slug, String scope) {
         Optional<MemoryStore.Entry> found;
         try {
@@ -79,6 +84,8 @@ public class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Ar
         if (found.isEmpty()) {
             return "ERROR: 未找到记忆条目 " + slug;
         }
+
+        // 拼装元信息头、可选陈旧提示与正文内容
         MemoryStore.Entry entry = found.get();
         String staleNote = staleCaveat(entry.updated());
         return "[" + entry.slug() + "] scope=" + entry.scope() + " type=" + entry.type()
@@ -86,6 +93,7 @@ public class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Ar
                 + "\n标题：" + entry.title() + staleNote + "\n\n" + entry.body();
     }
 
+    // 按作用域、关键词与分类检索最多 20 条记忆摘要
     private String searchEntries(String scope, String query, MemoryType type) {
         List<MemoryStore.Entry> hits;
         try {
@@ -96,6 +104,8 @@ public class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Ar
         if (hits.isEmpty()) {
             return "未找到匹配的记忆条目。";
         }
+
+        // 逐条输出 [slug] (scope/type, date) 标题与补充说明
         StringBuilder out = new StringBuilder();
         for (MemoryStore.Entry entry : hits) {
             if (!out.isEmpty()) {
@@ -113,6 +123,7 @@ public class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Ar
         return out.toString();
     }
 
+    // 记忆超过 7 天未更新时提醒模型核对当前代码，防拿过时结论当事实
     private String staleCaveat(String updated) {
         if (updated == null || updated.isBlank()) {
             return "";

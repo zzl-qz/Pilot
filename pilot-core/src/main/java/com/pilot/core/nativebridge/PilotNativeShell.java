@@ -95,6 +95,7 @@ public final class PilotNativeShell {
         return PilotNativeLibrary.call("shell.inspect", req).map(data -> parseInspection(data, normalizedShell));
     }
 
+    // 归一化 Shell 别名（pwsh/ps 统一归入 powershell，其余走 bash）
     private static String normalizeShell(String shell) {
         if (shell == null || shell.isBlank()) {
             return SHELL_BASH;
@@ -106,7 +107,9 @@ public final class PilotNativeShell {
         return SHELL_BASH;
     }
 
+    // 解包 shell.analyze 返回的危险语法标记与提取命令名列表
     private static ShellAstAnalysis parseAnalysis(JsonNode data, String fallbackShell) {
+        // 先收齐 AST 提取出的顶层命令名，再映射所有安全风险布尔位
         List<String> names = new ArrayList<>();
         JsonNode arr = data.path("command_names");
         if (arr.isArray()) {
@@ -134,7 +137,9 @@ public final class PilotNativeShell {
                 List.copyOf(names));
     }
 
+    // 解包 shell.inspect 返回的深度结构化 AST 检查结果（含命令、重定向、变量赋值和循环绑定）
     private static ShellInspection parseInspection(JsonNode data, String fallbackShell) {
+        // 汇总语法特征标志位与四类结构化子表，供安全策略引擎逐条审核
         String detectedShell = data.path("shell").asString("");
         return new ShellInspection(
                 detectedShell.isBlank() ? fallbackShell : detectedShell,
@@ -159,10 +164,13 @@ public final class PilotNativeShell {
                 parseLoopBindings(data.path("loop_bindings")));
     }
 
+    // 解析 AST 提取出的每条命令及其 argv、变量展开标记、内联环境变量与 heredoc 正文
     private static List<ExtractedCommand> parseCommands(JsonNode arr) {
         if (!arr.isArray()) {
             return List.of();
         }
+
+        // heredoc_body 为 null 时保持 Java null（区分“无 heredoc”与“空 heredoc”）
         List<ExtractedCommand> out = new ArrayList<>();
         for (JsonNode n : arr) {
             JsonNode hdNode = n.get("heredoc_body");
@@ -184,10 +192,13 @@ public final class PilotNativeShell {
         return List.copyOf(out);
     }
 
+    // 解析命令行里的全部重定向节点（操作符、目标路径与是否含动态展开）
     private static List<ExtractedRedirect> parseRedirects(JsonNode arr) {
         if (!arr.isArray()) {
             return List.of();
         }
+
+        // 逐条映射重定向详情，便于策略层拦截向敏感文件写输出
         List<ExtractedRedirect> out = new ArrayList<>();
         for (JsonNode n : arr) {
             out.add(new ExtractedRedirect(
@@ -200,6 +211,7 @@ public final class PilotNativeShell {
         return List.copyOf(out);
     }
 
+    // 解析命令行里的环境变量赋值列表
     private static List<EnvAssignment> parseAssignments(JsonNode arr) {
         if (!arr.isArray()) {
             return List.of();
@@ -215,6 +227,7 @@ public final class PilotNativeShell {
         return List.copyOf(out);
     }
 
+    // 解析 for/foreach 循环变量及其静态/动态遍历项
     private static List<LoopBinding> parseLoopBindings(JsonNode arr) {
         if (!arr.isArray()) {
             return List.of();

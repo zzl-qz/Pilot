@@ -33,8 +33,10 @@ public class GitLogTool extends GitReadTool<GitLogTool.Args> {
         super(Args.class, paths, scope);
     }
 
+    // 拉取最近提交记录（可选附带 --stat），对全新无提交的空仓返回友好提示而不是报错
     @Override
     public String execute(Args args) {
+        // 拼装简洁的一行格式 git log 命令，按需附带文件变更统计
         int limit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
         List<String> command = new ArrayList<>();
         command.add("log");
@@ -45,6 +47,8 @@ public class GitLogTool extends GitReadTool<GitLogTool.Args> {
         if (args.stat()) {
             command.add("--stat");
         }
+
+        // 在空仓（尚无任何 commit）时把 git 报错转成可读文案，其余正常输出按 250 行截断
         return runScoped(args.path(), "log", command, result -> {
             if (!result.ok()) {
                 String detail = result.getError() != null ? result.getError() : result.getOutput().strip();

@@ -98,6 +98,8 @@ public class UpdatePlanTool extends BoundTool.ReadOnly<UpdatePlanTool.Args> {
         if (previous == null || previous.isEmpty()) {
             return incoming;
         }
+
+        // 先收集上版计划里已经勾掉的步骤；同名步骤在新计划里锁定为 COMPLETED，被漏掉的补回列表最前面
         LinkedHashMap<String, PlanItem> kept = new LinkedHashMap<>();
         for (PlanItem old : previous) {
             if (old.done()) {

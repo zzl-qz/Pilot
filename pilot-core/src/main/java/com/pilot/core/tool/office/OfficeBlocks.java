@@ -34,12 +34,15 @@ final class OfficeBlocks {
     private OfficeBlocks() {
     }
 
+    // 把规格 JSON 里的 blocks/append 数组解析成强类型内容块，顺手卡住块数、字数和总单元格数上限
     static List<Block> parse(JsonNode spec, String field) {
         JsonNode items = spec.path(field);
         OfficeSupport.requireArray(items, 1, OfficeSupport.MAX_BLOCKS, field);
 
         List<Block> blocks = new ArrayList<>();
         int cells = 0;
+
+        // 逐块校验类型与字段，累计全文档表格单元格数防止超大图谱打爆排版
         for (JsonNode item : items) {
             String type = OfficeSupport.text(item, "type", 32, true);
             switch (type) {
@@ -67,6 +70,7 @@ final class OfficeBlocks {
         return blocks;
     }
 
+    // 解析二维表格的所有行，单表限制最多 500 行
     private static List<List<String>> parseTableRows(JsonNode rows) {
         OfficeSupport.requireArray(rows, 1, 500, "table.rows");
         List<List<String>> values = new ArrayList<>();
@@ -76,6 +80,7 @@ final class OfficeBlocks {
         return values;
     }
 
+    // 解析单行表格单元格，限制列数和单个单元格字数
     private static List<String> parseTableRow(JsonNode row) {
         OfficeSupport.requireArray(row, 1, 32, "table.row");
         List<String> cellsInRow = new ArrayList<>();
@@ -87,6 +92,7 @@ final class OfficeBlocks {
         return cellsInRow;
     }
 
+    // 把标题、正文块和表格文本拼成一串，专供 PDF 字体探测判断是否含非 ASCII 字符
     static String allText(String title, List<Block> blocks) {
         StringBuilder out = new StringBuilder(title == null ? "" : title);
         for (Block block : blocks) {

@@ -301,6 +301,7 @@ public class SwarmBoardService {
             return List.of();
         }
 
+        // 先原子把该成员名下任务批量退回 open，再在锁外逐条发 blocker 消息提醒协调者重新派发
         String reason = rawReason == null ? "成员已退出，任务已自动释放待重新认领" : rawReason.strip();
         List<SwarmTask> released = board.releaseOwnedTasks(worker, reason);
         for (SwarmTask task : released) {
@@ -321,6 +322,7 @@ public class SwarmBoardService {
         String status = STATUS_BLOCKED.equalsIgnoreCase(Copies.trimmed(rawStatus)) ? STATUS_BLOCKED : STATUS_DONE;
         String summary = truncate(Copies.trimmed(rawSummary));
 
+        // 状态落盘后再发广播，确保 @coordinator 收到通知去查看板时一定能看到最新状态
         SwarmSessionBoard board = Checks.isNotNull(boards.get(key), "当前会话尚无共享任务板");
         SwarmTask updated = board.completeTask(taskId, worker, status, summary);
 
@@ -358,6 +360,7 @@ public class SwarmBoardService {
         }
     }
 
+    // 通知所有消息监听者，单个订阅者异常不影响其他监听者或发帖主流程
     private void notifyListeners(String sessionId, SwarmMessage message) {
         for (BiConsumer<String, SwarmMessage> listener : postListeners) {
             try {
@@ -375,6 +378,7 @@ public class SwarmBoardService {
         return text;
     }
 
+    // 从正文中提取去重后的 @mention 成员名列表
     private static List<String> extractMentions(String text) {
         Set<String> found = new LinkedHashSet<>();
         Matcher matcher = MENTION_PATTERN.matcher(text);
@@ -389,6 +393,7 @@ public class SwarmBoardService {
         return VALID_TOPICS.contains(lower) ? lower : "update";
     }
 
+    // 清洗 @mention 过滤词：剥掉前导 @ 并统一转小写
     private static String normalizeMentionFilter(String mentionFilter) {
         String cleaned = Copies.trimmed(mentionFilter);
         if (cleaned.startsWith("@")) {

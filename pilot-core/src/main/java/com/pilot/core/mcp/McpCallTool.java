@@ -134,6 +134,7 @@ public class McpCallTool extends PromptedTool {
         return text.toString();
     }
 
+    // 审批绑定快照：锁住服务器名、工具名和当前配置/工具哈希，防止批准后配置被偷换
     @Override
     public Map<String, Object> approvalBinding(Map<String, Object> args) {
         String server = ToolSupport.stringArg(args, "server");
@@ -141,6 +142,8 @@ public class McpCallTool extends PromptedTool {
         if (server == null || tool == null) {
             return Map.of();
         }
+
+        // 先查可用配置并写入配置指纹，工具已观测到的话一并钉上工具定义指纹
         McpServerConfig config = manager.servers(workspace).get(server);
         if (config == null || !config.usable()) {
             return Map.of();
@@ -208,13 +211,13 @@ public class McpCallTool extends PromptedTool {
         return render(server, null, result);
     }
 
-    /**
-     * 渲染返回内容并在头部加随机外部数据结束标记，防止提示注入伪造输出边界
-     */
+    // 渲染返回内容并在首尾包上随机结束标记，防止外部工具吐出伪造边界做提示注入
     ToolResult render(String server, String tool, JsonNode result) {
         StringBuilder text = new StringBuilder();
         List<Attachment> attachments = new ArrayList<>();
         long[] imageBytes = {0};
+
+        // 依次渲染文本/图片/资源块和结构化输出，空返回给个兜底提示
         for (JsonNode block : result.path("content")) {
             renderContentBlock(server, block, text, attachments, imageBytes);
         }
@@ -222,6 +225,8 @@ public class McpCallTool extends PromptedTool {
         if (text.isEmpty() && attachments.isEmpty()) {
             text.append("（工具没有返回内容）");
         }
+
+        // 超长截断后替换掉正文里碰巧撞上的随机围栏，再套上外部数据边界提示
         String body = text.length() > MAX_TEXT_CHARS
                 ? text.substring(0, MAX_TEXT_CHARS) + "\n…（已截断，原文 " + text.length() + " 字符）" : text.toString();
         String target = tool == null ? "服务器 " + server : "服务器 " + server + " 工具 " + tool;
@@ -235,6 +240,7 @@ public class McpCallTool extends PromptedTool {
         return attachments.isEmpty() ? ToolResult.text(body) : ToolResult.withImages(body, attachments);
     }
 
+    // 不真正解码就能估算 Base64 解码后的字节数，方便提前拦下超大图片
     static long decodedSize(String encoded) {
         int length = encoded.length();
         int padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
@@ -245,8 +251,10 @@ public class McpCallTool extends PromptedTool {
         } - padding;
     }
 
+    // 按 MCP content 块的 type 分发渲染，不认识的类型输出占位提示
     private void renderContentBlock(String server, JsonNode block, StringBuilder text, List<Attachment> attachments,
             long[] imageBytes) {
+        // 文本直接拼、图片校验落盘、内嵌资源与链接各自格式化
         switch (block.path("type").asString("")) {
             case "text" -> append(text, block.path("text").asString(""));
             case "image" -> {
@@ -262,6 +270,7 @@ public class McpCallTool extends PromptedTool {
         }
     }
 
+    // 追加 MCP 2025 规范里的 structuredContent 字段
     private static void appendStructuredContent(JsonNode result, StringBuilder text, List<Attachment> attachments) {
         JsonNode node = result.path("structuredContent");
         if (!result.has("structuredContent") || node.isNull() || node.isMissingNode()) return;
@@ -273,6 +282,7 @@ public class McpCallTool extends PromptedTool {
         }
     }
 
+    // 渲染内嵌 resource 块：文本直接展示，图片 blob 落盘，其他二进制只报字节数
     private void renderEmbeddedResource(String server, JsonNode resource, StringBuilder text,
             List<Attachment> attachments, long[] imageBytes) {
         if (resource.has("text")) {
@@ -285,6 +295,8 @@ public class McpCallTool extends PromptedTool {
             append(text, "[资源 " + resource.path("uri").asString("") + "]");
             return;
         }
+
+        // 图片二进制按正常图片通道校验落盘，非图片只展示摘要避免把乱码塞进对话
         String mime = resource.path("mimeType").asString("").toLowerCase(Locale.ROOT);
         if (mime.startsWith("image/")) {
             String note = saveImageData(server, mime, resource.path("blob").asString(""), attachments, imageBytes);
@@ -296,11 +308,14 @@ public class McpCallTool extends PromptedTool {
                 + (mime.isBlank() ? "" : " (" + mime + ")") + "，约 " + size + " 字节]");
     }
 
+    // 把 resource_link 块拼成一行易读摘要
     private static String formatResourceLink(JsonNode block) {
         String uri = block.path("uri").asString("");
         String name = block.path("name").asString("");
         String desc = block.path("description").asString("");
         String mime = block.path("mimeType").asString("");
+
+        // 按有值项依次拼出 uri、名称、类型与描述
         StringBuilder link = new StringBuilder("[资源链接 ").append(uri);
         if (!name.isBlank()) {
             link.append(" | ").append(name);
@@ -314,8 +329,10 @@ public class McpCallTool extends PromptedTool {
         return link.append(']').toString();
     }
 
+    // 校验、标准化并落盘 MCP 返回的 Base64 图片，严控张数与累计 5 MiB 上限
     private String saveImageData(String server, String mime, String encoded, List<Attachment> attachments,
             long[] imageBytes) {
+        // 先卡张数上限和白名单扩展名
         if (attachments.size() >= MAX_IMAGES) {
             return "[图片数量超过上限（8），已忽略]";
         }
@@ -329,6 +346,8 @@ public class McpCallTool extends PromptedTool {
         if (extension == null) {
             return "[不支持的图片类型 " + mime + "]";
         }
+
+        // 解码前先按长度估算拦截超大包，解码后再经 ImageFiles 校验魔数与重编码防恶意载荷
         try {
             if (decodedSize(encoded) > MAX_IMAGE_BYTES - imageBytes[0]) {
                 return "[图片超过单张或累计大小上限（5 MiB），已在解码前拒绝]";
@@ -353,6 +372,7 @@ public class McpCallTool extends PromptedTool {
         }
     }
 
+    // 从已缓存的服务器工具清单里找出当前工具的定义
     private McpToolInfo findObservedTool(String server, String tool) {
         for (McpToolInfo info : manager.knownToolsForPolicy(workspace, server)) {
             if (info.name().equals(tool)) {
@@ -362,7 +382,9 @@ public class McpCallTool extends PromptedTool {
         return null;
     }
 
+    // 生成审批卡片里的信任比对结论：指出未信任、配置漂移还是工具定义被更新
     private String describePinState(String server, String tool, String configHash, McpToolInfo observed) {
+        // 先核对服务器本身是否受信任、启动命令/URL 有没有变
         McpTrustStore.ServerTrust record =
                 manager.trustStore() == null ? null : manager.trustStore().record(workspace, server).orElse(null);
         if (record == null) {
@@ -371,6 +393,8 @@ public class McpCallTool extends PromptedTool {
         if (!record.configHash().equals(configHash)) {
             return "服务器命令与当时批准的不一致";
         }
+
+        // 再比对单个工具的 schema 钉住指纹，防服务端暗改工具说明做 Rug Pull
         McpTrustStore.ToolPin pin = record.tools().get(tool);
         if (pin == null) {
             return "工具定义尚未钉住（首次使用）";
@@ -384,6 +408,7 @@ public class McpCallTool extends PromptedTool {
         return pin.allowed() ? "工具曾被「始终允许」且定义未变" : "已钉住且定义未变，但工具声明了可改动数据";
     }
 
+    // 复查用户点批准之后服务器配置是否被改过，有变化则拦停本次执行
     private String configChangedSinceApproval(String server) {
         ApprovedConfig snapshot = approvedConfig.get();
         approvedConfig.remove();

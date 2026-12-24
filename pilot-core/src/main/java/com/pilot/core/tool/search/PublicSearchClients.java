@@ -86,9 +86,11 @@ final class PublicSearchClients {
                 warnings, null, false, false);
     }
 
+    // 当用户指定了 site 域名时，直接精准路由到对应的单个公开 API；不在覆盖列表里则返回 false
     private static boolean planSiteTasks(HttpClient client, ObjectMapper mapper, PublicSources sources,
             SearchRequest request, int perSource, Duration subTimeout, boolean preferZh,
             List<Callable<SubSourceResult>> tasks) {
+        // 维基百科按子域前缀或语种偏好选中文站/英文站，其他站点一对一映射
         String site = request.site();
         if (site.endsWith("wikipedia.org")) {
             if (site.startsWith("zh.") || (preferZh && !site.startsWith("en."))) {
@@ -118,6 +120,7 @@ final class PublicSearchClients {
         return true;
     }
 
+    // 汇总单个并发公开源的返回结果，失败只记入告警列表，不拖垮其他源
     private static void collectSubSourceResult(Future<SubSourceResult> future, List<SearchHit> allHits,
             List<String> failedSources) throws InterruptedException {
         try {
@@ -131,15 +134,18 @@ final class PublicSearchClients {
         }
     }
 
+    // 若配置了 Hacker News 端点则追加查询任务
     private static void addHackerNewsTask(HttpClient client, ObjectMapper mapper, PublicSources sources, String query,
             int limit, Duration subTimeout, double baseScore, List<Callable<SubSourceResult>> tasks) {
         if (sources.hackerNews() == null) return;
         tasks.add(() -> queryHackerNews(client, mapper, sources.hackerNews(), query, limit, subTimeout, baseScore));
     }
 
+    // 未指定 site 时，按查询分类（学术/IT/新闻/通用）和语种挑出最匹配的 2–4 个公开源并发扇出
     private static void planCategoryTasks(HttpClient client, ObjectMapper mapper, PublicSources sources,
             SearchRequest request, int perSource, Duration subTimeout, boolean preferZh,
             List<Callable<SubSourceResult>> tasks, List<String> warnings) {
+        // 1. 学术分类走 arXiv + OpenAlex + 百科
         if ("science".equals(request.category())) {
             tasks.add(() -> queryArxiv(client, sources.arxiv(), request.query(), perSource, subTimeout, 0.95));
             if (sources.openAlex() != null) {
@@ -151,6 +157,7 @@ final class PublicSearchClients {
             return;
         }
 
+        // 2. 技术分类走 GitHub + StackOverflow + Hacker News + 百科
         if ("it".equals(request.category())) {
             tasks.add(() -> queryGitHub(client, mapper, sources.github(), request.query(), perSource, subTimeout, 0.95));
             tasks.add(() -> queryStackExchange(client, mapper, sources.stackExchange(), request.query(),
@@ -161,6 +168,7 @@ final class PublicSearchClients {
             return;
         }
 
+        // 3. 新闻类加挂 Hacker News 并附注覆盖局限；其余通用查询按中英文走不同组合
         if ("news".equals(request.category())) {
             addHackerNewsTask(client, mapper, sources, request.query(), perSource, subTimeout, 0.94, tasks);
             warnings.add("公开只读知识源以百科与技术资讯为主，综合新闻依赖本机 SearXNG 的新闻引擎");
@@ -178,6 +186,7 @@ final class PublicSearchClients {
         planEnglishGeneralTasks(client, mapper, sources, request, perSource, subTimeout, tasks);
     }
 
+    // 英文通用查询组合：默认查英文维基与 GitHub，词面偏技术时再补 StackOverflow 和 Hacker News
     private static void planEnglishGeneralTasks(HttpClient client, ObjectMapper mapper, PublicSources sources,
             SearchRequest request, int perSource, Duration subTimeout, List<Callable<SubSourceResult>> tasks) {
         tasks.add(() -> queryWikipedia(client, mapper, sources.wikipediaEn(), "en", request.query(),
@@ -190,15 +199,18 @@ final class PublicSearchClients {
         addHackerNewsTask(client, mapper, sources, request.query(), Math.min(3, perSource), subTimeout, 0.83, tasks);
     }
 
+    // 发起单个公开源 GET 请求并解析响应，单源超时或异常封装成 SubSourceResult 返回以免影响其他源
     private static SubSourceResult queryPublicSource(HttpClient client, PublicSource source, String querySuffix,
             Duration timeout, PublicResponseParser parser) throws InterruptedException {
         if (source.getEndpoint() == null) return new SubSourceResult(source.getName(), List.of(), "未配置地址");
         try {
+            // StackExchange 等接口强制返回 gzip，按源配置决定是否主动带 Accept-Encoding
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(source.getEndpoint() + querySuffix))
                     .timeout(timeout)
                     .header("Accept", source.getAccept())
                     .header("User-Agent", WebSearchHttpSupport.USER_AGENT);
             if (source.isRequestGzip()) builder.header("Accept-Encoding", "gzip");
+
             HttpText response = WebSearchHttpSupport.sendText(client, builder.GET().build(), timeout);
             if (response.getStatusCode() != 200) return httpErrorResult(source, response);
             return new SubSourceResult(source.getName(), parser.parse(response.getBody()), null);
@@ -212,6 +224,7 @@ final class PublicSearchClients {
         }
     }
 
+    // 识别 GitHub 匿名限流等常见 403/429 响应，转成更易懂的中文提示
     private static SubSourceResult httpErrorResult(PublicSource source, HttpText response) {
         int status = response.getStatusCode();
         boolean rateLimited = (status == 403 || status == 429)

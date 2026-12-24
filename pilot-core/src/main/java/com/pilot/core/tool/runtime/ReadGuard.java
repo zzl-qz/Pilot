@@ -56,6 +56,8 @@ public interface ReadGuard {
             if (existing == null || existing.isEmpty()) {
                 return List.of(added);
             }
+
+            // 一次线性扫描：完全在左侧的直接保留，完全在右侧的先刷出待合并区间，重叠或紧挨的扩大边界合并
             List<LineRange> result = new ArrayList<>(existing.size() + 1);
             int start = added.start();
             int end = added.end();
@@ -77,6 +79,7 @@ public interface ReadGuard {
             return List.copyOf(result);
         }
 
+        // 把待插入区间一次性刷进结果表
         private static boolean flushPendingRange(List<LineRange> result, int start, int end, boolean inserted) {
             if (!inserted) result.add(new LineRange(start, end));
             return true;
@@ -89,6 +92,8 @@ public interface ReadGuard {
             if (ranges == null || ranges.isEmpty() || end < start) {
                 return 0;
             }
+
+            // 累加每个区间与 [start, end] 的交集长度，越过右边界立刻提前结束
             int total = 0;
             for (LineRange range : ranges) {
                 if (range.end() < start) {
@@ -307,6 +312,7 @@ public interface ReadGuard {
         }
     }
 
+    // 检查采样字节前段是否存在 0x00（NUL 字节是常见二进制文件特征）
     private static boolean containsNulByte(byte[] buf, int length) {
         for (int i = 0; i < length; i++) {
             if (buf[i] == 0) return true;

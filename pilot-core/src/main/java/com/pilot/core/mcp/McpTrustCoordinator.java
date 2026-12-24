@@ -23,6 +23,7 @@ final class McpTrustCoordinator {
      * 计算服务器信任四态：UNTRUSTED / TRUSTED_UNPINNED / TRUSTED / STALE
      */
     static String trustState(McpManager manager, McpTrustStore trustStore, Path workspace, String server) {
+        // 无信任存储、没记录或当前配置不可用时统一判为 UNTRUSTED
         if (trustStore == null) {
             return "UNTRUSTED";
         }
@@ -34,6 +35,8 @@ final class McpTrustCoordinator {
         if (config == null || !config.usable()) {
             return "UNTRUSTED";
         }
+
+        // 配置哈希变了就是 STALE；一致时再按是否已钉住工具区分 TRUSTED_UNPINNED（S1）与 TRUSTED（S2）
         return record.configHash().equals(McpTrustStore.hash(config))
                 ? (record.tools().isEmpty() ? "TRUSTED_UNPINNED" : "TRUSTED") : "STALE";
     }
@@ -50,6 +53,8 @@ final class McpTrustCoordinator {
         if (config == null || !config.usable()) {
             return false;
         }
+
+        // 先核对已有信任记录且配置哈希没漂移；若早就钉住过直接返回 true
         McpTrustStore.ServerTrust record = trustStore.record(workspace, server).orElse(null);
         if (record == null) {
             return false;
@@ -61,6 +66,8 @@ final class McpTrustCoordinator {
         if (!record.tools().isEmpty()) {
             return true;
         }
+
+        // 仅当客户端正在运行且手里已有观测到的工具清单时才落盘钉住
         if (!McpManager.isCurrent(selected) || !selected.client().running()) {
             return false;
         }
@@ -85,10 +92,14 @@ final class McpTrustCoordinator {
         if (record == null || !record.configHash().equals(McpTrustStore.hash(config))) {
             return;
         }
+
+        // 首次信任尚未钉住（S1）：直接拿本次声明建立工具基线
         if (record.tools().isEmpty()) {
             trustStore.pinTools(workspace, server, record.configHash(), pins(declared));
             return;
         }
+
+        // 已钉住（S2）：逐个比对哈希，发现服务端偷偷改了工具定义就写进 notes 提醒重审
         List<String> drifted = new ArrayList<>();
         for (Map.Entry<String, McpTrustStore.ToolPin> pinned : record.tools().entrySet()) {
             McpToolInfo current = findToolByName(declared, pinned.getKey());
@@ -101,6 +112,7 @@ final class McpTrustCoordinator {
         }
     }
 
+    // 在本次声明列表里按名称查找工具元数据
     private static McpToolInfo findToolByName(List<McpToolInfo> declared, String name) {
         for (McpToolInfo info : declared) {
             if (info.name().equals(name)) return info;
@@ -128,6 +140,7 @@ final class McpTrustCoordinator {
      */
     static McpAppResource readAppResource(McpManager manager, McpClient client, Path workspace, String server,
             String uri) {
+        // 先确保已拉取并钉住工具，再把工具声明的 UI URI 拆成「可信白名单」和「已漂移黑名单」
         List<McpToolInfo> observed = client.tools(McpManager.LIST_TIMEOUT);
         manager.pinIfRunning(workspace, server);
         Set<String> declaredUris = new LinkedHashSet<>();
@@ -142,6 +155,8 @@ final class McpTrustCoordinator {
                 driftedUris.add(info.ui().resourceUri());
             }
         }
+
+        // 校验协议合法且没被工具定义漂移拉黑后，才真正发起 resources/read
         String validated = McpAppResource.validateUri(uri, declaredUris);
         Checks.isTrue(!driftedUris.contains(validated),
                 () -> new McpException("MCP 工具定义与受信任的 SHA-256 哈希不一致，已阻止读取关联 UI 资源"));
@@ -167,6 +182,7 @@ final class McpTrustCoordinator {
                 && Objects.equals(toolHash(grant.tools(), tool), toolHash(currentGrant.tools(), tool));
     }
 
+    // 为首次观测到的工具列表生成默认未「始终允许」的钉住映射
     private static Map<String, McpTrustStore.ToolPin> pins(List<McpToolInfo> tools) {
         Map<String, McpTrustStore.ToolPin> pins = new LinkedHashMap<>();
         for (McpToolInfo info : tools) {
@@ -175,6 +191,7 @@ final class McpTrustCoordinator {
         return pins;
     }
 
+    // 计算工具列表里指定工具名的 SHA-256 定义指纹，找不到返回 null
     private static String toolHash(List<McpToolInfo> tools, String tool) {
         return tools.stream().filter(info -> info.name().equals(tool)).findFirst().map(McpTrustStore::hash)
                 .orElse(null);

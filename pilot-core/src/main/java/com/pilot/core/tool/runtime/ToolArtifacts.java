@@ -26,6 +26,8 @@ public final class ToolArtifacts {
      */
     public static Path directory(String bucket) {
         Checks.isNotNull(bucket, "bucket 不能为空");
+
+        // 优先用服务注入的产物根目录，否则退回系统临时目录，并校验 bucket 没往根目录外穿越
         String configured = Copies.trimmed(System.getProperty(PROPERTY));
         Path root = configured.isEmpty()
                 ? Path.of(System.getProperty("java.io.tmpdir"), "pilot-artifacts")

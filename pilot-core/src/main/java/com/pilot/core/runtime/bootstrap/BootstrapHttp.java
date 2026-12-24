@@ -78,6 +78,8 @@ final class BootstrapHttp {
         if (host == null || exclusions == null || exclusions.isBlank()) {
             return false;
         }
+
+        // 逐条比对逗号分隔规则：支持通配 *、精确域名以及带或不带前导点的子域后缀
         String lowerHost = host.toLowerCase(Locale.ROOT);
         for (String item : exclusions.split(",")) {
             String rule = item.trim();
@@ -98,6 +100,7 @@ final class BootstrapHttp {
         return false;
     }
 
+    // 校验代理地址只放行 http 协议；报错故意不回显原值，防止把代理账号密码打到日志里
     private static URI parseProxyUri(String value) {
         try {
             URI proxy = URI.create(value);
@@ -110,10 +113,13 @@ final class BootstrapHttp {
         }
     }
 
+    // 代理 URL 带 user:pass 时注册认证器，仅在目标主机和端口完全吻合时才吐出凭据防泄露
     private static void configureAuthenticator(HttpClient.Builder builder, URI proxy, int port) {
         if (proxy.getRawUserInfo() == null) {
             return;
         }
+
+        // 先对 URL 编码后的账号密码解码，再绑定给只匹配当前代理 host:port 的 Authenticator
         String[] credentials = proxy.getRawUserInfo().split(":", 2);
         String user = URLDecoder.decode(credentials[0], StandardCharsets.UTF_8);
         char[] password = credentials.length == 2
@@ -132,6 +138,7 @@ final class BootstrapHttp {
         });
     }
 
+    // 不区分大小写读取代理环境变量（兼容 Linux/macOS 小写 https_proxy 与 Windows 大小写混写）
     private static String variable(Map<String, String> env, String key) {
         return env.entrySet().stream()
                 .filter(entry -> entry.getKey().equalsIgnoreCase(key))

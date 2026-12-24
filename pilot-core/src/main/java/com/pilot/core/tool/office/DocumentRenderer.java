@@ -36,6 +36,7 @@ public final class DocumentRenderer {
      * 生成一份产物并返回引擎与字体说明，供调用方写入验收报告
      */
     public static String render(Path target, String format, JsonNode spec, PathValidator paths) throws Exception {
+        // 按目标后缀分发到对应的纯 Java 渲染器，统一返回“引擎+字体”摘要方便验收
         Checks.isNotNull(format, "导出格式不能为空");
         switch (format) {
             case "docx" -> {
@@ -82,10 +83,13 @@ public final class DocumentRenderer {
         List<String> applied = new ArrayList<>();
 
         try (PDDocument document = Loader.loadPDF(source.toFile())) {
+            // 顺序不能乱：先合入外部页、再按页码删留、接着旋转、最后盖水印和页码，页码才对得上
             mergePdfPages(document, spec.path("merge"), paths, mergeBase, applied);
             prunePdfPages(document, spec, applied);
             rotatePdfPages(document, spec.path("rotate"), applied);
             applyPdfStamps(document, spec, applied);
+
+            // 全部页面处理无误再写出到新目标文件，避免半成品覆盖原稿
             try (OutputStream out = Files.newOutputStream(target)) {
                 document.save(out);
             }
@@ -104,6 +108,7 @@ public final class DocumentRenderer {
         return FORMATS.stream().anyMatch(format -> lower.endsWith("." + format));
     }
 
+    // 按顺序把其他 PDF 的页面追加到当前文档末尾，最多合并 8 份
     private static void mergePdfPages(PDDocument document, JsonNode merge, PathValidator paths, Path mergeBase,
                                       List<String> applied) throws IOException {
         if (!merge.isArray()) return;
@@ -116,6 +121,7 @@ public final class DocumentRenderer {
         }
     }
 
+    // 逐页导入单个待合并 PDF（先限大小防大文件撑爆内存）
     private static void importPdfPages(PDDocument document, Path extra) throws IOException {
         OfficeSupport.bounded(extra, OfficeSupport.MAX_OFFICE_BYTES);
         try (PDDocument other = Loader.loadPDF(extra.toFile())) {
@@ -125,6 +131,7 @@ public final class DocumentRenderer {
         }
     }
 
+    // 先算最终保留页集合，再从尾到头删页，防止删前面导致后面页码错位
     private static void prunePdfPages(PDDocument document, JsonNode spec, List<String> applied) {
         int total = document.getNumberOfPages();
         Checks.isTrue(total >= 1 && total <= 200, "PDF 页数须为 1–200");
@@ -132,14 +139,19 @@ public final class DocumentRenderer {
         for (int page = 1; page <= total; page++) {
             keep.add(page);
         }
+
+        // 先应用白名单保留，再扣掉明确删除的页，至少要剩 1 页
         applyKeepPages(keep, spec.path("keep_pages"), total, applied);
         applyDropPages(keep, spec.path("drop_pages"), total, applied);
         Checks.isTrue(!keep.isEmpty(), "不能删除全部页面");
+
+        // 必须倒序 removePage，否则删完一页后面的索引全会左移
         for (int page = total; page >= 1; page--) {
             if (!keep.contains(page)) document.removePage(page - 1);
         }
     }
 
+    // 处理 keep_pages：传了白名单就只留列表里的页
     private static void applyKeepPages(Set<Integer> keep, JsonNode keepPages, int total, List<String> applied) {
         if (!keepPages.isArray()) return;
         keep.clear();
@@ -151,6 +163,7 @@ public final class DocumentRenderer {
         applied.add("保留指定页");
     }
 
+    // 处理 drop_pages：从保留集合里剔除指定页码
     private static void applyDropPages(Set<Integer> keep, JsonNode dropPages, int total, List<String> applied) {
         if (!dropPages.isArray()) return;
         for (JsonNode item : dropPages) {
@@ -161,12 +174,16 @@ public final class DocumentRenderer {
         applied.add("删除指定页");
     }
 
+    // 把指定页按 90 度倍数增量旋转（支持负角度，取模归到 0..270）
     private static void rotatePdfPages(PDDocument document, JsonNode rotate, List<String> applied) {
         if (!rotate.isObject()) return;
+
+        // 先校验角度和目标页列表合法，再逐页叠加旋转角
         int degrees = rotate.path("degrees").asInt();
         Checks.isTrue(degrees % 90 == 0 && Math.abs(degrees) <= 270, "旋转角度须为 90 的倍数且不超过 270");
         JsonNode pages = rotate.path("pages");
         OfficeSupport.requireArray(pages, 1, 200, "rotate.pages");
+
         for (JsonNode item : pages) {
             int index = item.asInt() - 1;
             Checks.isTrue(index >= 0 && index < document.getNumberOfPages(),
@@ -177,6 +194,7 @@ public final class DocumentRenderer {
         applied.add("旋转 " + pages.size() + " 页");
     }
 
+    // 统一处理水印和页码：水印只放行 ASCII，避免标准字体写出乱码方块
     private static void applyPdfStamps(PDDocument document, JsonNode spec, List<String> applied) throws IOException {
         String watermark = OfficeSupport.text(spec, "watermark", 120, false);
         Checks.isTrue(watermark.isBlank() || !OfficeFonts.needsEmbeddedFont(watermark),
@@ -188,6 +206,7 @@ public final class DocumentRenderer {
         if (pageNumbers) applied.add("加页码");
     }
 
+    // 定位待合并 PDF：传纯文件名且带 mergeBase 时锁定同目录并防符号链接逃逸，否则走工作区路径校验
     private static Path resolveMergeTarget(String name, PathValidator paths, Path mergeBase) throws IOException {
         if (mergeBase == null || name.contains("/") || name.contains("\\")
                 || !name.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
@@ -202,6 +221,7 @@ public final class DocumentRenderer {
         return candidate;
     }
 
+    // 用 PDF 内置 Helvetica 字体给每一页追加水印和页码
     private static void stampPages(PDDocument document, String watermark, boolean pageNumbers) throws IOException {
         PDFont font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
         int pages = document.getNumberOfPages();
@@ -210,6 +230,7 @@ public final class DocumentRenderer {
         }
     }
 
+    // 以 APPEND 模式在单页原有内容上叠加浅灰水印和底部页码，不破坏原版式
     private static void stampPage(PDDocument document, PDPage page, PDFont font, String watermark,
                                   boolean pageNumbers, int pageNumber, int totalPages) throws IOException {
         try (PDPageContentStream stream = new PDPageContentStream(
@@ -226,6 +247,7 @@ public final class DocumentRenderer {
         }
     }
 
+    // 把水印画在页面垂直居中位置，画完重置文字矩阵，免得后续页码坐标被带偏
     private static void writeWatermark(PDPageContentStream stream, PDFont font, PDPage page, String watermark)
             throws IOException {
         if (watermark.isBlank()) return;

@@ -112,6 +112,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         }
     }
 
+    // 尽力清理本次生成的临时文件，防止报错退出后工作区留一堆隐藏残留
     private static void deleteTempsBestEffort(List<Path> temps) {
         for (Path temp : temps) {
             deleteTempBestEffort(temp);
@@ -126,8 +127,11 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         }
     }
 
+    // 按动作类型拼出待生成任务清单：编辑动作严禁覆盖原文件，create_docx 支持顺带导出同名 PDF
     private List<Pending> buildPending(String action, Path file, Args args, JsonNode spec) throws Exception {
         List<Pending> pending = new ArrayList<>();
+
+        // 编辑分支：先验证源文档存在且大小合规，强制另存为新路径保护原稿
         if (action.startsWith("edit_")) {
             Path source = paths.resolve(args.source_path());
             OfficeSupport.bounded(source, OfficeSupport.MAX_OFFICE_BYTES);
@@ -141,6 +145,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
             return pending;
         }
 
+        // 新建分支：按格式挂对应生成器；create_docx 若在规格里填了 pdf_path，就顺手把 PDF 一起算进同一批原子交付
         switch (action) {
             case "create_xlsx" -> pending.add(new Pending(file, ".xlsx", t -> OfficeWorkbookRenderer.create(spec, t)));
             case "create_pptx" -> pending.add(new Pending(file, ".pptx", t -> OfficePresentationRenderer.create(spec, t)));
@@ -157,6 +162,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         return pending;
     }
 
+    // 读取并解析规格 JSON，限制体积上限防大文件打爆解析器
     private JsonNode readSpec(Args args) throws Exception {
         Path specFile = paths.resolve(args == null ? null : args.spec_path());
         OfficeSupport.bounded(specFile, OfficeSupport.MAX_SPEC_BYTES);
@@ -167,6 +173,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
      * 先在临时文件生成全部产物并读回校验，全部通过后再依次落盘，避免失败留下半成品
      */
     private ToolResult deliver(List<Pending> pending, List<Path> temps) throws Exception {
+        // 1. 先检查所有目标后缀和冲突，确认不会覆盖已有文件再动手生成
         for (Pending item : pending) {
             Checks.isTrue(item.getTarget().toString().toLowerCase(Locale.ROOT).endsWith(item.getExtension()),
                     "目标扩展名必须为 " + item.getExtension());
@@ -174,6 +181,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
                     "目标已存在，请选择新文件名；不会覆盖原件：" + paths.display(item.getTarget()));
         }
 
+        // 2. 全部先写进同目录临时文件并独立 inspect 验一遍，有一份坏了就全员回滚不落盘
         for (Pending item : pending) {
             Files.createDirectories(item.getTarget().getParent());
             Path temp = Files.createTempFile(item.getTarget().getParent(), ".pilot-office-", item.getExtension());
@@ -184,6 +192,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
             item.setVerification(inspect(temp));
         }
 
+        // 3. 验收全过后再逐个改名就位并记前后快照，PPTX/PDF 额外提醒走视觉渲染验收
         List<String> changed = new ArrayList<>();
         List<String> checks = new ArrayList<>();
         StringBuilder out = new StringBuilder();
@@ -207,6 +216,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         return new ToolResult(out.toString().strip(), changed, checks);
     }
 
+    // 按扩展名把文档读回成结构化 JSON 摘要，过长时截断防止塞爆对话窗口
     private String inspect(Path file) throws Exception {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         String result = switch (OfficeSupport.extension(file)) {
@@ -221,6 +231,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
                 : result;
     }
 
+    // 检查工作簿：拦截外部引用，逐表求值并抽样返回单元格结果
     private static String spreadsheetInspect(Path file) throws Exception {
         List<Object> items = new ArrayList<>();
         OfficeSupport.hardenZip();
@@ -236,6 +247,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         return JSON.writeValueAsString(Map.of("parsed", true, "format", "xlsx", "items", items));
     }
 
+    // 汇总单张工作表的行数与最多 200 个抽样单元格
     private static Map<String, Object> inspectSheet(Sheet sheet, DataFormatter formatter, FormulaEvaluator evaluator,
                                                     int[] count) {
         List<Object> values = new ArrayList<>();
@@ -256,8 +268,10 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         }
     }
 
+    // 逐格求值并校验不能算成 #REF!/#DIV/0! 等公式错误；前 200 格收入抽样列表
     private static void inspectCell(Cell cell, DataFormatter formatter, FormulaEvaluator evaluator,
                                     List<Object> values) {
+        // 先跑公式求值，遇到 POI 不支持的函数或循环引用栈溢出时记失败但不中断检查
         CellValue computed = null;
         boolean evaluationFailed = false;
         try {
@@ -267,6 +281,8 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         }
         Checks.isTrue(computed == null || computed.getCellType() != CellType.ERROR,
                 () -> new IllegalArgumentException("单元格计算错误：" + cell.getAddress()));
+
+        // 每张表只采样前 200 个单元格，公式求值失败时退回展示公式原文
         if (values.size() >= 200) return;
         String rendered = evaluationFailed && cell.getCellType() == CellType.FORMULA
                 ? "=" + cell.getCellFormula()
@@ -277,9 +293,12 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
                 "formula", cell.getCellType() == CellType.FORMULA ? cell.getCellFormula() : ""));
     }
 
+    // 检查 PPTX 结构：卡住 40 页上限，逐页抽出所有文本框文字供核对
     private static String presentationInspect(Path file) throws Exception {
         List<Object> items = new ArrayList<>();
         OfficeSupport.hardenZip();
+
+        // 打开演示文稿并按页收集文本内容
         try (InputStream in = Files.newInputStream(file); XMLSlideShow deck = new XMLSlideShow(in)) {
             Checks.isTrue(deck.getSlides().size() <= 40, "超过 40 页检查上限");
             for (XSLFSlide slide : deck.getSlides()) {
@@ -294,11 +313,13 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         return JSON.writeValueAsString(Map.of("parsed", true, "format", "pptx", "items", items));
     }
 
+    // 把 PPTX 逐页渲染成 PNG 落到独立预览目录，并附前四页图片给模型肉眼自检
     private ToolResult renderPptx(Path file) throws Exception {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         OfficeSupport.ensureCjkFontRegistered();
         Checks.isTrue(".pptx".equals(OfficeSupport.extension(file)), "需要 pptx 文件");
 
+        // 每次渲染用带随机后缀的新目录，避免撞上旧预览图；中途报错也把已画出的页带回方便排障
         Path directory = paths.resolve(paths.display(file) + ".preview-" + UUID.randomUUID());
         List<Attachment> images = new ArrayList<>();
         List<String> changed = new ArrayList<>();
@@ -324,6 +345,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
                 changed, List.of("office render_pptx " + paths.display(file) + " → exit 0"), images);
     }
 
+    // 渲染单页幻灯片并落盘记快照，最多只把前四页挂进返回附件
     private void renderSingleSlide(XSLFSlide slide, Dimension size, Path directory, List<String> changed,
                                    List<Attachment> images) throws Exception {
         BufferedImage image = FilePreviews.renderSlide(slide, size);

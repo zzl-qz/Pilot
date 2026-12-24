@@ -43,8 +43,10 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
         super(Args.class, paths, scope);
     }
 
+    // 校验 ref/base 范围后执行受限 git diff，并对超长输出按 max_lines 截断
     @Override
     public String execute(Args args) {
+        // 先校验并拼出可选的 diff 对比范围，防止非法参数或 staged 与范围语法冲突
         int maxLines = args.maxLines() == null ? DEFAULT_MAX_LINES : args.maxLines();
         String diffSpec;
         try {
@@ -53,6 +55,7 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
             return "ERROR: " + e.getMessage();
         }
 
+        // 组装 git diff 参数并经 runScoped 叠加仓库与 AgentScope 路径约束
         List<String> command = new ArrayList<>();
         command.add("diff");
         command.add("--no-color");
@@ -75,12 +78,15 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
         });
     }
 
+    // 解析并校验 base/ref 组合：同时给 base 和 ref 时拼成三点范围 base...ref，且禁止与 staged=true 混用
     private static String resolveDiffSpec(String rawBase, String rawRef, boolean staged) {
         boolean hasBase = !Texts.isBlank(rawBase);
         boolean hasRef = !Texts.isBlank(rawRef);
         if (!hasBase && !hasRef) {
             return null;
         }
+
+        // 同时指定 base 与 ref 等价于三点对称差（base...ref），只传其一时允许单 ref 或范围表达式
         if (hasBase && hasRef) {
             Checks.isTrue(!staged, "staged=true 不能与 base+ref 范围对比同时使用");
             String left = validateSingleRevision("base", rawBase);
@@ -94,6 +100,7 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
         return spec;
     }
 
+    // 校验单个 ref 或 a..b / a...b 范围，拦截以 '-' 开头的选项注入
     private static String validateRevisionOrRange(String field, String raw) {
         String trimmed = raw.strip();
         Checks.isTrue(!trimmed.startsWith("-"), field + " 不能以 '-' 开头（禁止参数注入）：" + raw);
@@ -104,6 +111,7 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
         return validateSingleRevision(field, trimmed);
     }
 
+    // 拆开范围操作符左右两侧，分别按单个安全 ref 校验
     private static String validateRange(String field, String raw, String trimmed, int index, String operator) {
         String left = trimmed.substring(0, index);
         String right = trimmed.substring(index + operator.length());
@@ -111,6 +119,7 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
         return validateSingleRevision(field, left) + operator + validateSingleRevision(field, right);
     }
 
+    // 校验单个 Git revision 只含安全字符且不带 .. / // / .lock 等异常片段
     private static String validateSingleRevision(String field, String raw) {
         String trimmed = raw == null ? "" : raw.strip();
         boolean valid = !trimmed.isEmpty() && SAFE_SINGLE_REVISION.matcher(trimmed).matches() && !trimmed.contains("..")

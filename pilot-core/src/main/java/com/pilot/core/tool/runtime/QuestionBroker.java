@@ -84,6 +84,7 @@ public class QuestionBroker {
         return register(callId, sessionId, question, options, timeout, Options.EMPTY);
     }
 
+    // 登记一条待回答提问并返回阻塞 Future，结束时自动清表并通知 UI 监听方
     public CompletableFuture<String> register(String callId, String sessionId, String question, List<String> options,
                                               Duration timeout, Options extra) {
         // 清洗并归一化提问参数与可选展示配置
@@ -130,6 +131,7 @@ public class QuestionBroker {
         return completeAnswer(sessionId, callId, choice, true);
     }
 
+    // 取消指定提问并用 null 唤醒阻塞中的工具线程
     public boolean cancel(String callId) {
         if (callId == null || callId.isBlank()) {
             return false;
@@ -143,6 +145,7 @@ public class QuestionBroker {
         return true;
     }
 
+    // 返回当前所有待回答问题，按发起时间升序排列
     public List<PendingQuestion> pending() {
         return waiting.values().stream()
                 .map(Entry::getQuestion)
@@ -158,10 +161,13 @@ public class QuestionBroker {
         listeners.remove(listener);
     }
 
+    // 提交用户回答并唤醒工具线程；带会话校验时防止跨会话误答别人的提问
     private boolean completeAnswer(String sessionId, String callId, String choice, boolean checkSession) {
         if (callId == null || callId.isBlank() || choice == null || choice.isBlank()) {
             return false;
         }
+
+        // 先按会话归属核验，再用原子 remove(key, entry) 防止并发重复提交
         String cleanCallId = callId.strip();
         Entry entry = waiting.get(cleanCallId);
         if (entry == null) {
@@ -174,6 +180,7 @@ public class QuestionBroker {
         return completed;
     }
 
+    // 校验提问是否归属目标会话（未绑定 sessionId 的提问允许任意端作答）
     private static boolean matchesSession(Entry entry, String sessionId) {
         String owner = entry.getQuestion().sessionId();
         return owner.isEmpty() || owner.equals(Copies.trimmed(sessionId));

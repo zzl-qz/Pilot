@@ -44,12 +44,18 @@ class McpOAuthTokenProvider {
         this.clock = Checks.isNotNull(clock, "时钟不能为空");
     }
 
+    /**
+     * 获取当前可用的 Bearer 令牌；离过期不到 60 秒时自动走 client_credentials 重新换取
+     */
     synchronized String bearerToken() {
+        // 缓存还在安全期内直接复用，避免每次 RPC 都打令牌接口
         Instant now = clock.instant();
         if (cachedToken != null && !cachedToken.isBlank()
                 && now.isBefore(expiresAt.minusSeconds(REFRESH_SKEW_SECONDS))) {
             return cachedToken;
         }
+
+        // 校验 tokenUrl 合法性并拼装标准 x-www-form-urlencoded 表单（绝不打日志泄露 secret）
         String invalid = McpServerConfig.validateRemoteUrl(config.tokenUrl());
         Checks.isTrue(invalid == null, () -> new McpException("MCP OAuth tokenUrl 无效：" + invalid));
         StringBuilder form = new StringBuilder("grant_type=client_credentials");
@@ -66,6 +72,8 @@ class McpOAuthTokenProvider {
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(form.toString(), StandardCharsets.UTF_8))
                 .build();
+
+        // 受 64 KiB 响应上限保护拉取并缓存 access_token，expires_in 下限兜底 60 秒防死循环刷新
         try (BoundedHttp.Exchange exchange = BoundedHttp.open(http, req, TOKEN_TIMEOUT, 64 * 1024)) {
             int code = exchange.statusCode();
             byte[] body = exchange.body().readAllBytes();

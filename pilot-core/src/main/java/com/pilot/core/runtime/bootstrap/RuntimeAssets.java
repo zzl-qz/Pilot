@@ -140,6 +140,7 @@ public class RuntimeAssets {
         }
     }
 
+    // 持锁后的核心安装流程：已验通且无需重装时直接复用，否则下载解压并原子切换到正式目录
     private Path installUnlocked(Asset asset, boolean replaceInvalid) throws Exception {
         Path destination = root.resolve(asset.home());
         if (!replaceInvalid && verified(destination, asset)) {
@@ -177,6 +178,7 @@ public class RuntimeAssets {
         }
     }
 
+    // 先用 tar -tzf 扫一遍目录树做路径穿越检查，全安全后再真正解压到暂存目录
     private void unpackTarGz(Path archive, Path staging) throws Exception {
         // 压缩包虽已由固定哈希验证，仍逐条检查条目路径，防止越出私有目录
         BootstrapProcess.Execution listing = BootstrapProcess.execute(
@@ -192,6 +194,7 @@ public class RuntimeAssets {
                 root, System.getenv(), ARCHIVE_EXTRACT_TIMEOUT);
     }
 
+    // 官方发行包通常外面套了一层带版本号的顶目录，若解压后只有这一个目录就直接剥掉它
     private static Path unwrapSingleDirectory(Path staging) throws IOException {
         try (var files = Files.list(staging)) {
             List<Path> entries = files.toList();
@@ -211,6 +214,7 @@ public class RuntimeAssets {
      * 下载并校验资产压缩包；若本地已有完整缓存则直接复用，主源失败时自动回退备用镜像源
      */
     public Path download(Asset asset) throws Exception {
+        // 1. 先查本地是否已有按 SHA-256 命名的完整缓存，命中则零网络复用
         Files.createDirectories(root);
         Path cached = root.resolve(asset.sha256() + ".archive");
         if (Files.isRegularFile(cached) && digest(cached).equals(asset.sha256())) {
@@ -223,6 +227,7 @@ public class RuntimeAssets {
             throw new IOException("运行环境缓存目录的剩余空间不足 1 GB");
         }
 
+        // 2. 优先走主源下载，失败且配置了备用镜像（如国内 Node 镜像）时自动回退重试
         try {
             return downloadFrom(asset, asset.uri(), cached);
         } catch (IOException first) {
@@ -239,6 +244,7 @@ public class RuntimeAssets {
         }
     }
 
+    // 先落盘到同目录 .part 临时文件并验完 SHA-256，校验通过才正式改名入缓存
     private Path downloadFrom(Asset asset, URI uri, Path cached) throws Exception {
         if (!allowed(uri)) {
             throw new IOException("运行环境下载必须使用 HTTPS");
@@ -261,6 +267,7 @@ public class RuntimeAssets {
         }
     }
 
+    // 发起流式下载并复核重定向落地协议（防止 HTTPS 重定向降级成明文 HTTP）
     private void downloadToPartial(URI uri, Path partial) throws Exception {
         HttpClient client = http == null ? BootstrapHttp.client(System.getenv()) : http;
         HttpResponse<InputStream> response = client.send(
@@ -274,6 +281,7 @@ public class RuntimeAssets {
         }
     }
 
+    // 放到虚拟线程里带总时长与 512 MiB 上限拷贝响应体，因为 HttpClient.timeout 管不到慢速流式读体
     private void copyBoundedBody(InputStream input, OutputStream output) throws Exception {
         FutureTask<Void> copy = new FutureTask<>(() -> {
             byte[] buffer = new byte[STREAM_BUFFER_BYTES];
@@ -288,6 +296,8 @@ public class RuntimeAssets {
             }
             return null;
         });
+
+        // 超过总下载时长时主动关闭输入流打断阻塞 read，避免下载线程永久卡死
         Thread.startVirtualThread(copy);
         try {
             copy.get(downloadTimeout.toMillis(), TimeUnit.MILLISECONDS);
@@ -301,6 +311,7 @@ public class RuntimeAssets {
         }
     }
 
+    // 生产环境只放行 HTTPS；单测模式下额外允许回环 HTTP 模拟下载服务器
     private boolean allowed(URI uri) {
         return "https".equals(uri.getScheme())
                 || (localTests && "http".equals(uri.getScheme())
@@ -334,6 +345,7 @@ public class RuntimeAssets {
         }
     }
 
+    // 逐条解压 zip 条目，卡住条目数和解压后总大小上限防 zip bomb
     private static void unzipEntries(ZipInputStream zip, Path destination) throws IOException {
         long total = 0;
         int entries = 0;

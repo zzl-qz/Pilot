@@ -69,6 +69,7 @@ public final class OfficeSupport {
      * 显式收紧 OOXML zip 膨胀比、单条目大小、条目数与文本上限，防范 zip bomb
      */
     public static void hardenZip() {
+        // 进程级只需加固一次，双重检查避免每次打开 OOXML 都抢类锁
         if (zipHardened) {
             return;
         }
@@ -92,6 +93,8 @@ public final class OfficeSupport {
         if (mediaBox == null) {
             return requestedDpi;
         }
+
+        // 优先取更小的有效裁剪框，并把 90/270 度旋转后的宽高对调回来
         PDRectangle box = mediaBox;
         PDRectangle cropBox = page.getCropBox();
         if (cropBox != null && cropBox.getWidth() > 0 && cropBox.getHeight() > 0
@@ -106,6 +109,8 @@ public final class OfficeSupport {
             width = height;
             height = swap;
         }
+
+        // 同时卡住单边 <= 8192px 且总像素 <= 3200 万，防止超大工程图纸把 JVM 画 OOM
         double pixelsPerPoint = requestedDpi / 72.0;
         double scale = Math.min(1.0, Math.min(8192.0 / (width * pixelsPerPoint), 8192.0 / (height * pixelsPerPoint)));
         scale = Math.min(scale, Math.sqrt(32_000_000.0 / (width * height * pixelsPerPoint * pixelsPerPoint)));
@@ -120,6 +125,7 @@ public final class OfficeSupport {
             return formatter.formatCellValue(cell).strip();
         }
         try {
+            // POI 遇到循环引用会返回带 ~CIRCULAR~ 标记的字符串，此时退回展示公式原文
             String value = formatter.formatCellValue(cell, evaluator).strip();
             return value.contains("~CIRCULAR~") ? "=" + cell.getCellFormula() : value;
         } catch (IllegalArgumentException failure) {
@@ -132,11 +138,13 @@ public final class OfficeSupport {
         }
     }
 
+    // 用安全限幅后的 DPI 渲染单页 PDF（默认图像格式）
     public static BufferedImage renderPdfPage(PDFRenderer renderer, PDPage page, int pageIndex, float requestedDpi)
             throws IOException {
         return renderer.renderImageWithDPI(pageIndex, boundedPdfDpi(page, requestedDpi));
     }
 
+    // 用安全限幅后的 DPI 渲染单页 PDF（指定色彩模式，如 RGB）
     public static BufferedImage renderPdfPage(PDFRenderer renderer, PDPage page, int pageIndex, float requestedDpi,
             ImageType imageType) throws IOException {
         return renderer.renderImageWithDPI(pageIndex, boundedPdfDpi(page, requestedDpi), imageType);
@@ -171,6 +179,7 @@ public final class OfficeSupport {
             return new int[]{1, Math.min(total, defaultPages)};
         }
 
+        // 支持单页 "3" 或闭区间 "2-5" 两种格式，非数字直接给明确示例报错
         String text = rawValue.toString().strip();
         int start;
         int end;
@@ -186,6 +195,7 @@ public final class OfficeSupport {
             throw new IllegalArgumentException("pages 必须是页码或范围，例如 \"3\" 或 \"2-5\"");
         }
 
+        // 校验起止合法性：阅读场景允许自动截断上界，精确渲染场景则直接拒掉越界范围
         Checks.isTrue(start >= 1 && end >= start && start <= total, "pages 超出范围: " + text);
         if (clampUpper) {
             end = Math.min(end, Math.min(total, start + maxPages - 1));
@@ -212,6 +222,7 @@ public final class OfficeSupport {
         List<Attachment> images = new ArrayList<>();
         int rendered = 0;
 
+        // 逐页落盘为 PNG，单张超体积上限的直接删掉跳过，仅把前 maxImages 张挂成附件返回
         for (int page = range[0]; page <= range[1]; page++) {
             if (options.stopAtMaxImages() && images.size() >= options.maxImages()) {
                 break;
@@ -230,10 +241,12 @@ public final class OfficeSupport {
         return new RenderedPdf(dir, rendered, List.copyOf(images));
     }
 
+    // 确认目标必须是普通文件且大小不超上限，防误读目录或超大文件
     static void bounded(Path file, long limit) throws IOException {
         Checks.isTrue(Files.isRegularFile(file) && Files.size(file) <= limit, "文件不存在或超过大小限制 " + limit);
     }
 
+    // 校验规格 JSON 里的数组字段存在且长度落在允许区间
     static void requireArray(JsonNode node, int min, int max, String field) {
         Checks.isTrue(node.isArray() && node.size() >= min && node.size() <= max, field + " 数量须为 " + min + "–" + max);
     }
@@ -257,6 +270,7 @@ public final class OfficeSupport {
         return FileNames.dotExtension(file);
     }
 
+    // 判断是否为三种基于 zip 的 OOXML 文档（xlsx/pptx/docx）
     public static boolean isOoxml(Path file) {
         return switch (extension(file)) {
             case ".xlsx", ".pptx", ".docx" -> true;
@@ -284,6 +298,7 @@ public final class OfficeSupport {
         return out.length() > MAX_TEXT_CHARS ? out.substring(0, MAX_TEXT_CHARS) + "\n（文本已截断）" : out;
     }
 
+    // 按工作表抽取 xlsx 纯文本，公式尽量算出结果，算不动再退回公式原文
     private static String spreadsheetText(Path file) throws IOException {
         StringBuilder out = new StringBuilder();
         hardenZip();
@@ -313,6 +328,7 @@ public final class OfficeSupport {
         return String.join(" | ", values);
     }
 
+    // 按页顺序抽出 pptx 里所有文本框的纯文本
     private static String presentationText(Path file) throws IOException {
         StringBuilder out = new StringBuilder();
         hardenZip();
@@ -331,6 +347,7 @@ public final class OfficeSupport {
         }
     }
 
+    // 按文档原本的段落与表格交错顺序抽出 docx 纯文本
     private static String documentText(Path file) throws IOException {
         StringBuilder out = new StringBuilder();
         hardenZip();
@@ -342,6 +359,7 @@ public final class OfficeSupport {
         return out.toString();
     }
 
+    // 把 Word 正文里的单个段落或整张表格追加到纯文本缓冲
     private static void appendBodyElement(StringBuilder out, IBodyElement element) {
         if (element instanceof XWPFParagraph paragraph) {
             out.append(paragraph.getText()).append('\n');
@@ -361,6 +379,7 @@ public final class OfficeSupport {
         return String.join(" | ", cells);
     }
 
+    // 抽取 PDF 前 10 页纯文本并附带总页数头
     private static String pdfText(Path file) throws IOException {
         try (PDDocument document = Loader.loadPDF(file.toFile())) {
             int pages = document.getNumberOfPages();

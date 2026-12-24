@@ -140,6 +140,7 @@ public final class PilotNativeLibrary {
      * 零分配校验字符串 UTF-8 编码后是否超过字节上限（防多字节中文载荷按 char 长度误放行超过 C ABI 限制）
      */
     static boolean exceedsUtf8ByteLimit(String text, int maxBytes) {
+        // 先走两个 O(1) 快速通道：按最坏 3 字节/char 都不超肯定安全，char 数已超上限则必定超限
         int len = text.length();
         if (len <= maxBytes / 3) {
             return false;
@@ -147,6 +148,8 @@ public final class PilotNativeLibrary {
         if (len > maxBytes) {
             return true;
         }
+
+        // 中间地带逐字符累加真实 UTF-8 字节数（代理对 4 字节、BMP 汉字 3 字节），一超上限立刻早退
         int bytes = 0;
         for (int i = 0; i < len; i++) {
             char ch = text.charAt(i);
@@ -167,9 +170,11 @@ public final class PilotNativeLibrary {
         return false;
     }
 
+    // 用受限 Arena 分配 C 字符串入参并调用 pilot_native_call，finally 里必须回调 Rust free 防堆内存泄漏
     private static String invokeRaw(LoadedHandle handle, String op, String reqJson) {
         MemorySegment respPtr = MemorySegment.NULL;
         try (Arena arena = Arena.ofConfined()) {
+            // 入参随 confined Arena 自动释放；返回的裸指针由 Rust 侧分配，需受限 reinterpret 拷贝成 Java 字符串
             MemorySegment opSeg = arena.allocateFrom(op);
             MemorySegment reqSeg = arena.allocateFrom(reqJson);
             respPtr = (MemorySegment) handle.getCallHandle().invokeExact(opSeg, reqSeg);
@@ -187,6 +192,7 @@ public final class PilotNativeLibrary {
         }
     }
 
+    // 调用 Rust 侧 pilot_native_free 释放原生返回的 C 字符串指针（绝不吞 VirtualMachineError）
     private static void freePointer(MethodHandle freeHandle, MemorySegment ptr) {
         if (ptr == null || ptr.equals(MemorySegment.NULL)) {
             return;
@@ -200,6 +206,7 @@ public final class PilotNativeLibrary {
         }
     }
 
+    // 按配置指纹双重检查加载动态库；同一路径无论成败都缓存结果，避免热路径反复 stat 和报错
     private static LoadedHandle resolveHandle() {
         if (!PilotNativeLocator.isNativeEnabled()) {
             return null;
@@ -209,6 +216,8 @@ public final class PilotNativeLibrary {
         if (existing != null && configKey.equals(existing.getConfigKey())) {
             return existing.getHandle();
         }
+
+        // 配置变化时进锁定位库路径；如果解析到的还是同一个文件路径，直接沿用旧句柄（或负缓存）避免重复 dlopen
         synchronized (INIT_LOCK) {
             LoadAttempt current = cachedAttempt;
             if (current != null && configKey.equals(current.getConfigKey())) {
@@ -230,6 +239,7 @@ public final class PilotNativeLibrary {
         }
     }
 
+    // 真正通过 FFM 加载动态库并绑定 3 个 C ABI 符号，加载失败只对每个路径打一次 warn 方便排障
     private static LoadedHandle tryLoad(Path libraryPath) {
         try {
             // 使用全局 Arena：动态库随 JVM 生命周期常驻，避免卸载后悬垂符号
@@ -259,9 +269,11 @@ public final class PilotNativeLibrary {
         }
     }
 
+    // 调用 pilot_native_version 读取版本号并及时释放 Rust 侧分配的 C 字符串
     private static String readVersion(MethodHandle versionHandle, MethodHandle freeHandle) {
         MemorySegment ptr = MemorySegment.NULL;
         try {
+            // 版本号很短，reinterpret 上限收紧到 128 字节就够了
             ptr = (MemorySegment) versionHandle.invokeExact();
             if (ptr == null || ptr.equals(MemorySegment.NULL)) {
                 return "unknown";

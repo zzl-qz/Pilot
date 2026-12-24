@@ -65,11 +65,13 @@ public final class WebSearchClients {
         return WebSearchHttpSupport.isConnectionDown(error);
     }
 
+    // 调用本机或自建 SearXNG JSON 接口；连不上时专门给出开启本地搜索的配置提示
     private static ProviderOutcome searchSearxng(HttpClient client, ObjectMapper mapper, WebSearchConfig config,
             SearchRequest request) throws InterruptedException {
         String sourceId = WebSearchProvider.SEARXNG.id();
         String label = WebSearchProvider.SEARXNG.label();
         try {
+            // 发起 JSON 搜索请求，非 200 时带回截断后的响应体帮助排障
             HttpRequest httpRequest = buildSearxngRequest(config, request);
             HttpText response = WebSearchHttpSupport.sendText(client, httpRequest, config.timeout());
             if (response.getStatusCode() != 200) {
@@ -85,6 +87,7 @@ public final class WebSearchClients {
         } catch (HttpTimeoutException e) {
             return ProviderOutcome.failure(sourceId, label, "搜索请求超时", false, true);
         } catch (Exception e) {
+            // 连接被拒单独标 connectionDown=true，方便上层自动切下一个兜底源
             if (WebSearchHttpSupport.isConnectionDown(e)) {
                 return ProviderOutcome.failure(sourceId, label,
                         "本地搜索未启动。把 pilot.web-search.local 设为 true 后重启。", true, false);
@@ -94,12 +97,15 @@ public final class WebSearchClients {
         }
     }
 
+    // 组装 SearXNG GET 请求：it 分类自动带 general 避免纯 IT 引擎缺结果，并补本机转发头满足限流插件要求
     private static HttpRequest buildSearxngRequest(WebSearchConfig config, SearchRequest request) {
         String base = WebSearchHttpSupport.stripTrailingSlash(
                 config.resolveEndpoint(WebSearchProvider.SEARXNG).toString());
         StringBuilder url = new StringBuilder(base)
                 .append("/search?q=").append(WebSearchHttpSupport.encode(request.effectiveQuery()))
                 .append("&format=json");
+
+        // 按页码、分类、时间范围与语言映射 SearXNG 查询参数
         if (request.page() > 1) {
             url.append("&pageno=").append(request.page());
         }
@@ -120,6 +126,8 @@ public final class WebSearchClients {
         if (!searxLang.isEmpty()) {
             url.append("&language=").append(WebSearchHttpSupport.encode(searxLang));
         }
+
+        // 自托管 SearXNG 启用 limiter 时会检查客户端 IP 头，补上 127.0.0.1 避免本机被误拦
         return HttpRequest.newBuilder(URI.create(url.toString()))
                 .timeout(config.timeout())
                 .header("Accept", "application/json")
@@ -130,6 +138,7 @@ public final class WebSearchClients {
                 .build();
     }
 
+    // 解析 SearXNG JSON：汇总结果、直答、知识卡片、建议词与未响应上游引擎告警，最后统一去重重排
     private static ProviderOutcome parseSearxngResponse(String sourceId, String label, JsonNode root,
             SearchRequest request) {
         // 解析主结果列表
@@ -206,6 +215,7 @@ public final class WebSearchClients {
                 warnings, null, false, false);
     }
 
+    // 收集相关搜索词和纠错建议，去重并限制最多 5 条
     private static void collectSuggestions(JsonNode array, Set<String> target) {
         for (JsonNode item : array) {
             String value = WebSearchHttpSupport.cleanText(item.asString(""));
@@ -215,6 +225,7 @@ public final class WebSearchClients {
         }
     }
 
+    // 提取该条命中的来源引擎列表（优先读 engines 数组，缺省退回单个 engine 字段）
     private static List<String> readEngines(JsonNode item) {
         List<String> engines = readEngineArray(item.path("engines"));
         if (!engines.isEmpty()) return engines;

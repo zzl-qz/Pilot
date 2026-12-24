@@ -34,6 +34,7 @@ final class McpJson {
     private McpJson() {
     }
 
+    // 按换行逐字节读一帧 stdio 报文，超字节上限立刻报错，防畸形长行把内存撑爆
     static byte[] readFrame(InputStream input, int limit) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(Math.min(8192, limit));
         int value;
@@ -48,6 +49,7 @@ final class McpJson {
         return null;
     }
 
+    // 用带深度和令牌上限的受限解析器把字节转成 JsonNode
     static JsonNode parse(byte[] bytes) {
         try {
             return MAPPER.readTree(bytes);
@@ -56,6 +58,7 @@ final class McpJson {
         }
     }
 
+    // 最多读 1 MiB + 1 字节来判断配置文件有没有超限，超限直接拒读
     static JsonNode readConfig(Path path) throws IOException {
         try (InputStream input = Files.newInputStream(path)) {
             byte[] bytes = input.readNBytes(MAX_CONFIG_BYTES + 1);

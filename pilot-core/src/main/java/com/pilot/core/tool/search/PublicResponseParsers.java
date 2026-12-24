@@ -39,6 +39,8 @@ final class PublicResponseParsers {
         if (cleaned.isEmpty()) {
             return "all:";
         }
+
+        // 按空白分词并剥掉引号/括号/冒号等 arXiv 语法保留字，最多拼 6 个词免得表达式过长无结果
         String[] parts = WHITESPACE.split(cleaned);
         List<String> terms = new ArrayList<>();
         for (String part : parts) {
@@ -53,11 +55,14 @@ final class PublicResponseParsers {
         return String.join("+AND+", terms);
     }
 
+    // 解析 Wikipedia 搜索 API 响应，把条目标题拼成对应语言版本的百科词条链接
     static List<SearchHit> parseWikipedia(ObjectMapper mapper, String body, String lang, String source,
             double baseScore) {
         JsonNode list = mapper.readTree(body).path("query").path("search");
         List<SearchHit> hits = new ArrayList<>();
         int idx = 0;
+
+        // 逐条清洗 HTML 高亮标签，空格转下划线再做 URL 编码拼出标准词条地址
         for (JsonNode item : list) {
             String title = WebSearchHttpSupport.cleanText(item.path("title").asString(""));
             if (title.isEmpty()) {
@@ -76,10 +81,13 @@ final class PublicResponseParsers {
         return hits;
     }
 
+    // 解析 GitHub 仓库搜索响应，把主语言、Star 数与简介拼进摘要
     static List<SearchHit> parseGitHub(ObjectMapper mapper, String body, String source, double baseScore) {
         JsonNode items = mapper.readTree(body).path("items");
         List<SearchHit> hits = new ArrayList<>();
         int idx = 0;
+
+        // 逐条抽出仓库名、地址和元信息，按结果名次略微递减基础分
         for (JsonNode item : items) {
             String title = WebSearchHttpSupport.cleanText(item.path("full_name").asString(""));
             String hitUrl = item.path("html_url").asString("").strip();
@@ -97,6 +105,7 @@ final class PublicResponseParsers {
         return hits;
     }
 
+    // 把仓库主语言和 Star 数拼成前缀标签（如 [Java · ★1200]）
     private static String formatGitHubSnippet(String lang, long stars, String desc) {
         if (lang.isEmpty() && stars <= 0) return desc;
         StringBuilder meta = new StringBuilder("[");
@@ -105,10 +114,13 @@ final class PublicResponseParsers {
         return meta.append("] ").append(desc).toString();
     }
 
+    // 解析 StackOverflow 问答结果：汇总是否已采纳、回答数、得分和前 4 个标签作为摘要
     static List<SearchHit> parseStackExchange(ObjectMapper mapper, String body, String source, double baseScore) {
         JsonNode items = mapper.readTree(body).path("items");
         List<SearchHit> hits = new ArrayList<>();
         int idx = 0;
+
+        // 逐条提取问题标题、链接和互动状态，把秒级时间戳转成 UTC 日期
         for (JsonNode item : items) {
             String title = WebSearchHttpSupport.cleanText(item.path("title").asString(""));
             String hitUrl = item.path("link").asString("").strip();
@@ -136,6 +148,7 @@ final class PublicResponseParsers {
         return hits;
     }
 
+    // 读取问答条目里前 limit 个非空标签
     private static List<String> readTopTags(JsonNode tagsNode, int limit) {
         List<String> tags = new ArrayList<>();
         for (JsonNode tag : tagsNode) {
@@ -147,6 +160,7 @@ final class PublicResponseParsers {
         return tags;
     }
 
+    // 解析 arXiv Atom XML 论文列表，先关死 XXE/DOCTYPE 再逐条抽标题、摘要和发布日期
     static List<SearchHit> parseArxiv(String body, String source, int limit, double baseScore) throws Exception {
         // 禁用外部实体与 DOCTYPE，防止 Atom XML 解析触发 XXE
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
@@ -180,10 +194,13 @@ final class PublicResponseParsers {
         return hits;
     }
 
+    // 解析 Hacker News Algolia 响应：纯讨论帖没有外链时自动补上 HN 帖子页链接
     static List<SearchHit> parseHackerNews(ObjectMapper mapper, String body, String source, double baseScore) {
         JsonNode items = mapper.readTree(body).path("hits");
         List<SearchHit> hits = new ArrayList<>();
         int idx = 0;
+
+        // 逐条组装赞同数、评论数与链接，优先跳外链，Ask HN 等无外链帖则指向原讨论页
         for (JsonNode item : items) {
             String title = WebSearchHttpSupport.cleanText(item.path("title").asString(""));
             String objectId = item.path("objectID").asString("").strip();
@@ -202,10 +219,13 @@ final class PublicResponseParsers {
         return hits;
     }
 
+    // 解析 OpenAlex 学术文献响应：链接按着陆页 -> DOI -> OpenAlex ID 顺次兜底，摘要附期刊名与被引数
     static List<SearchHit> parseOpenAlex(ObjectMapper mapper, String body, String source, double baseScore) {
         JsonNode items = mapper.readTree(body).path("results");
         List<SearchHit> hits = new ArrayList<>();
         int idx = 0;
+
+        // 逐条抽出论文名、可用链接、发表载体与被引次数
         for (JsonNode item : items) {
             String title = WebSearchHttpSupport.cleanText(Copies.firstNonBlank(
                     item.path("display_name").asString(""), item.path("title").asString("")));
@@ -232,6 +252,7 @@ final class PublicResponseParsers {
         return hits;
     }
 
+    // 读取 XML 元素下首个同名子标签的文本内容，缺失时返回空串
     private static String childText(Element parent, String tag) {
         NodeList list = parent.getElementsByTagName(tag);
         if (list.getLength() == 0) {

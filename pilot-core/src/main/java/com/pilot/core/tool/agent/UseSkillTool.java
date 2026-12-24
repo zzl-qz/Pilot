@@ -76,6 +76,7 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return "ERROR: 请提供 name（加载指定技能）或 query（检索可用技能）参数。";
     }
 
+    // 按技能名加载 SKILL.md 正文或附属文件；名称拼错时附带最多 8 个模糊候选提示
     private String loadSkill(SkillCatalog catalog, String name, String file) {
         Skill skill = catalog.find(name).orElse(null);
         if (skill == null) {
@@ -103,6 +104,7 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         }
     }
 
+    // 激活技能正文时，顺手把 frontmatter allowed-tools 声明的延迟工具一并打开
     private String autoEnableAllowedTools(SkillManifest manifest) {
         if (toolEnabler == null || manifest == null || manifest.allowedTools().isEmpty()) {
             return "";
@@ -114,12 +116,15 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return "\n\n[已自动启用技能所需延迟工具] " + String.join(", ", enabled) + "（可直接调用，无需再调用 enable_tools）";
     }
 
+    // 按关键词或 "*"/all 检索技能目录，最多展示前 30 条摘要
     private String searchSkills(SkillCatalog catalog, String query) {
         boolean listAll = "*".equals(query) || "all".equalsIgnoreCase(query);
         List<SkillManifest> matched = SkillQueryMatcher.rank(catalog.list(), query, listAll);
         if (matched.isEmpty()) {
             return "未找到匹配「" + query + "」的技能；可换关键词或传 query=\"*\" 查看全部可用技能。";
         }
+
+        // 截断到 30 条上限并拼出单行摘要与加载指引
         List<SkillManifest> displayed = matched.size() > MAX_QUERY_RESULTS
                 ? matched.subList(0, MAX_QUERY_RESULTS) : matched;
         String body = displayed.stream()
@@ -131,6 +136,7 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return body + footer;
     }
 
+    // 把单个技能元数据格式化成一行带来源标签的摘要
     private static String formatSummary(SkillManifest manifest) {
         String sourceTag = switch (manifest.source()) {
             case PROJECT -> "项目";
@@ -141,6 +147,7 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return "- " + manifest.name() + "（" + sourceTag + commandPart + "）：" + manifest.description();
     }
 
+    // 拼出全部可用技能名称列表，供未知技能报错时提示
     private String availableNames(SkillCatalog catalog) {
         List<String> names = catalog.list().stream().map(SkillManifest::name).toList();
         return names.isEmpty() ? "（无）" : String.join(", ", names);
@@ -163,6 +170,7 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return included == 0 ? "" : out.toString().stripTrailing();
     }
 
+    // 外部技能的 scripts/ 展示可执行的真实脚本路径，普通文档校验安全路径后仅列相对路径
     private String formatFooterEntry(SkillCatalog catalog, Skill skill, String file) {
         if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
             Path resolved = safeResolveScriptPath(catalog, skill, file);
@@ -171,6 +179,7 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return catalog.isSafeFileEntry(skill, file) ? "- " + file + "\n" : null;
     }
 
+    // 安全解析技能脚本绝对路径，越界或非法路径返回 null 跳过展示
     private static Path safeResolveScriptPath(SkillCatalog catalog, Skill skill, String file) {
         try {
             return catalog.resolveScriptPath(skill, file);

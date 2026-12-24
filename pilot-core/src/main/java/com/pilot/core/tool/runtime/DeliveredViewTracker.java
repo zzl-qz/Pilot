@@ -88,6 +88,7 @@ class DeliveredViewTracker {
      * 判断显式起止行号的读取是否为编辑前聚焦重读：被近期交付区间完整包含、长度不超过一半且不等同于上一片段
      */
     boolean isTargetedNarrowSlice(Path key, String stamp, int resolvedStart, int resolvedEnd) {
+        // 先核对同指纹且不是原封不动再读一遍刚才那一段
         DeliveredState state = views.get(key);
         if (state == null || !stamp.equals(state.getStamp()) || state.getRecentSlices().isEmpty()) {
             return false;
@@ -96,6 +97,8 @@ class DeliveredViewTracker {
         if (last.start() == resolvedStart && last.end() == resolvedEnd) {
             return false;
         }
+
+        // 只要本次请求落在某段近期已交付窗口内、且长度不超过该窗口一半，就视为编辑前聚焦重读并放行
         int requestedLen = resolvedEnd - resolvedStart + 1;
         for (LineRange range : freshRanges(state)) {
             if (range.start() <= resolvedStart && range.end() >= resolvedEnd) {
@@ -140,6 +143,7 @@ class DeliveredViewTracker {
         return state.getRanges();
     }
 
+    // 判断当前指纹下的合并区间是否已经完整覆盖第 1 行到末行
     boolean isFullyDelivered(Path key, String stamp) {
         DeliveredState state = views.get(key);
         if (state == null || !stamp.equals(state.getStamp()) || state.getTotalLines() < 1
@@ -184,6 +188,7 @@ class DeliveredViewTracker {
         return viewEpoch.get();
     }
 
+    // 只合并仍在当前写纪元且未超出近期活动去重窗口的片段，写文件或隔了几步后旧去重自然过期
     private List<LineRange> freshRanges(DeliveredState state) {
         long nowSeq = activitySeq.get();
         int nowWriteEpoch = writeEpoch.get();

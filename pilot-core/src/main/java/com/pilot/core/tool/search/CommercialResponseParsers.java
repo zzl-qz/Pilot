@@ -16,11 +16,15 @@ final class CommercialResponseParsers {
     private CommercialResponseParsers() {
     }
 
+    // 解析博查响应：兼容 data.webPages 与顶层 webPages 两种返回结构，按位次递减打分
     static ParsedResults parseBocha(JsonNode root) {
+        // 博查不同版本接口可能包一层 data，先取 data.webPages，没有再退回顶层
         JsonNode values = root.path("data").path("webPages").path("value");
         if (!values.isArray()) {
             values = root.path("webPages").path("value");
         }
+
+        // 逐条抽出标题、链接、摘要和发布时间，用名次折算一个基础分供后续重排
         List<SearchHit> hits = new ArrayList<>();
         int idx = 0;
         for (JsonNode item : values) {
@@ -41,7 +45,9 @@ final class CommercialResponseParsers {
         return ParsedResults.hitsOnly(hits);
     }
 
+    // 解析 Tavily 响应：同时提取顶层直答（answer）和带相关性打分的网页结果列表
     static ParsedResults parseTavily(JsonNode root) {
+        // 顶层 answer 是 Tavily 聚合好的直答摘要，允许比单条 snippet 宽一倍
         List<String> answers = new ArrayList<>();
         String answer = WebSearchHttpSupport.truncate(
                 WebSearchHttpSupport.cleanText(root.path("answer").asString("")),
@@ -49,6 +55,8 @@ final class CommercialResponseParsers {
         if (!answer.isEmpty()) {
             answers.add(answer);
         }
+
+        // 提取网页结果，沿用 Tavily 自带的相关性分数（缺省按 0.5 兜底）
         List<SearchHit> hits = new ArrayList<>();
         for (JsonNode item : root.path("results")) {
             String title = WebSearchHttpSupport.cleanText(item.path("title").asString(""));
@@ -66,7 +74,9 @@ final class CommercialResponseParsers {
         return new ParsedResults(hits, answers, List.of(), List.of());
     }
 
+    // 解析 Brave 响应：分别抽出 web.results 网页列表和 infobox 知识卡片
     static ParsedResults parseBrave(JsonNode root) {
+        // 1. 解析网页结果列表
         List<SearchHit> hits = new ArrayList<>();
         int idx = 0;
         for (JsonNode item : root.path("web").path("results")) {
@@ -83,6 +93,8 @@ final class CommercialResponseParsers {
                 idx++;
             }
         }
+
+        // 2. 提取知识卡片摘要，方便主格式器置顶展示事实速览
         List<String> infoboxes = new ArrayList<>();
         for (JsonNode item : root.path("infobox").path("results")) {
             String formatted = WebSearchHttpSupport.formatInfobox(
@@ -98,6 +110,7 @@ final class CommercialResponseParsers {
         return new ParsedResults(hits, List.of(), infoboxes, List.of());
     }
 
+    // 解析 Serper（Google 代理）响应：汇集直答框、知识图谱、有机/新闻结果与最多 5 条相关搜索
     static ParsedResults parseSerper(JsonNode root) {
         List<String> answers = new ArrayList<>();
         appendSerperAnswerBox(root.path("answerBox"), answers);
@@ -134,6 +147,7 @@ final class CommercialResponseParsers {
         return new ParsedResults(hits, answers, infoboxes, suggestions);
     }
 
+    // 提取 Serper 的 answerBox 直答（优先 answer 字段，缺省退回 snippet）
     private static void appendSerperAnswerBox(JsonNode answerBox, List<String> answers) {
         if (!answerBox.isObject()) return;
         String ans = Copies.firstNonBlank(
@@ -143,6 +157,7 @@ final class CommercialResponseParsers {
                 WebSearchHttpSupport.cleanText(ans), WebSearchHttpSupport.MAX_SNIPPET_CHARS));
     }
 
+    // 提取 Serper 的 knowledgeGraph 知识图谱卡片
     private static void appendSerperKnowledgeGraph(JsonNode kg, List<String> infoboxes) {
         if (!kg.isObject()) return;
         String formatted = WebSearchHttpSupport.formatInfobox(
@@ -154,8 +169,11 @@ final class CommercialResponseParsers {
         if (!formatted.isEmpty()) infoboxes.add(formatted);
     }
 
+    // 解析 Exa 语义搜索响应：摘要按 text -> summary -> 首条 highlight 顺次兜底
     static ParsedResults parseExa(JsonNode root) {
         List<SearchHit> hits = new ArrayList<>();
+
+        // 逐条提取语义命中并保留 Exa 原生相关性得分
         for (JsonNode item : root.path("results")) {
             String title = WebSearchHttpSupport.cleanText(item.path("title").asString(""));
             String hitUrl = item.path("url").asString("").strip();

@@ -133,6 +133,8 @@ final class McpTrustPolicy {
         if (record.isEmpty()) {
             return false;
         }
+
+        // S1 尚未钉住前先按服务器级信任放行；一旦进入 S2 就严格比对工具 SHA-256 指纹
         var pins = record.get().tools();
         if (pins.isEmpty()) {
             return true;
@@ -141,6 +143,7 @@ final class McpTrustPolicy {
         return pin != null && pin.hash().equals(McpTrustStore.hash(tool));
     }
 
+    // 仅在服务器已进入 S2（有工具钉住记录）且当前配置哈希匹配时返回信任记录
     private static Optional<McpTrustStore.ServerTrust> pinnedRecord(McpManager manager, Path workspace, String server) {
         McpTrustStore store = manager.trustStore();
         if (store == null) {

@@ -68,6 +68,7 @@ final class WebSearchHttpSupport {
         return sendText(client, request, timeout);
     }
 
+    // 尝试发送一次请求：仅遇到 502/503/504 或非断连 IO 抖动时返回 null 触发外层重试，超时和断连直接上抛
     private static HttpText trySendOnce(HttpClient client, HttpRequest request, Duration timeout)
             throws IOException, InterruptedException {
         try {
@@ -86,9 +87,12 @@ final class WebSearchHttpSupport {
      * 带输出字节上限的 GZIP 解压，防止压缩炸弹耗尽内存
      */
     static byte[] gunzipBounded(byte[] compressed, int maxBytes) throws IOException {
+        // 不是 gzip 魔数（0x1F 0x8B）就直接原样返回，兼容有些站点标了 gzip 头实际发了明文
         if (compressed.length < 2 || (compressed[0] & 0xFF) != 0x1F || (compressed[1] & 0xFF) != 0x8B) {
             return compressed;
         }
+
+        // 边解压边累计字节数，一超 maxBytes 立刻中断抛出，防止小体积 gzip 炸弹撑爆堆内存
         try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(compressed));
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
@@ -137,6 +141,8 @@ final class WebSearchHttpSupport {
         if (text == null || text.indexOf('&') < 0) {
             return text == null ? "" : text;
         }
+
+        // 1. 先批量替换高频命名 HTML 实体
         String replaced = text.replace("&nbsp;", " ")
                 .replace("&amp;", "&")
                 .replace("&lt;", "<")
@@ -151,6 +157,7 @@ final class WebSearchHttpSupport {
                 .replace("&ldquo;", "“")
                 .replace("&rdquo;", "”");
 
+        // 2. 再把剩余十进制（&#123;）和十六进制（&#x1F600;）数字实体还原成对应 Unicode 字符
         Matcher matcher = NUMERIC_ENTITY.matcher(replaced);
         if (!matcher.find()) {
             return replaced;
@@ -166,6 +173,7 @@ final class WebSearchHttpSupport {
         return out.toString();
     }
 
+    // 把单个十进制或十六进制码点转成字符，遇到非法码点原样保留不报错
     private static String decodeNumericEntity(String rawCode, String original) {
         try {
             int code = rawCode.startsWith("x") || rawCode.startsWith("X")
@@ -177,6 +185,7 @@ final class WebSearchHttpSupport {
         }
     }
 
+    // 尽量把 ISO 日期时间截成 yyyy-MM-dd，非标准日期（如 "2 days ago"）限长保留
     static String normalizeDate(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
@@ -215,6 +224,7 @@ final class WebSearchHttpSupport {
         return line.toString();
     }
 
+    // 当上游有返回但站内域名过滤后全被剔除时，补一条诊断说明免得用户误以为接口挂了
     static List<String> siteFilterWarnings(List<SearchHit> raw, List<SearchHit> ranked, String site) {
         if (!raw.isEmpty() && ranked.isEmpty() && site != null && !site.isBlank()) {
             return List.of("上游返回 " + raw.size() + " 条结果均不属于限定站点 " + site + "，已过滤");

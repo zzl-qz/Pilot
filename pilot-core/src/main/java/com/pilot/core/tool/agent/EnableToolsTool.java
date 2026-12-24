@@ -83,6 +83,7 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
         return String.join("\n", lines);
     }
 
+    // 列出未找到的扩展工具名，并顺带提示当前真正可打开的扩展工具清单
     private void appendUnknownTools(List<String> lines, List<String> unknown) {
         if (unknown.isEmpty()) return;
         List<String> availableDeferred = registry.searchDeferred("*").stream()
@@ -93,17 +94,20 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
         lines.add("未找到以下工具：" + String.join("、", unknown) + "。" + hint);
     }
 
+    // 给本次涉及的工具逐条附带参数名列表，让模型本轮就知道怎么传参
     private void appendToolSummaries(List<String> lines, List<String> toolNames) {
         for (String toolName : toolNames) {
             registry.find(toolName).ifPresent(tool -> lines.add("- " + toolName + parameterSummary(tool)));
         }
     }
 
+    // 没传 names 时按 query 检索延迟工具，并拆成「可打开」和「当前不可用」两段展示
     private String searchResponse(String query) {
         String rawQuery = query == null ? "*" : query.strip();
         List<Tool> matches = registry.searchDeferred(rawQuery);
         if (matches.isEmpty()) return emptySearchResponse(rawQuery, query);
 
+        // 先按可用性分组，避免把缺环境/未配置的工具混在可直接开启列表里
         List<String> availableLines = new ArrayList<>();
         List<String> unavailableLines = new ArrayList<>();
         for (Tool tool : matches) {
@@ -116,6 +120,7 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
             }
         }
 
+        // 先输出可用扩展工具，有不可用项再补一段说明原因
         StringBuilder out = new StringBuilder();
         if (!availableLines.isEmpty()) {
             out.append("可打开的扩展工具（传入 names 即可激活）：\n").append(String.join("\n", availableLines));
@@ -126,6 +131,7 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
         return out.toString();
     }
 
+    // 扩展工具没搜到时，反查是不是已经默认就绪的核心工具，提醒模型直接调用别白找
     private String emptySearchResponse(String rawQuery, String query) {
         List<Tool> coreMatches = findMatchingCoreTools(rawQuery);
         if (coreMatches.isEmpty()) return "未找到匹配「" + (query == null ? "" : query.strip()) + "」的扩展工具。";
@@ -135,6 +141,7 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
         return "「" + rawQuery + "」对应的以下内置核心工具默认已就绪，可直接调用（无需 enable_tools）：\n" + listed;
     }
 
+    // 在非延迟的已暴露核心工具里按名称或描述做子串匹配
     private List<Tool> findMatchingCoreTools(String rawQuery) {
         if (rawQuery == null || rawQuery.isBlank() || "*".equals(rawQuery)) {
             return List.of();
@@ -147,6 +154,7 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
                 .toList();
     }
 
+    // 提取工具参数顶层键名拼成简短提示
     private static String parameterSummary(Tool tool) {
         Map<String, Object> schema = tool.parameters();
         if (schema == null || !(schema.get("properties") instanceof Map<?, ?> props) || props.isEmpty()) {
@@ -156,6 +164,7 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
         return "（参数：" + keys + "）";
     }
 
+    // 取工具说明首行并截断到 100 字，防止大段描述撑爆搜索列表
     private static String firstLine(String text) {
         if (text == null || text.isBlank()) {
             return "扩展工具";

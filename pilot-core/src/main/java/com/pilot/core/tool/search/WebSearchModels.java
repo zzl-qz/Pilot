@@ -95,6 +95,7 @@ public final class WebSearchModels {
             return query + " site:" + site;
         }
 
+        // 判断关键词中是否含汉字，供公开源在未指定语言时决定优先查中文维基还是英文维基
         public boolean containsCjk() {
             for (int i = 0; i < query.length(); i++) {
                 Character.UnicodeScript script = Character.UnicodeScript.of(query.charAt(i));
@@ -105,6 +106,7 @@ public final class WebSearchModels {
             return false;
         }
 
+        // 判断请求是否偏编程/运维技术主题，用于英文兜底搜索时自动补查 StackOverflow 和 HN
         public boolean looksTechnical() {
             if ("it".equals(category)) {
                 return true;
@@ -125,6 +127,7 @@ public final class WebSearchModels {
                     + ", page=" + page + "]";
         }
 
+        // 把别名（tech/code/academic/paper 等）归一为四种标准搜索分类
         private static String normalizeCategory(String raw) {
             if (raw == null || raw.isBlank()) {
                 return "general";
@@ -138,6 +141,7 @@ public final class WebSearchModels {
             };
         }
 
+        // 把 1d/7d/past_month 等常见时间写法归一为 day/week/month/year
         private static String normalizeTimeRange(String raw) {
             if (raw == null || raw.isBlank()) {
                 return "";
@@ -152,10 +156,12 @@ public final class WebSearchModels {
             };
         }
 
+        // 把 zh-CN/en-US/auto 等写法归一为 zh/en/all，无法识别时退回空串不加语言限制
         private static String normalizeLanguage(String raw) {
             if (raw == null || raw.isBlank()) {
                 return "";
             }
+            // 按前缀匹配中英文变体，auto 等价于 all
             String value = raw.strip().toLowerCase(Locale.ROOT);
             if (value.startsWith("zh")) {
                 return "zh";
@@ -169,10 +175,13 @@ public final class WebSearchModels {
             return "";
         }
 
+        // 把用户传入的完整 URL 或 "site:xxx" 清洗成纯小写域名（去掉路径、空白和前导点）
         private static String normalizeSite(String raw) {
             if (raw == null || raw.isBlank()) {
                 return "";
             }
+
+            // 兼容模型把 "site:github.com" 或 "https://docs.spring.io/..." 整段塞进 site 参数
             String text = raw.strip();
             if (text.toLowerCase(Locale.ROOT).startsWith("site:")) {
                 text = text.substring(5).strip();
@@ -187,6 +196,7 @@ public final class WebSearchModels {
             return text;
         }
 
+        // 如果带协议头就按 URI 抠出主机名，解析失败时原样交回外层按斜杠截断
         private static String extractUrlHost(String text) {
             if (!text.contains("://")) return text;
             try {

@@ -55,6 +55,7 @@ class McpClient implements AutoCloseable {
         this.extraPath = extraPath == null ? "" : extraPath;
     }
 
+    // 判断客户端是否仍在线：按当前启用的传输类型检查底层通道
     boolean running() {
         if (closed.get()) {
             return false;
@@ -67,15 +68,18 @@ class McpClient implements AutoCloseable {
         return stdio != null && stdio.running();
     }
 
+    // 本地 stdio 子进程曾成功启动、未被主动关闭却已掉线，才算异常崩溃
     boolean crashed() {
         return started && !config.isRemote() && !explicitlyClosed.get() && !running();
     }
 
+    // 返回当前缓存工具；若子进程刚崩掉则回退到崩溃前那份快照，方便重连前做策略核对
     List<McpToolInfo> lastKnownTools() {
         List<McpToolInfo> current = tools != null ? tools : lastTools;
         return current == null ? List.of() : current;
     }
 
+    // 尽量解析真实路径（展开软链），目录尚不存在时退回绝对归一化路径
     static Path canonicalWorkspace(Path workspace) {
         try {
             return workspace.toRealPath();
@@ -101,10 +105,15 @@ class McpClient implements AutoCloseable {
         return current == null ? List.of() : current;
     }
 
+    /**
+     * 启动底层传输并完成 MCP initialize 握手，任何一步失败立刻回收进程/连接防泄漏
+     */
     void start(Duration timeout) {
         Checks.isTrue(!closed.get() && stdioTransport == null && httpTransport == null,
                 () -> new McpException("MCP 客户端不能重复启动"));
         long deadline = deadline(timeout);
+
+        // 远程 HTTP 传输由 McpHttpTransport 自己发 initialize + initialized
         if (config.isRemote()) {
             McpHttpTransport transport = new McpHttpTransport(name, config, mapper, this::invalidateTools);
             httpTransport = transport;
@@ -117,6 +126,8 @@ class McpClient implements AutoCloseable {
             }
             return;
         }
+
+        // 本地 stdio：先拉起子进程，再按协议顺序完成 initialize 请求和 initialized 通知
         McpStdioTransport transport = new McpStdioTransport(name, config, workdir, logFile, mapper, extraPath,
                 this::invalidateTools, this::onTransportTerminated);
         stdioTransport = transport;
@@ -139,12 +150,16 @@ class McpClient implements AutoCloseable {
         if (cached != null) {
             return cached;
         }
+
+        // 先拍下当前版本号；拉取期间若服务端推送了 tools/list_changed，绝不把旧结果写进缓存
         long revision = toolsRevision.get();
         List<McpToolInfo> all = new ArrayList<>();
         long deadline = deadline(timeout);
         long bytes = 0;
         Set<String> cursors = new HashSet<>();
         String cursor = null;
+
+        // 翻页拉取全部工具，同时卡住总页数、累计字节和重复游标，防坏服务器把客户端拖进死循环
         for (int page = 0; page < MAX_PAGES; page++) {
             Map<String, Object> params = new LinkedHashMap<>();
             if (cursor != null) {
@@ -169,6 +184,7 @@ class McpClient implements AutoCloseable {
         throw new McpException("MCP 工具分页超过上限，未缓存不完整列表");
     }
 
+    // 解析单页 tools 数组并追加到列表，超过 1000 个直接中断防内存失控
     private static void appendToolPage(JsonNode toolsNode, List<McpToolInfo> all) {
         for (JsonNode item : toolsNode) {
             Checks.isTrue(all.size() < 1000, () -> new McpException("MCP 工具数量超过上限（1000），未缓存不完整列表"));
@@ -181,6 +197,7 @@ class McpClient implements AutoCloseable {
         }
     }
 
+    // 发起 tools/call 远程或本地工具调用
     JsonNode call(String tool, Map<String, Object> arguments, Duration timeout) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("name", tool);
@@ -192,6 +209,7 @@ class McpClient implements AutoCloseable {
         return paginatedList("resources/list", "resources", timeout);
     }
 
+    // 按原始 URI 发起 resources/read 请求
     JsonNode readResource(String uri, Duration timeout) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("uri", uri);
@@ -202,6 +220,7 @@ class McpClient implements AutoCloseable {
         return readAppResource(uri, declaredUiUris(), McpManager.LIST_TIMEOUT);
     }
 
+    // 先做 URI 安全校验，再读远端资源并按只读白名单清洗成 McpAppResource
     McpAppResource readAppResource(String uri, Set<String> declaredUris, Duration timeout) {
         String validated = McpAppResource.validateUri(uri, declaredUris);
         JsonNode result = readResource(validated, timeout);
@@ -212,6 +231,7 @@ class McpClient implements AutoCloseable {
         return paginatedList("prompts/list", "prompts", timeout);
     }
 
+    // 调用 prompts/get 获取指定提示模板内容
     JsonNode getPrompt(String promptName, Map<String, String> arguments, Duration timeout) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("name", promptName);
@@ -221,6 +241,7 @@ class McpClient implements AutoCloseable {
         return request("prompts/get", params, timeout);
     }
 
+    // 主动关闭客户端：标记 explicitlyClosed 避免被误判成崩溃
     @Override
     public void close() {
         explicitlyClosed.set(true);
@@ -228,6 +249,7 @@ class McpClient implements AutoCloseable {
         terminate(new McpException("MCP 服务器 " + name + " 已关闭"));
     }
 
+    // 清理已经崩溃的旧句柄，供重连逻辑接管
     void closeCrashed() {
         lastTools = null;
         terminate(new McpException("MCP 服务器 " + name + " 正在重连"));
@@ -254,6 +276,7 @@ class McpClient implements AutoCloseable {
         return Duration.ofNanos(remaining(deadline));
     }
 
+    // 收集已缓存工具声明过的 UI 资源 URI，供非 ui:// 协议做白名单兜底校验
     private Set<String> declaredUiUris() {
         Set<String> uris = new HashSet<>();
         for (McpToolInfo info : cachedTools()) {
@@ -264,12 +287,15 @@ class McpClient implements AutoCloseable {
         return uris;
     }
 
+    // 通用 MCP 分页拉取（用于 resources/list 和 prompts/list），受总页数、1000 条和 8 MiB 上限约束
     private List<JsonNode> paginatedList(String method, String arrayField, Duration timeout) {
         List<JsonNode> items = new ArrayList<>();
         long deadline = deadline(timeout);
         long bytes = 0;
         Set<String> cursors = new HashSet<>();
         String cursor = null;
+
+        // 逐页翻取，出现重复游标或超字节上限就报错，条数到 1000 直接截断返回
         for (int page = 0; page < MAX_PAGES; page++) {
             Map<String, Object> params = new LinkedHashMap<>();
             if (cursor != null) {
@@ -288,6 +314,7 @@ class McpClient implements AutoCloseable {
         return List.copyOf(items);
     }
 
+    // 往结果集追加条目，达到 1000 条上限时返回 true 通知外层停止翻页
     private static boolean appendLimitedItems(JsonNode arrayNode, List<JsonNode> items) {
         for (JsonNode item : arrayNode) {
             if (items.size() >= 1000) return true;
@@ -296,6 +323,7 @@ class McpClient implements AutoCloseable {
         return false;
     }
 
+    // 受 64 并发槽位保护的统一 JSON-RPC 请求入口，按配置分发给 HTTP 或 stdio 传输
     private JsonNode request(String method, Map<String, Object> params, Duration timeout) {
         long deadline = deadline(timeout);
         Checks.isTrue(slots.tryAcquire(), () -> new McpException("MCP 并发请求已达上限，尚未发送本次请求"));
@@ -311,6 +339,7 @@ class McpClient implements AutoCloseable {
         }
     }
 
+    // 发远程 HTTP 请求，用 dispatched 追踪报文是否已发出，便于失败时提醒外部副作用可能已发生
     private static JsonNode requestRemote(McpHttpTransport remote, long id, String method, Map<String, Object> params,
             long deadline) {
         AtomicBoolean dispatched = new AtomicBoolean();
@@ -321,6 +350,7 @@ class McpClient implements AutoCloseable {
         }
     }
 
+    // tools/call 已经发出后才超时或断连时，把错误包装成「结果未确认」，阻止上层盲目重试造成重复写操作
     static McpException outcome(McpException failure, String method, boolean dispatched) {
         return dispatched && "tools/call".equals(method)
                 ? new McpException("结果未确认：" + failure.getMessage()
@@ -328,6 +358,7 @@ class McpClient implements AutoCloseable {
                 : failure;
     }
 
+    // 收到服务端 tools/list_changed 通知后递增版本号并清空工具缓存
     private void invalidateTools() {
         synchronized (toolsRevision) {
             toolsRevision.incrementAndGet();
@@ -336,11 +367,13 @@ class McpClient implements AutoCloseable {
         }
     }
 
+    // 底层传输意外结束时的回调：标关闭并清缓存
     private void onTransportTerminated() {
         closed.set(true);
         tools = null;
     }
 
+    // 统一终止远程 HTTP 与本地 stdio 传输，让所有在途请求快速失败
     private void terminate(McpException failure) {
         closed.set(true);
         tools = null;

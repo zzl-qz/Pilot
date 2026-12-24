@@ -94,6 +94,7 @@ final class BootstrapProcess {
         }
     }
 
+    // 持续排空子进程标准输出，避免管道写满把子进程憋死锁，但超过 4 MiB 的部分静默丢弃
     private static void drainBoundedOutput(Process child, ByteArrayOutputStream output) {
         try (InputStream input = child.getInputStream()) {
             byte[] bytes = new byte[READER_BUFFER_BYTES];

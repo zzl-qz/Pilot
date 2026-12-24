@@ -21,6 +21,7 @@ final class ReadEditRangeChecker {
     private ReadEditRangeChecker() {
     }
 
+    // 整文件从未读过时，直接建议模型先从第 1 行起读至少 80 行
     static String formatUnreadFileMessage(Path file) {
         return file.getFileName() + " 尚未读取，请先 read_file(start_line=1, line_count=" + MIN_SUGGESTED_READ_LINES
                 + ") 核对，再提交修改。";
@@ -35,6 +36,8 @@ final class ReadEditRangeChecker {
         if (missingSpans.isEmpty()) {
             return "";
         }
+
+        // 把间隔不超过 150 行的碎片未读段合并，并把单次建议读窗抬到 >= 80 行，防止诱导模型零碎微读
         List<LineRange> merged = mergeNearbySpans(missingSpans);
         List<String> reads = new ArrayList<>(merged.size());
         for (LineRange span : merged) {
@@ -61,6 +64,7 @@ final class ReadEditRangeChecker {
         return List.copyOf(shifted);
     }
 
+    // 按按序排列的变更集平移单个已读区间：变更在区间前面则整体平移，落在内部则只伸缩 end
     private static LineRange shiftRange(LineRange range, List<LineChange> changes) {
         int start = range.start();
         int end = range.end();
@@ -72,6 +76,7 @@ final class ReadEditRangeChecker {
         return end >= start ? new LineRange(start, end) : null;
     }
 
+    // 汇总全部变更里未被已读区间覆盖且超出边缘容差的未读子段，按起点升序排列
     private static List<LineRange> collectMissingSpans(List<LineRange> observed, List<LineChange> changes,
                                                        boolean allowBoundaryGrace) {
         List<LineRange> missing = new ArrayList<>();
@@ -82,6 +87,7 @@ final class ReadEditRangeChecker {
         return missing;
     }
 
+    // 收集单次替换里的未读子段，磁盘未漂移时对紧贴已读边缘 ±3 行放行
     private static void collectMissingForChange(List<LineRange> observed, LineChange change, boolean allowBoundaryGrace,
                                                 List<LineRange> missing) {
         for (LineRange uncovered : collectUncoveredSubSpans(observed, change)) {
@@ -90,9 +96,12 @@ final class ReadEditRangeChecker {
         }
     }
 
+    // 用扫描线求出变更区间 [change.start, change.end] 减去升序已读区间列表后的全部未读缺口
     private static List<LineRange> collectUncoveredSubSpans(List<LineRange> observed, LineChange change) {
         List<LineRange> uncovered = new ArrayList<>();
         int cursor = change.start();
+
+        // 沿升序已读区间向右推进游标，每遇到空档就记一段未读子区间
         for (LineRange range : observed) {
             if (range.end() < cursor) {
                 continue;
@@ -114,6 +123,7 @@ final class ReadEditRangeChecker {
         return uncovered;
     }
 
+    // 判断未读子段是否紧贴某段已读区间的边缘 ±3 行内（中间夹心未读空洞绝不放行）
     private static boolean isWithinAdjacentBoundary(List<LineRange> observed, LineChange change, LineRange uncovered) {
         // 严禁跨过两段已读区间之间的未读中段（例如只读 L1 与 L3 却替换 L1..L3）
         if (uncovered.start() > change.start() && uncovered.end() < change.end()) {
@@ -132,8 +142,11 @@ final class ReadEditRangeChecker {
         return false;
     }
 
+    // 把间隔 <= 150 行的相近未读区间合并成一次补读建议，减少模型来回多次 read_file
     private static List<LineRange> mergeNearbySpans(List<LineRange> spans) {
         List<LineRange> merged = new ArrayList<>();
+
+        // 已按起点排序：与上一段相距在 150 行以内就直接扩并上一段的右边界
         for (LineRange span : spans) {
             if (merged.isEmpty()) {
                 merged.add(span);

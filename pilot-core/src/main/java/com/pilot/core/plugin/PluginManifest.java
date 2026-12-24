@@ -58,6 +58,7 @@ public record PluginManifest(
             toolsDir = normalizeRelativePath(toolsDir, DEFAULT_TOOLS);
         }
 
+        // 把组件相对路径统一成正斜杠并剥掉前导 ./，再校验不能跳出插件目录
         private static String normalizeRelativePath(String raw, String fallback) {
             String value = Copies.trimmedOr(raw, fallback).replace('\\', '/');
             while (value.startsWith("./")) {
@@ -67,6 +68,7 @@ public record PluginManifest(
             return value;
         }
 
+        // 逐段拦截绝对路径、盘符冒号、空字节以及 . / .. 越界跳转
         static boolean isSafeRelativePath(String candidate) {
             if (candidate == null || candidate.isBlank()) {
                 return false;
@@ -112,6 +114,7 @@ public record PluginManifest(
      * 从插件目录下的 plugin.json 读取并校验清单（拒绝符号链接与超大文件）
      */
     public static PluginManifest load(Path manifestFile) throws IOException {
+        // 先拦截符号链接、缺失文件和超过 128KB 的异常清单，再读入解析
         Checks.isNotNull(manifestFile, "插件清单路径不能为空");
         Checks.isTrue(!Files.isSymbolicLink(manifestFile), "插件清单不允许使用符号链接：" + manifestFile);
         Checks.isTrue(Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS),
@@ -143,6 +146,7 @@ public record PluginManifest(
         return new PluginManifest(id, name, version, description, author, enabled, components);
     }
 
+    // 解析 components 字段，同时兼容全名（如 skillsDir）和简写（如 skills）两种写法
     private static Components parseComponents(JsonNode node) {
         if (node == null || !node.isObject()) {
             return Components.DEFAULT;

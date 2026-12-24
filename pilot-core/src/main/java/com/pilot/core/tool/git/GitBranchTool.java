@@ -41,6 +41,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         super(Args.class, pathValidator, new ActionSpec("branch", "delete", "Git 分支操作已完成。"));
     }
 
+    // 判断是否为受保护分支（main / master / release/*），兼容 refs/heads/ 前缀
     static boolean isProtectedBranch(String branchName) {
         if (Texts.isBlank(branchName)) {
             return false;
@@ -54,6 +55,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
                 || (lower.startsWith("release/") && lower.length() > "release/".length());
     }
 
+    // 查询当前 HEAD 所在短分支名，游离 HEAD 或非 Git 仓库返回空串
     static String currentBranch(Path repoRoot) {
         if (repoRoot == null || !GitReadSupport.isInsideGitRepo(repoRoot)) {
             return "";
@@ -89,6 +91,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         };
     }
 
+    // 拼出删除分支时的确认文案，区分保护分支拦截、强制 -D 与普通 -d
     private static String deleteApprovalDescription(String target, Map<String, Object> args) {
         if (isProtectedBranch(target)) {
             return "高风险：尝试删除保护分支 " + target + "（" + PROTECTED_BRANCHES_DESC + " 受保护，执行时将被拦截）";
@@ -99,6 +102,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
                 : "删除本地分支 " + target + "（git branch -d）";
     }
 
+    // 拼出切分支时的确认文案，提醒保护分支或脏工作区带来的冲突风险
     private String switchApprovalDescription(String target) {
         boolean dirty = hasUncommittedChanges();
         if (isProtectedBranch(target) && dirty) {
@@ -140,6 +144,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         };
     }
 
+    // 检查当前工作区是否存在未提交改动（包含未跟踪文件）
     private boolean hasUncommittedChanges() {
         Path root = pathValidator().root();
         if (!GitReadSupport.isInsideGitRepo(root)) {
@@ -149,6 +154,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         return status.ok() && status.getOutput() != null && !status.getOutput().isBlank();
     }
 
+    // 组装 git switch -c <branch> [base_ref] 命令，校验引用名防选项注入
     private static List<String> buildCreateCommand(Args args) {
         String branchName = GitWriteSupport.validateRefName("name", args.name());
         List<String> command = new ArrayList<>(List.of("switch", "-c", branchName));
@@ -158,6 +164,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         return command;
     }
 
+    // 组装删除分支命令，并在执行层硬拦保护分支（哪怕确认弹窗被放行也不允许删）
     private static List<String> buildDeleteCommand(Args args) {
         String branchName = GitWriteSupport.validateRefName("name", args.name());
         Checks.isTrue(!isProtectedBranch(branchName),
@@ -165,6 +172,7 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         return List.of("branch", Boolean.TRUE.equals(args.force()) ? "-D" : "-d", branchName);
     }
 
+    // 宽松判断未绑定前的原始参数里 force 是否为真值
     private static boolean isTruthyForce(Object raw) {
         if (Boolean.TRUE.equals(raw)) {
             return true;

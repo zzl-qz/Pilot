@@ -54,6 +54,8 @@ public final class PilotNativeNlp {
         if (!PilotNativeLibrary.isAvailable()) {
             return OptionalInt.empty();
         }
+
+        // 未指定编码时由 Rust 侧默认走 o200k_base，原生失败返回空供上层估算回退
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("text", text);
         if (encoding != null && !encoding.isBlank()) {
@@ -83,6 +85,8 @@ public final class PilotNativeNlp {
         if (!PilotNativeLibrary.isAvailable()) {
             return OptionalInt.empty();
         }
+
+        // 一次打包多段文本过 FFM 汇总总 token 数，减少高频短消息跨边界开销
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("texts", texts);
         if (encoding != null && !encoding.isBlank()) {
@@ -102,6 +106,8 @@ public final class PilotNativeNlp {
         if (query == null || query.isBlank() || docs == null || docs.isEmpty() || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // 过滤掉空 ID 文档并转成扁平 Map 列表，避免序列化无关字段
         List<Map<String, String>> wireDocs = new ArrayList<>(docs.size());
         for (Bm25Doc doc : docs) {
             if (doc == null || doc.id() == null || doc.id().isBlank()) {
@@ -116,6 +122,7 @@ public final class PilotNativeNlp {
             return Optional.empty();
         }
 
+        // 交给 Rust 侧打分并解包成 (id, score) 命中列表
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("query", query);
         req.put("documents", wireDocs);
@@ -139,6 +146,8 @@ public final class PilotNativeNlp {
         if (indexDir == null || docs == null || docs.isEmpty() || !PilotNativeLibrary.isAvailable()) {
             return OptionalInt.empty();
         }
+
+        // 清洗有效文档条目，缺字段统一补空串保证 Rust 侧反序列化不报错
         List<Map<String, String>> wireDocs = new ArrayList<>(docs.size());
         for (IndexDoc doc : docs) {
             if (doc == null || doc.id() == null || doc.id().isBlank()) {
@@ -155,6 +164,7 @@ public final class PilotNativeNlp {
             return OptionalInt.empty();
         }
 
+        // 归一化索引目录路径并批量写入 tantivy
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("index_dir", indexDir.toAbsolutePath().normalize().toString());
         if (namespace != null && !namespace.isBlank()) {
@@ -174,6 +184,8 @@ public final class PilotNativeNlp {
         if (indexDir == null || ids == null || ids.isEmpty() || !PilotNativeLibrary.isAvailable()) {
             return OptionalInt.empty();
         }
+
+        // 按目录与可选命名空间批量删文档，返回实际删除条数
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("index_dir", indexDir.toAbsolutePath().normalize().toString());
         if (namespace != null && !namespace.isBlank()) {
@@ -201,6 +213,8 @@ public final class PilotNativeNlp {
         if (indexDir == null || query == null || query.isBlank() || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
         }
+
+        // 条数夹紧在 [1, 100]，拼入可选命名空间与标签过滤条件后走原生混合召回
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("index_dir", indexDir.toAbsolutePath().normalize().toString());
         if (namespace != null && !namespace.isBlank()) {
@@ -214,9 +228,12 @@ public final class PilotNativeNlp {
         return PilotNativeLibrary.call("nlp.hybrid_search", req).map(PilotNativeNlp::parseHybridHits);
     }
 
+    // 把 tantivy 返回的混合召回 JSON 数组解包成 HybridHit 列表
     private static List<HybridHit> parseHybridHits(JsonNode data) {
         JsonNode arr = data.path("hits");
         if (!arr.isArray()) return List.of();
+
+        // 依次取出总分、BM25 分、语义分及文档标题和标签
         List<HybridHit> hits = new ArrayList<>();
         for (JsonNode n : arr) {
             hits.add(new HybridHit(

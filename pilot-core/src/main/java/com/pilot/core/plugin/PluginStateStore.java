@@ -49,6 +49,8 @@ final class PluginStateStore {
         if (!Files.isRegularFile(stateFile, LinkOption.NOFOLLOW_LINKS)) {
             return Map.of();
         }
+
+        // 状态文件损坏时只记警告并降级为空表（按插件清单默认态加载），避免单个坏 JSON 导致全盘插件不可用
         try {
             JsonNode root = Jsons.readTree(Files.readString(stateFile, StandardCharsets.UTF_8));
             JsonNode plugins = root == null ? null : root.path("plugins");
@@ -60,6 +62,7 @@ final class PluginStateStore {
         }
     }
 
+    // 逐条解析 plugins 对象下的启停覆盖、安装时间和安装源目录
     private static Map<String, StoredState> parseStoredStates(JsonNode plugins) {
         Map<String, StoredState> states = new LinkedHashMap<>();
         for (String key : plugins.propertyNames()) {
@@ -122,9 +125,12 @@ final class PluginStateStore {
         }
     }
 
+    // 按插件 id 排序格式化输出 plugins-state.json 并原子落盘，避免写到一半断电损坏状态表
     private static void writeAll(Path rootDir, Map<String, StoredState> states) throws IOException {
         ObjectNode root = Jsons.mapper().createObjectNode();
         ObjectNode plugins = root.putObject("plugins");
+
+        // 按 id 排序后只写非空字段，保持文件内容确定且易人工查看
         states.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
                 .forEach(entry -> {
@@ -144,6 +150,7 @@ final class PluginStateStore {
         FileTrees.writeAtomic(rootDir.resolve(PluginBundleRegistry.STATE_FILE), json);
     }
 
+    // 宽容解析 ISO-8601 时间戳，格式非法时返回 null 由上层回退目录修改时间
     private static Instant parseInstant(String text) {
         if (text == null || text.isBlank()) {
             return null;

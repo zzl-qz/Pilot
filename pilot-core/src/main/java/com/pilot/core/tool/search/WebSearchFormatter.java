@@ -18,6 +18,7 @@ final class WebSearchFormatter {
     private WebSearchFormatter() {
     }
 
+    // 拼出“已自动回退到 X”的诊断文案，把前面失败或空结果的源和原因串起来给用户看
     static String buildFallbackNotice(String activeLabel, List<ProviderOutcome> earlier) {
         List<String> reasons = new ArrayList<>();
         for (ProviderOutcome outcome : earlier) {
@@ -27,6 +28,7 @@ final class WebSearchFormatter {
         return "已自动回退到 " + activeLabel + "（" + String.join("；", reasons) + "）";
     }
 
+    // 把命中结果渲染成模型易读的 Markdown 列表（含来源、直答、知识卡片、编号条目、建议词与诊断）
     static String formatSuccess(ProviderOutcome outcome, List<String> warnings, boolean fallbackUsed) {
         StringBuilder out = new StringBuilder();
         out.append("搜索来源: ").append(outcome.sourceLabel());
@@ -35,9 +37,11 @@ final class WebSearchFormatter {
         }
         out.append("\n\n");
 
+        // 1. 有直接回答或知识卡片时置顶输出，方便模型先看核心事实
         appendBulletSection(out, "直接回答:\n", outcome.answers());
         appendBulletSection(out, "知识摘要:\n", outcome.infoboxes());
 
+        // 2. 逐条渲染编号链接、发布日期/来源引擎和缩进摘要，顺手转义标题和 URL 防弄坏 Markdown 语法
         List<SearchHit> hits = outcome.hits();
         for (int i = 0; i < hits.size(); i++) {
             SearchHit hit = hits.get(i);
@@ -56,6 +60,7 @@ final class WebSearchFormatter {
             out.append('\n');
         }
 
+        // 3. 尾部附上相关搜索建议与降级/过滤诊断提示
         if (!outcome.suggestions().isEmpty()) {
             out.append("相关搜索建议: ").append(String.join(" / ", outcome.suggestions())).append('\n');
         }
@@ -65,6 +70,7 @@ final class WebSearchFormatter {
         return out.toString().stripTrailing();
     }
 
+    // 所有候选源都未拿到结果时，区分“单 SearXNG 兼容模式”“部分源正常返回 0 条”和“全部源报错”组装报告
     static SearchReport buildNoResultReport(List<WebSearchProvider> plan, List<String> tried,
             List<ProviderOutcome> outcomes, WebSearchConfig config, long elapsedMs) {
         List<String> allWarnings = new ArrayList<>();
@@ -130,6 +136,7 @@ final class WebSearchFormatter {
         out.append('\n');
     }
 
+    // 拼接单条结果的日期和引擎元信息
     private static String formatHitMeta(SearchHit hit) {
         StringBuilder meta = new StringBuilder();
         if (!hit.publishedDate().isEmpty()) meta.append(hit.publishedDate());
@@ -145,6 +152,7 @@ final class WebSearchFormatter {
         }
     }
 
+    // 提炼单个失败源的一句话原因（优先 error，其次 warnings）
     private static String summarizeFailure(ProviderOutcome outcome) {
         if (outcome.error() != null && !outcome.error().isBlank()) {
             return outcome.error();

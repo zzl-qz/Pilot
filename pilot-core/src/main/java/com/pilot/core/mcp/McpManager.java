@@ -283,6 +283,7 @@ public class McpManager implements AutoCloseable {
         notes.clear();
     }
 
+    // 汇总当前工作区下某服务器的生效配置、附加 PATH 与池内已有客户端，给后续校验提供统一快照
     Selection selection(Path workspace, String server) {
         McpServerConfig config = configLoader.resolveEffectiveConfig(workspace, server, extraConfigProvider);
         String extra = Objects.toString(extraPath.get(), "");
@@ -291,6 +292,7 @@ public class McpManager implements AutoCloseable {
         return new Selection(config, extra, active, canonicalWorkspace);
     }
 
+    // 判断池内已有客户端是否与当前配置、PATH 和工作区完全对得上
     static boolean isCurrent(Selection selected) {
         return selected.client() != null && selected.config() != null && selected.config().usable()
                 && selected.client().matches(selected.config(), selected.extraPath())
@@ -301,11 +303,13 @@ public class McpManager implements AutoCloseable {
         return client(workspace, server, selection(workspace, server), true);
     }
 
+    // 正在运行或刚崩溃可自动重连的当前连接都允许参与调用
     boolean availableForInvocation(Path workspace, String server) {
         Selection selected = selection(workspace, server);
         return isCurrent(selected) && (selected.client().running() || selected.client().crashed());
     }
 
+    // 只返回已经在线的客户端，不触发冷启动；带 expected 时校验配置没漂移
     McpClient currentRunningClient(Path workspace, String server, Selection expected) {
         if (pool.isClosed()) {
             return null;
@@ -317,6 +321,7 @@ public class McpManager implements AutoCloseable {
         return isCurrent(selected) && selected.client().running() ? selected.client() : null;
     }
 
+    // 供权限策略判定读取工具清单：允许沿用崩溃前快照，避免刚掉线就被误判成未知工具
     List<McpToolInfo> knownToolsForPolicy(Path workspace, String server) {
         Selection selected = selection(workspace, server);
         return isCurrent(selected) && (selected.client().running() || selected.client().crashed())
@@ -348,6 +353,7 @@ public class McpManager implements AutoCloseable {
         return permissionPolicy(server, selection(workspace, server));
     }
 
+    // 若本地静态策略认定某工具只读，则拍下一份带客户端与工具版本号的凭证，供调用前二次复核
     ReadOnlyGrant readOnlyGrant(Path workspace, String server, String tool) {
         Selection selected = selection(workspace, server);
         if (!isCurrent(selected) || !(selected.client().running() || selected.client().crashed())) {
@@ -364,6 +370,7 @@ public class McpManager implements AutoCloseable {
         return call(workspace, server, tool, arguments, null);
     }
 
+    // 执行 MCP 工具调用：绝不在此冷启动未知服务器，并在真正发包前复核只读授权凭证没失效
     JsonNode call(Path workspace, String server, String tool, Map<String, Object> arguments, ReadOnlyGrant grant) {
         Selection before = selection(workspace, server);
         boolean crashedBefore = before.client() != null && before.client().crashed();
@@ -375,6 +382,7 @@ public class McpManager implements AutoCloseable {
         return client.call(tool, arguments, CALL_TIMEOUT);
     }
 
+    // 仅对当前有效连接读取用户级 pilotPermissions，其余一律降级为 UNTRUSTED
     private McpPermissionPolicy permissionPolicy(String server, Selection selected) {
         if (!isCurrent(selected) || !(selected.client().running() || selected.client().crashed())) {
             return McpPermissionPolicy.UNTRUSTED;
@@ -382,6 +390,7 @@ public class McpManager implements AutoCloseable {
         return configLoader.resolvePermissionPolicy(server, selected);
     }
 
+    // 获取只读 UI 视图专用客户端：必须先通过服务器信任与配置哈希校验
     private McpClient trustedAppClient(Path workspace, String server) {
         Selection selected = selection(workspace, server);
         McpClientPool.requireUsable(server, selected.config());
@@ -390,6 +399,7 @@ public class McpManager implements AutoCloseable {
         return client(workspace, server, selected, true);
     }
 
+    // 通过连接池获取或启动客户端，启动成功后顺带刷新信任记录与漂移备注
     private McpClient client(Path workspace, String server, Selection expected, boolean allowStart) {
         String clientKey = key(workspace, server);
         return pool.acquire(workspace, server, clientKey, expected, allowStart,

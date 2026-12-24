@@ -55,6 +55,7 @@ final class PluginBundleFiles {
         AtomicInteger fileCount = new AtomicInteger();
         AtomicLong totalBytes = new AtomicLong();
 
+        // 逐个目录和文件递归拷贝：拒掉所有符号链接，实时卡住文件数（<=500）与总字节（<=32 MiB）并防路径穿越
         Files.walkFileTree(sourceRoot, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
@@ -103,6 +104,7 @@ final class PluginBundleFiles {
         return !Files.isSymbolicLink(dir) && Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS);
     }
 
+    // 尽量解析真实磁盘路径用于目录包含关系校验，目录尚未落盘或无权限时退回规范化路径
     static Path realPathOrNormalized(Path path) {
         try {
             return path.toRealPath();
@@ -112,6 +114,7 @@ final class PluginBundleFiles {
         }
     }
 
+    // 统计技能个数：根目录直接含 SKILL.md 算 1 个，否则数一层子目录里有 SKILL.md 的数量
     private static int countSkills(Path skillsRoot) {
         if (Files.isRegularFile(skillsRoot.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
             return 1;
@@ -126,10 +129,13 @@ final class PluginBundleFiles {
         }
     }
 
+    // 列出目录下直属的普通 .md 文件（跳过符号链接），按文件名排序保证加载顺序稳定
     private static List<Path> listMarkdownFiles(Path dir) {
         if (dir == null || !isSafeDir(dir)) {
             return List.of();
         }
+
+        // 用 NOFOLLOW_LINKS 拒绝软链，排序后再返回避免不同文件系统枚举顺序漂移
         try (Stream<Path> entries = Files.list(dir)) {
             return entries.filter(path -> !Files.isSymbolicLink(path))
                     .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
@@ -142,6 +148,7 @@ final class PluginBundleFiles {
         }
     }
 
+    // 检查单个配置文件是否为非符号链接的普通文件，存在则返回单元素列表
     private static List<Path> singleRegularFile(Path file) {
         if (file == null || Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
@@ -149,10 +156,13 @@ final class PluginBundleFiles {
         return List.of(file);
     }
 
+    // 发现外部工具目录：既支持 tools/ 本身放 manifest.json，也支持 tools/<子目录>/manifest.json 多工具打包
     private static List<Path> discoverToolDirs(Path toolsRoot) {
         if (toolsRoot == null || !isSafeDir(toolsRoot)) {
             return List.of();
         }
+
+        // 先检查 tools 根目录自身，再扫直接子目录中带 manifest.json 的安全目录
         List<Path> found = new ArrayList<>();
         if (Files.isRegularFile(toolsRoot.resolve(EXTERNAL_TOOL_MANIFEST), LinkOption.NOFOLLOW_LINKS)) {
             found.add(toolsRoot);
@@ -168,6 +178,7 @@ final class PluginBundleFiles {
         return List.copyOf(found);
     }
 
+    // 把组件相对路径解析到插件根目录内，越界时返回 null 拦截
     private static Path safeResolveInside(Path rootDir, String relativePath) {
         Path resolved = rootDir.resolve(relativePath).toAbsolutePath().normalize();
         return resolved.startsWith(rootDir) ? resolved : null;

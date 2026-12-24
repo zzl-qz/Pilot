@@ -15,10 +15,15 @@ final class McpEnvExpander {
     private McpEnvExpander() {
     }
 
+    /**
+     * 把字符串里的 ${VAR} 和 ${VAR:-default} 替换成环境变量值，缺失且没默认值时替换为空串
+     */
     static String expand(String raw, Function<String, String> envLookup) {
         if (raw == null || raw.isEmpty() || !raw.contains("${")) {
             return raw == null ? "" : raw;
         }
+
+        // 逐个替换占位符，注意用 quoteReplacement 防止环境变量里含 $ 或 \ 被正则二次解释
         Function<String, String> lookup = envLookup == null ? System::getenv : envLookup;
         Matcher matcher = PLACEHOLDER.matcher(raw);
         StringBuilder out = new StringBuilder(raw.length());

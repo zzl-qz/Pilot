@@ -116,9 +116,12 @@ final class AgentFrontmatter {
                 model == null ? "" : model, isolation, maxSteps, split.body());
     }
 
+    // 用 SnakeYAML SafeConstructor + StringOnlyResolver 安全解析头段，禁掉自定义类型构造与隐式类型转换
     private static Map<?, ?> parseYamlMap(String header) {
         var options = Frontmatter.loaderOptions(MAX_HEADER_CHARS);
         var dumper = new DumperOptions();
+
+        // 强制以纯文本标量解析，避免 YAML 把 yes/no/数字偷偷转成 Boolean/Integer 破坏后续统一校验
         Object loaded;
         try {
             loaded = new Yaml(new SafeConstructor(options), new Representer(dumper), dumper, options,
@@ -190,7 +193,9 @@ final class AgentFrontmatter {
         return out.toString();
     }
 
+    // 预处理顶层 key: value 行，给裸写的 ": " 描述文本和 * 开头 glob 通配符补单引号防 YAML 语法报错
     private static String preprocessKeyLine(String line, int colon, String key, String rawValue) {
+        // 1. 标量文本键（如 description）里含 ": " 时不加引号会被 YAML 当成嵌套映射，顺手包上单引号
         if (SCALAR_TEXT_KEYS.contains(key)) {
             if (!rawValue.isEmpty() && !isQuoted(rawValue) && rawValue.contains(": ")) {
                 return line.substring(0, colon + 1) + " " + singleQuote(rawValue);
@@ -201,6 +206,7 @@ final class AgentFrontmatter {
             return line;
         }
 
+        // 2. 列表键里的 * 开头通配符（如 *.java）在 YAML 里会被当成别名引用，给流式数组项和单值都补单引号
         String valueNoComment = stripInlineComment(rawValue);
         if (valueNoComment.startsWith("[") && valueNoComment.endsWith("]")) {
             String inner = valueNoComment.substring(1, valueNoComment.length() - 1);
@@ -219,6 +225,7 @@ final class AgentFrontmatter {
         return line;
     }
 
+    // 预处理块级列表项（- *.java），避免以 * 开头的路径模式被 YAML 当别名解析
     private static String preprocessListItemLine(String line, String trimmed) {
         String item = stripInlineComment(trimmed.substring(2).strip());
         if (item.startsWith("*")) {
@@ -244,6 +251,7 @@ final class AgentFrontmatter {
      * 剥离引号外的 YAML 行内注释（# 前须有空白）
      */
     private static String stripInlineComment(String value) {
+        // 跟踪单/双引号状态与转义符，只截断引号外面且前面有空白的 # 注释
         char quote = 0;
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -269,6 +277,7 @@ final class AgentFrontmatter {
      * 按引号外的逗号拆分 YAML 流式数组项，避免破坏引号内的逗号
      */
     private static List<String> splitFlowItems(String inner) {
+        // 状态机逐字扫描：仅在未进入引号时按逗号切片，保留双引号内转义字符
         List<String> result = new ArrayList<>();
         int start = 0;
         char quote = 0;
@@ -344,6 +353,7 @@ final class AgentFrontmatter {
         return items;
     }
 
+    // 解析 writable 布尔开关，兼容 true/yes/1 与 false/no/0，默认只读
     private static boolean parseWritable(Object raw) {
         if (raw == null) {
             return false;
@@ -357,6 +367,7 @@ final class AgentFrontmatter {
         };
     }
 
+    // 解析 isolation 隔离模式，只放行空串、none 或 worktree
     private static String parseIsolation(Object raw) {
         if (raw == null) {
             return "";
@@ -369,6 +380,7 @@ final class AgentFrontmatter {
         };
     }
 
+    // 解析可选 max-steps 步数上限（未填返回 0 表示走默认，填了则必须落在 2–60 之间）
     private static int parseMaxSteps(Object raw) {
         if (raw == null) {
             return 0;
@@ -378,6 +390,8 @@ final class AgentFrontmatter {
         if (text.isEmpty()) {
             return 0;
         }
+
+        // 转整数并卡住 2–60 合理区间，防止子代理步数设成 0 或无限大失控
         int parsed;
         try {
             parsed = Integer.parseInt(text);

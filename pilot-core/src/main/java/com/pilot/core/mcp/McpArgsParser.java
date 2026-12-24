@@ -30,6 +30,7 @@ public final class McpArgsParser {
         return shellSplit(text);
     }
 
+    // 严格按 JSON 字符串数组解析，类型不对直接给出带示例的报错文案
     private static List<String> parseJson(String text) {
         JsonNode root;
         try {
@@ -38,6 +39,8 @@ public final class McpArgsParser {
             throw new McpException(
                     "args 看起来是 JSON 数组但解析失败（" + e.getMessage() + "）；示例：[\"-y\", \"@scope/server\"]，或改用空格分隔的简写。");
         }
+
+        // 顶层必须是数组，且每一项都只能是纯字符串
         Checks.isTrue(root.isArray(),
                 () -> new McpException("args 的 JSON 格式必须是字符串数组；示例：[\"-y\", \"@scope/server\"]，或改用空格分隔的简写。"));
         List<String> args = new ArrayList<>();
@@ -49,6 +52,7 @@ public final class McpArgsParser {
         return List.copyOf(args);
     }
 
+    // 按类 shell 规则切分空格与成对引号，保留 Windows 路径里的普通反斜杠
     private static List<String> shellSplit(String text) {
         List<String> args = new ArrayList<>();
         StringBuilder current = new StringBuilder();
@@ -88,6 +92,7 @@ public final class McpArgsParser {
         return List.copyOf(args);
     }
 
+    // 把当前累积好的参数刷进列表并重置缓冲
     private static boolean flushArg(List<String> args, StringBuilder current, boolean hasToken) {
         if (!hasToken) return false;
         args.add(current.toString());
