@@ -9,14 +9,20 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.util.Checks;
 
-/** 全局待审批、待选择与运行提醒接口。 */
+/**
+ * 全局交互接口：提供待审批、待选择快照查询与实时运行提醒 SSE 订阅流。
+ */
 @RestController
 @RequestMapping("/api/interactions")
-@RequiredArgsConstructor
 public class InteractionController {
-    private final InteractionHub hub;
+
+    private final InteractionHub hub; // 全局交互中心与 SSE 订阅协调器
+
+    public InteractionController(InteractionHub hub) {
+        this.hub = Checks.isNotNull(hub, "InteractionHub 不能为空");
+    }
 
     @GetMapping("/pending")
     public InteractionHub.PendingSnapshot pending() {
