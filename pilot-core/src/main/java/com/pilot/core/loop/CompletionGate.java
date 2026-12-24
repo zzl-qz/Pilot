@@ -23,10 +23,12 @@ import lombok.Getter;
  */
 class CompletionGate {
 
+    /** 硬停类别：NONE 表示普通催办可继续，其余值表示必须终止交付 */
     enum HaltKind {
         NONE, LINT_BLOCKED, LINT_STOP, VERIFICATION_FAILED, VERIFICATION_MISSING
     }
 
+    /** 门禁产出的一次催办或硬停决定，含回灌给模型的提示、原因与重试计数 */
     record Nudge(String prompt, String reason, int attempt, int max, HaltKind haltKind) {
         Nudge(String prompt, String reason, int attempt, int max) {
             this(prompt, reason, attempt, max, HaltKind.NONE);
@@ -41,15 +43,16 @@ class CompletionGate {
         }
     }
 
+    /** 严格模式单次门禁评估所需的上下文快照 */
     @Getter
     static class GateContext {
 
-        private final Set<String> changedFiles;
-        private final List<String> checks;
-        private final List<PlanItem> plan;
-        private final List<String> openSteps;
-        private final Path workspace;
-        private final ReviewScope review;
+        private final Set<String> changedFiles; // 本轮累计改动文件集合
+        private final List<String> checks; // 本轮执行过的构建/测试结果行
+        private final List<PlanItem> plan; // 当前任务计划全量条目
+        private final List<String> openSteps; // 尚未完成/跳过的计划步骤文案
+        private final Path workspace; // 工作区根目录（可为空）
+        private final ReviewScope review; // 审查与候选回答上下文
 
         GateContext(Set<String> changedFiles, List<String> checks, List<PlanItem> plan, List<String> openSteps,
             Path workspace, ReviewScope review) {
@@ -66,13 +69,14 @@ class CompletionGate {
         }
     }
 
+    /** 自审与独立审查阶段共享的输入参数 */
     @Getter
     static class ReviewScope {
 
-        private final boolean independentReview;
-        private final Map<String, TextChange> qualityChanges;
-        private final IndependentCodeReviewer codeReviewer;
-        private final String candidateAnswer;
+        private final boolean independentReview; // 是否已开启独立目标核验（开启时跳过部分冗余自审）
+        private final Map<String, TextChange> qualityChanges; // 文件前后文本 diff，供查重与证据门使用
+        private final IndependentCodeReviewer codeReviewer; // 独立代码精简审查器（可为空）
+        private final String candidateAnswer; // 模型刚生成的候选最终回复
 
         ReviewScope(boolean independentReview, Map<String, TextChange> qualityChanges,
             IndependentCodeReviewer codeReviewer, String candidateAnswer) {
@@ -83,11 +87,11 @@ class CompletionGate {
         }
     }
 
-    private final BooleanSupplier enabled;
-    private final String goal;
-    private final CompletionGateState state;
-    private final CompletionGateVerificationRules verificationRules;
-    private final CompletionGateDeliveryChecks deliveryChecks;
+    private final BooleanSupplier enabled; // 是否开启严格收尾门（默认模式下仍保留关键底线检查）
+    private final String goal; // 原始用户目标文本
+    private final CompletionGateState state; // 收尾门运行态账本
+    private final CompletionGateVerificationRules verificationRules; // 语法、规范、构建/测试与高压硬停规则
+    private final CompletionGateDeliveryChecks deliveryChecks; // 计划、临时文件、断言、多诉求核对与自审规则
 
     CompletionGate(boolean enabled, String goal) {
         this(enabled, goal, LintGate.enabled());
@@ -111,6 +115,7 @@ class CompletionGate {
         this(enabled, goal, lintGate, () -> readOnlySession, selfReviewEnabled);
     }
 
+    // 绑定收尾门总开关、运行态账本和两套规则执行器
     CompletionGate(BooleanSupplier enabled, String goal, LintGate lintGate, BooleanSupplier readOnlySession,
         boolean selfReviewEnabled) {
         this.enabled = enabled == null ? () -> false : enabled;
@@ -256,15 +261,21 @@ class CompletionGate {
             codeReviewer, "");
     }
 
+    /** 收尾门总入口：先拦未修复语法错，再按默认/严格模式依次执行对应检查链，返回 null 表示放行 */
     synchronized Nudge evaluate(Set<String> changedFiles, List<String> checks, List<PlanItem> plan,
         List<String> openSteps, boolean independentReview, Map<String, TextChange> qualityChanges, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer, String candidateAnswer) {
+        // 1. 优先用显式 workspaceRoot，没有时从 codeReviewer 兜底取目录
         Path workspace =
             workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
+
+        // 2. 语法错误属于最低红线：无论默认还是严格模式，带语法错的文件绝不能放行
         Nudge syntaxNudge = verificationRules.checkSyntaxErrors(workspace);
         if (syntaxNudge != null) {
             return syntaxNudge;
         }
+
+        // 3. 默认模式走轻量底线链：拦未复测/红灯失败、Cargo 局部测试漏测、删断言、自我标阻塞、只说不做与多诉求漏核对
         if (!enabled.getAsBoolean()) {
             return firstNudge(List.of(
                 () -> verificationRules.checkUnverifiedPostEditDelivery(changedFiles, checks, workspace),
@@ -279,6 +290,8 @@ class CompletionGate {
                 () -> deliveryChecks.checkRequirementDiffReconciliation(changedFiles, openSteps, workspace,
                     qualityChanges)));
         }
+
+        // 4. 严格模式按完整交付流水线把关
         return evaluateStrict(new GateContext(changedFiles, checks, plan, openSteps, workspace,
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
     }
@@ -360,12 +373,15 @@ class CompletionGate {
         return CompletionGateWorkspaceScanner.scratchToken(rawPath);
     }
 
+    /** 严格模式检查链：按计划 -> 未动手 -> 临时文件 -> Lint -> 构建/测试 -> 覆盖/断言 -> 证据 -> 独立审查 -> 核对 -> 自审依次短路 */
     private Nudge evaluateStrict(GateContext ctx) {
+        // 先检查未勾完的计划步骤，没干完活就不急着跑后面的收尾检查
         boolean readOnlyTask = state.isReadOnlySession();
         Nudge openPlan = deliveryChecks.checkOpenPlan(ctx, readOnlyTask);
         if (openPlan != null) {
             return openPlan;
         }
+
         // 只读任务没有改动，但纯调研目标且工具调用 >=2 次时同样要核对覆盖范围
         boolean researching =
             !ctx.changed() && state.getToolCalls() >= 2 && (readOnlyTask || GoalIntent.isResearchOnly(goal));
@@ -373,9 +389,12 @@ class CompletionGate {
         if (noAction != null) {
             return noAction;
         }
+        // 既没改文件、也不是调研任务、也没有浏览器/E2E 失败，说明属于简单问答，直接放行
         if (!ctx.changed() && !researching && !state.hasRuntimeOrE2eFailure()) {
             return null;
         }
+
+        // 顺序不能乱：先清临时文件、过规范和验证，再做断言/证据/独立审查，最后才是自审兜底
         boolean needsVerify = state.needsVerification(ctx.getChecks());
         return firstNudge(List.of(() -> deliveryChecks.checkScratchFiles(ctx), () -> verificationRules.checkLint(ctx),
             () -> verificationRules.checkVerification(ctx, needsVerify),
@@ -389,6 +408,7 @@ class CompletionGate {
             () -> deliveryChecks.checkSelfReview(ctx)));
     }
 
+    /** 懒执行规则列表：命中第一个需要拦截的门禁立刻短路返回，避免后面昂贵检查（如独立审查）白跑 */
     private static Nudge firstNudge(List<Supplier<Nudge>> checks) {
         for (Supplier<Nudge> check : checks) {
             Nudge nudge = check.get();

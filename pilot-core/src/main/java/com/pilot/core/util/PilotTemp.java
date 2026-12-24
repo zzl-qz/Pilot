@@ -19,8 +19,8 @@ import java.util.stream.Stream;
  */
 public final class PilotTemp {
 
-    public static final String PROPERTY = "pilot.temp.dir";
-    public static final String ENV = "PILOT_TEMP_DIR";
+    public static final String PROPERTY = "pilot.temp.dir"; // 临时根目录覆盖系统属性名
+    public static final String ENV = "PILOT_TEMP_DIR"; // 临时根目录覆盖环境变量名
 
     private static final List<String> CLEANED_PREFIXES = List.of("sandbox-", "smoke-"); // 启动清理仅限这些前缀目录
 
@@ -81,6 +81,7 @@ public final class PilotTemp {
         Instant cutoff = Instant.now().minus(age);
         int removed = 0;
 
+        // 先一次性列完目录并关闭 DirectoryStream，避免一边遍历一边删除在 Windows 上锁句柄
         List<Path> entries;
         try (Stream<Path> list = Files.list(root)) {
             entries = list.toList();
@@ -88,6 +89,7 @@ public final class PilotTemp {
             return 0;
         }
 
+        // 只清理白名单前缀（sandbox-/smoke-）的过期子目录，不动 jdtls 等长期缓存目录
         for (Path entry : entries) {
             String name = entry.getFileName().toString();
             if (CLEANED_PREFIXES.stream().noneMatch(name::startsWith) || !Files.isDirectory(entry)) continue;
@@ -96,6 +98,9 @@ public final class PilotTemp {
         return removed;
     }
 
+    /**
+     * 修改时间早于 cutoff 时尽力删除该目录；文件正被占用时静默跳过等下次再清
+     */
     private static boolean deleteIfOlderThan(Path entry, Instant cutoff) {
         try {
             if (!Files.getLastModifiedTime(entry).toInstant().isBefore(cutoff)) return false;

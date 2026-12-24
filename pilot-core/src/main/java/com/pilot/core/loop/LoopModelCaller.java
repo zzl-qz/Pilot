@@ -71,6 +71,7 @@ class LoopModelCaller {
     private final Host host; // 主循环回调适配器
     private final LoopModelRecovery recovery; // 异常分流、退避重试与备用切换协作者
 
+    // 创建模型请求调度器并装配对应的异常恢复协作者
     LoopModelCaller(ModelClient client, ToolRegistry tools, LoopContextFitter fitter, Host host,
         AgentLoop.Pause retryPause) {
         this.client = client;
@@ -108,9 +109,11 @@ class LoopModelCaller {
         }
     }
 
+    // 执行单次调用尝试：返回非空表示结束本步（拿到响应或停机），返回 null 表示已处理自救需再试一轮
     private ModelTurn attemptCall(List<Message> messages, Consumer<SessionEvent> events, LoopUsageTracker usage,
         RuntimeGuidance runtimeGuidance, LoopModelCallState state) {
         try {
+            // 先吸收用户插话和执行策略引导，再按需剥离纯文本模型不认的图片并拼装最终请求
             if (recovery.applySteering(messages, events, runtimeGuidance, state)) return null;
             String policyGuidance = preparePolicyGuidance(messages);
             if (host.cancelled()) return new ModelTurn(null, host.stopForCancellation(messages, events));
@@ -144,6 +147,7 @@ class LoopModelCaller {
         }
     }
 
+    // 发请求前先让执行策略过目历史并产出本步引导（如预算将尽或质量提醒）
     private String preparePolicyGuidance(List<Message> messages) {
         ExecutionPolicy policy = host.executionPolicy();
         if (policy == null) {
@@ -195,6 +199,7 @@ class LoopModelCaller {
         return request;
     }
 
+    // 清掉临时提醒和阶段提示后重新压缩并重装请求，给真实对话腾地方
     private List<Message> refitWithoutTransientGuidance(List<Message> messages, Consumer<SessionEvent> events,
         RuntimeGuidance runtimeGuidance, LoopModelCallState state) {
         state.setRetainedGuidance(null);
@@ -209,12 +214,15 @@ class LoopModelCaller {
      */
     private ModelResponse streamModelResponse(List<Message> request, Consumer<SessionEvent> events,
         double timeoutScale) {
+        // 正文和思考链各自挂独立的复读守卫；端点不支持原生工具时改走文本工具调用协议适配
         StreamRepeatGuard repeatGuard = new StreamRepeatGuard();
         StreamRepeatGuard reasoningRepeatGuard = new StreamRepeatGuard();
         boolean useTextProtocol = recovery.isTextToolFallback() && !tools.definitions().isEmpty();
         List<Message> effectiveMessages =
             useTextProtocol ? TextToolCallProtocol.adaptRequest(request, tools.definitions()) : request;
         List<ToolDefinition> effectiveTools = useTextProtocol ? List.of() : tools.definitions();
+
+        // 首次超时重试时会带 timeoutScale > 1.0 放宽单次 HTTP 超时，文本协议返回后再解析出工具调用
         Supplier<ModelResponse> call = () -> client.chat(effectiveMessages, effectiveTools,
             delta -> acceptLiveDelta(delta, repeatGuard, () -> host.blockAssembler().onTextDelta(delta, events)),
             delta -> acceptLiveDelta(delta, reasoningRepeatGuard,
@@ -223,6 +231,7 @@ class LoopModelCaller {
         return useTextProtocol ? TextToolCallProtocol.parseResponse(raw, tools.definitions()) : raw;
     }
 
+    // 处理单段流式增量：先过复读守卫（命中立刻抛中断信号停流），再安全转发给预览块装配器
     private static void acceptLiveDelta(String delta, StreamRepeatGuard guard, Runnable forward) {
         if (delta == null || delta.isEmpty()) {
             return;

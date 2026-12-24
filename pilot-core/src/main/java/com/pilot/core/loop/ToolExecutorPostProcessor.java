@@ -124,6 +124,9 @@ class ToolExecutorPostProcessor {
         }
     }
 
+    /**
+     * 回算命令开始时刻并从工具输出和工作区测试报告里提取结构化失败摘要
+     */
     VerificationFailureExtractor.FailureDigest extractFailureDigest(String nativeCheck, String primaryResult,
         long startedAtNanos) {
         Instant commandStartedAt =
@@ -139,6 +142,9 @@ class ToolExecutorPostProcessor {
         return syncEditOscillationTracker(call, updated, changedPaths);
     }
 
+    /**
+     * 真正写入成功后，把即时 Lint 诊断和同目录改动提醒拼到结果末尾
+     */
     private String appendEditFeedbackNotes(boolean invoked, String result, List<String> changedPaths) {
         if (!invoked || !succeeded(result) || changedPaths.isEmpty()) return result;
         String feedback = lintGate.feedbackAfterEdit(lintWorkspace, changedPaths);
@@ -187,7 +193,11 @@ class ToolExecutorPostProcessor {
         }
     }
 
+    /**
+     * 按输出正文特征与检查退出码把单次结果归类为成功、空、瞬态/永久失败、运行中、拒绝或跳过
+     */
     static OutcomeStatus classify(String result, List<String> checks) {
+        // 先筛掉空文本、结果不确定、搜索无果以及明确被跳过/拒绝/取消/仍在跑的状态
         if (result == null || result.isBlank()) {
             return OutcomeStatus.EMPTY;
         }
@@ -210,6 +220,8 @@ class ToolExecutorPostProcessor {
         if (value.contains("状态: CANCELLED") || value.contains("状态: TIMED_OUT")) {
             return OutcomeStatus.CANCELLED;
         }
+
+        // ERROR 正文里区分超时/限流/5xx 等可重试瞬态错与常规硬错误；正文没报错但检查行非 exit 0 也算失败
         if (ToolResults.isError(value)) {
             String lower = value.toLowerCase(Locale.ROOT);
             if (lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时")
@@ -278,6 +290,7 @@ class ToolExecutorPostProcessor {
     private String syncEditOscillationTracker(ToolCall call, String result, List<String> changedPaths) {
         String name = call.name();
         EditOscillationTracker tracker = activeOscillationTracker();
+        // 成功重读文件或成功改完文件，说明模型已经拿到了最新上下文，把该文件的连续失败计数清零
         if (ToolNames.READ_FILE.equals(name) && succeeded(result)) {
             clearTrackerFailuresForCall(tracker, call);
             return result;
@@ -292,6 +305,8 @@ class ToolExecutorPostProcessor {
             clearTrackerFailuresForCall(tracker, call);
             return result;
         }
+
+        // 缺参报错、已附过振荡警告，或非 edit_file 失败不重复累加，只在 edit_file 连续失手达阈值时给提示
         if (result != null && result.startsWith("ERROR: 缺少参数")) {
             return result;
         }
@@ -311,6 +326,9 @@ class ToolExecutorPostProcessor {
         return result;
     }
 
+    /**
+     * 优先复用挂在 ReadFileTool.guard() 上的振荡追踪器，确保 read_file 和 edit_file 共用同一份计数
+     */
     private EditOscillationTracker activeOscillationTracker() {
         if (tools.find(ToolNames.READ_FILE).orElse(null) instanceof ReadFileTool reader) {
             return EditOscillationTracker.forGuard(reader.guard());
@@ -318,10 +336,14 @@ class ToolExecutorPostProcessor {
         return fallbackOscillationTracker;
     }
 
+    /**
+     * 按本次调用涉及的单文件路径或补丁文件列表逐一清零编辑失败计数
+     */
     private void clearTrackerFailuresForCall(EditOscillationTracker tracker, ToolCall call) {
         if (call.args() == null) {
             return;
         }
+        // 单文件工具看 path 参数，apply_patch 则从补丁文本里拆出所有目标路径逐个清
         Object rawPath = call.args().get("path");
         if (rawPath instanceof String s && !s.isBlank()) {
             tracker.clearPatchFailures(resolveTrackerPath(s.strip()));
@@ -334,6 +356,9 @@ class ToolExecutorPostProcessor {
         }
     }
 
+    /**
+     * 把相对/原始路径归一化成绝对 Path，优先借 ReadFileTool 按工作区解析
+     */
     private Path resolveTrackerPath(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) return null;
         Path fromReader = resolveWithReader(rawPath);
@@ -352,6 +377,9 @@ class ToolExecutorPostProcessor {
         }
     }
 
+    /**
+     * 抽出编辑调用的主目标路径用于告警文案（优先 path，其次 patch 里的首个文件）
+     */
     private static String editTargetKey(ToolCall call) {
         if (call.args() == null) return call.name();
         Object path = call.args().get("path");

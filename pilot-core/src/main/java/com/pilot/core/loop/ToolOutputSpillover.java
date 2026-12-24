@@ -59,16 +59,22 @@ class ToolOutputSpillover {
         return spillWithId(runKey, toolName, callId, content).map(Spilled::getFile);
     }
 
+    /**
+     * 把超长输出按「运行目录/工具名-callId.txt」落盘并返回定位句柄；带路径越界校验，写失败静默返回空
+     */
     Optional<Spilled> spillWithId(String runKey, String toolName, String callId, String content) {
         if (content == null || content.isEmpty()) {
             return Optional.empty();
         }
         try {
+            // 先把目录名、工具名和 callId 全洗成安全文件名片段（callId 缺失时用正文 SHA-256 前 12 位兜底）
             String safeRun = sanitizeSegment(runKey, "session");
             String safeTool = sanitizeSegment(toolName, "tool");
             String fallbackId = Sha256.hex(content).substring(0, 12);
             String safeCall = sanitizeSegment(callId, fallbackId);
             String fileName = safeTool + "-" + safeCall + ".txt";
+
+            // 双重校验解析后的目录和文件路径都没逃出 baseDir，防路径穿越后再落盘
             Path runDir = baseDir.resolve(safeRun).toAbsolutePath().normalize();
             if (!runDir.startsWith(baseDir)) {
                 return Optional.empty();
@@ -102,6 +108,7 @@ class ToolOutputSpillover {
         if (text == null || text.isEmpty()) {
             return "";
         }
+        // 从后往前找最后一条句柄前缀，确保只在同一行内配对闭括号 ']'
         int start = text.lastIndexOf(HANDLE_PREFIX);
         if (start < 0) {
             return "";
@@ -115,10 +122,14 @@ class ToolOutputSpillover {
         return text.substring(start, close + 1);
     }
 
+    /**
+     * 把外部标识清洗成安全路径段：只留字母数字和 -_，禁止连续 ".." 以及前导点/下划线
+     */
     static String sanitizeSegment(String raw, String fallback) {
         if (raw == null || raw.isBlank()) {
             return fallback;
         }
+        // 逐字符白名单过滤并限制长度；单个小数点只允许出现在非开头且前一位不是点时，避免拼出 ".."
         StringBuilder out = new StringBuilder(Math.min(raw.length(), MAX_SEGMENT_CHARS));
         for (int i = 0; i < raw.length() && out.length() < MAX_SEGMENT_CHARS; i++) {
             char c = raw.charAt(i);
@@ -132,6 +143,7 @@ class ToolOutputSpillover {
                 out.append('_');
             }
         }
+        // 剥掉开头残留的点和下划线（避免隐藏文件或纯下划线名），剥空了就退回 fallback
         String cleaned = out.toString();
         while (cleaned.startsWith(".") || cleaned.startsWith("_")) {
             cleaned = cleaned.substring(1);

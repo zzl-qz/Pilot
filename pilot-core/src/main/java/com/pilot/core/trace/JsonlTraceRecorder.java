@@ -38,6 +38,9 @@ public class JsonlTraceRecorder implements TraceRecorder {
         this(file, mapper, "", "");
     }
 
+    /**
+     * 构造带会话与运行关联键的轨迹记录器，提前把落盘路径规范化
+     */
     public JsonlTraceRecorder(Path file, ObjectMapper mapper, String sessionId, String runId) {
         this.file = Checks.isNotNull(file, "轨迹文件路径 file 不能为空").toAbsolutePath().normalize();
         this.mapper = Checks.isNotNull(mapper, "JSON 序列化器 mapper 不能为空");
@@ -45,6 +48,9 @@ public class JsonlTraceRecorder implements TraceRecorder {
         this.runId = Copies.trimmed(runId);
     }
 
+    /**
+     * 将单次工具调用脱敏截断后以一行 JSON 追加写入轨迹文件（加锁保证并发写不交错）
+     */
     @Override
     public synchronized void record(ToolCall call, String result, long latencyMs) {
         Checks.isNotNull(call, "工具调用 call 不能为空");
@@ -85,6 +91,9 @@ public class JsonlTraceRecorder implements TraceRecorder {
         EXECUTED, DENIED, FAILED
     }
 
+    /**
+     * 根据工具返回文案前缀判断本次调用属于正常执行、被拒绝还是执行失败
+     */
     private static Decision resolveDecision(String result) {
         if (result == null) {
             return Decision.EXECUTED;

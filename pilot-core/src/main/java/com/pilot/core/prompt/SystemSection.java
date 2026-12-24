@@ -19,6 +19,9 @@ public class SystemSection {
     private final int order; // 拼接顺序（稀疏分配，新增段落取区间空隙值）
     private final Set<String> requiresTools; // 依赖的可用工具集；为空表示无条件注入
 
+    /**
+     * 构造系统提示词段落定义，依赖工具集自动拷贝为不可变集合
+     */
     public SystemSection(String name, int order, Set<String> requiresTools) {
         this.name = name;
         this.order = order;

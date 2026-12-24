@@ -19,6 +19,9 @@ final class HttpDeadlineScheduler {
     private HttpDeadlineScheduler() {
     }
 
+    /**
+     * 创建单线程守护定时调度器，开启取消即移除策略防止高频超时任务堆积队列
+     */
     private static ScheduledThreadPoolExecutor createExecutor() {
         ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(
                 1, Thread.ofPlatform().daemon().name("http-deadline-", 0).factory());
@@ -30,6 +33,9 @@ final class HttpDeadlineScheduler {
         return DEADLINES.schedule(task, delayNanos, TimeUnit.NANOSECONDS);
     }
 
+    /**
+     * 把刚创建的 HTTP 会话挂到所属工作线程下，便于取消时精准定位并掐断
+     */
     static void register(Thread owner, BoundedHttp.Exchange exchange) {
         ACTIVE_BY_THREAD.compute(owner, (key, existing) -> {
             Set<BoundedHttp.Exchange> set = existing == null ? ConcurrentHashMap.newKeySet() : existing;
@@ -38,6 +44,9 @@ final class HttpDeadlineScheduler {
         });
     }
 
+    /**
+     * 会话结束时从线程映射里摘除，集合空了顺手删掉线程键避免 Thread 对象滞留内存
+     */
     static void unregister(Thread owner, BoundedHttp.Exchange exchange) {
         ACTIVE_BY_THREAD.computeIfPresent(owner, (key, existing) -> {
             existing.remove(exchange);
@@ -45,6 +54,9 @@ final class HttpDeadlineScheduler {
         });
     }
 
+    /**
+     * 立即中止某条工作线程上正在跑的所有 HTTP 会话（先拷贝快照遍历，避开 close 回调反删集合引发并发修改）
+     */
     static void abortThread(Thread thread) {
         if (thread == null) {
             return;

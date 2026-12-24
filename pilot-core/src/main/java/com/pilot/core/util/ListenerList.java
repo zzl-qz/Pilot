@@ -12,12 +12,18 @@ public class ListenerList<T> {
 
     private final CopyOnWriteArrayList<T> listeners = new CopyOnWriteArrayList<>(); // 去重监听器容器
 
+    /**
+     * 注册监听器（自动忽略 null 且按 equals 去重，避免重复订阅）
+     */
     public void add(T listener) {
         if (listener != null) {
             listeners.addIfAbsent(listener);
         }
     }
 
+    /**
+     * 移除已注册监听器（null 安全忽略）
+     */
     public void remove(T listener) {
         if (listener != null) {
             listeners.remove(listener);

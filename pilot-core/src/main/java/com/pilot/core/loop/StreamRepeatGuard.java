@@ -32,15 +32,20 @@ class StreamRepeatGuard {
         if (delta == null || delta.isEmpty()) {
             return 0;
         }
+        // 把新碎片拼到滑动尾部，超过 8000 字符就切掉最老的头部控内存
         tail.append(delta);
         if (tail.length() > WINDOW_CHARS) {
             tail.delete(0, tail.length() - WINDOW_CHARS);
         }
+
+        // 每攒够 64 字符或遇到换行才扫一次，避免每个 token 都做整窗切分
         sinceCheck += delta.length();
         if (sinceCheck < CHECK_EVERY_CHARS && delta.indexOf('\n') < 0) {
             return 0;
         }
         sinceCheck = 0;
+
+        // 按开销从低到高依次检查：完全相同行 -> 逐行扩写 -> 窗口内重复长句
         int lines = repeatedLines();
         if (lines > 0) {
             return lines;
@@ -78,14 +83,21 @@ class StreamRepeatGuard {
         return 0;
     }
 
+    /**
+     * 判断 longer 是否是在 shorter 后面直接追加了内容（典型的前缀逐行扩写复读）
+     */
     private static boolean extendsLine(String shorter, String longer) {
         return longer.length() > shorter.length() && longer.startsWith(shorter);
     }
 
+    /**
+     * 从倒数第二行往前扫连续完全相同的非空行，跳过末尾还没写完的半截行
+     */
     private int repeatedLines() {
         String[] lines = tail.toString().split("\n", -1);
         String last = null;
         int run = 0;
+        // 跳过最后一截尚未换行的增量，忽略过短的符号/边框行，碰到第一行不一样的立刻停
         for (int index = lines.length - 2; index >= 0; index--) {
             String line = lines[index].strip();
             if (line.length() < MIN_LINE_CHARS) {
@@ -113,6 +125,7 @@ class StreamRepeatGuard {
         String[] sentences = SENTENCE_END.split(tail.toString(), -1);
         Map<String, Integer> counts = new HashMap<>();
         int observed = 0;
+        // 只回看最近 SENTENCE_WINDOW 句，剥掉句首 Markdown 列表符后按整句精准计数
         for (int index = sentences.length - 2; index >= 0 && observed < SENTENCE_WINDOW; index--) {
             String sentence = stripMarks(sentences[index]);
             if (sentence.isEmpty()) {
@@ -130,6 +143,9 @@ class StreamRepeatGuard {
         return 0;
     }
 
+    /**
+     * 剥离句首的列表/标题 Markdown 符号（* # - > 空格），避免换个项目符号就绕过长句去重
+     */
     private static String stripMarks(String value) {
         String text = value == null ? "" : value.strip();
         int start = 0;

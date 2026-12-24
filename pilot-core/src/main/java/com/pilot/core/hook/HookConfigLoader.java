@@ -68,11 +68,16 @@ final class HookConfigLoader {
         return new LoadedHooks(merged, skipped);
     }
 
+    /**
+     * 解析单个钩子配置文件，并按事件名合并进 target；落盘在工作区内的配置文件会自动标成需要信任审批
+     */
     private static void merge(Map<Hooks.Event, List<Hooks.Command>> target, Path file, Path workspace,
             boolean workspaceConfig, List<Hooks.Skipped> skipped) {
         if (!Files.isRegularFile(file)) {
             return;
         }
+
+        // 先读 JSON 文件，解析出错只记到 skipped 不抛异常，免得坏配置把主会话弄崩
         Map<?, ?> root;
         try {
             root = Jsons.readMapFile(file);
@@ -80,12 +85,15 @@ final class HookConfigLoader {
             skipped.add(new Hooks.Skipped("配置文件", "读取配置失败 " + file + "：" + e.getMessage()));
             return;
         }
+
+        // 兼容 settings.json（钩子挂在 hooks 节点下）和独立 hooks.json（顶层就是事件映射）两种结构
         Object hooks = root == null ? null : root.get("hooks");
         Map<?, ?> groups = hooks instanceof Map<?, ?> nested ? nested : root;
         if (groups == null || groups.isEmpty()) {
             return;
         }
 
+        // 用真实物理路径判断文件是否落在工作区里，防止用软链把仓库钩子伪装成用户级配置绕过信任校验
         Path source;
         try {
             source = file.toRealPath();
@@ -98,6 +106,7 @@ final class HookConfigLoader {
                 ? Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize()
                 : canonicalWorkspace;
 
+        // 逐个事件解析钩子组并挂进对应事件列表
         for (Map.Entry<?, ?> entry : groups.entrySet()) {
             Hooks.Event event = Hooks.Event.parse(String.valueOf(entry.getKey()));
             if (event == null) {
@@ -114,6 +123,9 @@ final class HookConfigLoader {
         }
     }
 
+    /**
+     * 解析工作区的真实物理路径；目录还不存在时退回规范化绝对路径
+     */
     private static Path resolveCanonicalWorkspace(Path workspace) {
         if (workspace == null) {
             return null;
@@ -125,6 +137,9 @@ final class HookConfigLoader {
         }
     }
 
+    /**
+     * 解析单个事件下的钩子组列表，检查契约依赖并展开组内每条命令规格
+     */
     private static List<Hooks.Spec> parseSpecs(Object value, List<Hooks.Skipped> skipped) {
         List<Hooks.Spec> specs = new ArrayList<>();
         if (!(value instanceof List<?> items)) {
@@ -159,16 +174,22 @@ final class HookConfigLoader {
         return specs;
     }
 
+    /**
+     * 展开标准格式里的嵌套 hooks 数组，单条没写超时/阻断/只读属性时继承外层组的默认值
+     */
     private static void parseNestedSpecs(List<?> nested, String matcher, long defaultTimeout, boolean defaultBlock,
             boolean defaultReadOnly, List<Hooks.Spec> specs) {
         for (Object hook : nested) {
             if (!(hook instanceof Map<?, ?> entry)) {
                 continue;
             }
+            // 没写实际命令的空项直接忽略
             String command = Jsons.asText(entry.get("command"));
             if (command.isBlank()) {
                 continue;
             }
+
+            // 子项显式声明了属性就用子项的，没声明就沿用外层组的默认设置
             long itemTimeout = entry.containsKey("timeoutSeconds")
                     ? Jsons.asLong(entry.get("timeoutSeconds"), defaultTimeout) : defaultTimeout;
             boolean itemBlock = entry.containsKey("blockOnFailure")
@@ -179,6 +200,9 @@ final class HookConfigLoader {
         }
     }
 
+    /**
+     * 兼容数组或逗号/空格分隔字符串两种 requires 写法，抽出干净的契约名列表
+     */
     private static List<String> contractRefs(Object value) {
         if (value == null) {
             return List.of();

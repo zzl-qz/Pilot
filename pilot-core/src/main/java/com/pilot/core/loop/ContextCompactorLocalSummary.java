@@ -86,6 +86,7 @@ final class ContextCompactorLocalSummary {
         return result.toString();
     }
 
+    // 最多收集最近 4 条工具失败，挂上工具名方便排错
     private static void recordToolFailureIfNeeded(Message message, String text, Map<String, String> names,
         Set<String> failures) {
         if (!"tool".equals(message.role()) || failures.size() >= 4) return;
@@ -98,6 +99,7 @@ final class ContextCompactorLocalSummary {
         return HIGH_SIGNAL_NOTE.matcher(text).find();
     }
 
+    // 在剩余字符预算内按单条限长装入去重后的助手记录，留足余量防截碎最后一条
     private static int appendFindings(List<String> candidates, int entryLimit, String focused, String previous,
         Set<String> findings, int remaining) {
         int budget = remaining;
@@ -117,12 +119,14 @@ final class ContextCompactorLocalSummary {
      * 继承最近一份交接摘录正文，去掉旧章节名、压缩说明和独立维护的文件清单与状态快照
      */
     private static String previousHandoff(List<Message> folded) {
+        // 倒序找最近一条交接消息，拆出核心正文并剥离会被重新生成的标签段
         for (Message message : folded.reversed()) {
             if (!"user".equals(message.role()) || !ContextPins.isHandoff(message.content())) {
                 continue;
             }
             String body = ContextPins.handoffBody(message.content());
             var lines = body.lines();
+            // 上一份也是本地摘录时，先把开头的免责声明和旧小标题剥掉再续传
             if (body.startsWith(LOCAL_HEADING)) {
                 lines = lines.dropWhile(line -> !LOCAL_SECTIONS.contains(line))
                     .filter(line -> !LOCAL_SECTIONS.contains(line));
@@ -146,10 +150,14 @@ final class ContextCompactorLocalSummary {
         if (instruction == null || instruction.isBlank()) {
             return "";
         }
+
+        // 去掉“请重点关注：”之类的口语前缀，只留真正要检索的关键词
         String topic = instruction.strip().replaceFirst("^(?:请)?(?:重点)?(?:保留|关注|聚焦)[:：\\s]*", "").strip();
         if (topic.isEmpty() || topic.length() > ContextCompactorModelSummarizer.MAX_FOCUS_CHARS) {
             return "";
         }
+
+        // 用字面匹配（Pattern.LITERAL 防正则注入）倒查助手消息，命中后前后各截一段上下文
         Pattern literal = Pattern.compile(topic, Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         for (Message message : folded.reversed()) {
             if (!"assistant".equals(message.role())) {

@@ -18,6 +18,7 @@ final class LoopContextFitterShaver {
     private LoopContextFitterShaver() {
     }
 
+    // 在条件仍未满足时循环兜底瘦身：优先掐短最长消息，实在缩不动了再淘汰最早已观察图片
     static void shaveWhile(List<Message> messages, int observedThroughIndex, BooleanSupplier unmet) {
         int guard = MAX_SHAVE_ITERATIONS;
         while (guard-- > 0 && unmet.getAsBoolean()) {
@@ -43,6 +44,8 @@ final class LoopContextFitterShaver {
             if (index < 0) {
                 return false;
             }
+
+            // 每次目标砍半（保底 400 字）；含元数据块的交接消息交由专用 shaver，避免把 JSON 标签劈破
             Message message = messages.get(index);
             String content = message.content();
             int keep = Math.max(MIN_SHAVE_LENGTH, content.length() / 2);
@@ -57,6 +60,8 @@ final class LoopContextFitterShaver {
                 replacement = head + tail >= content.length() - MIN_SHAVE_SAVING ? null
                     : content.substring(0, head) + "\n[中间已截断以留出上下文]\n" + content.substring(content.length() - tail);
             }
+
+            // 省不下足够字符就记入 skipped 换下一长消息；成功替换立刻返回，让外层重算预算
             if (replacement == null) {
                 skipped[index] = true;
                 continue;

@@ -28,6 +28,7 @@ public final class Frontmatter {
      * 去掉 BOM，要求首行是 {@code ---} 且存在结束分隔符；label 用于错误信息
      */
     public static Split split(String text, String label) {
+        // 先剥掉 Windows 编辑器可能带上的 UTF-8 BOM，再检查首行是不是 ---
         String normalized = text == null ? "" : text;
         if (normalized.startsWith("\ufeff")) {
             normalized = normalized.substring(1);
@@ -36,6 +37,7 @@ public final class Frontmatter {
         Checks.isTrue(!lines.isEmpty() && "---".equals(lines.getFirst().strip()),
                 label + " 必须以 --- 开头声明 frontmatter");
 
+        // 向下找配对的结束 ---，切出中间 YAML 头部行和后面的正文
         int end = -1;
         for (int i = 1; i < lines.size(); i++) {
             if ("---".equals(lines.get(i).strip())) {

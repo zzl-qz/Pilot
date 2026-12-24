@@ -74,7 +74,11 @@ class AgentLoopToolCoordinator {
         return null;
     }
 
+    /**
+     * 组装单步工具批执行器：把结果记账、插话合并、图片刷出、并行安全策略与取消回调绑定进去
+     */
     private ToolTurn createToolTurn(LoopContext context, RepeatState repeatState) {
+        // 绑定主线程回调：每条工具结果如何落账、遇到用户插话怎么合、整批完事怎么刷图和查空转
         ToolTurn.Callbacks callbacks = new ToolTurn.Callbacks(
             (call, outcome) -> outcomeRecorder.recordToolOutcome(call, outcome, context.changedFiles(),
                 context.checks(), context.messages()),
@@ -84,6 +88,8 @@ class AgentLoopToolCoordinator {
                 outcomeRecorder.stopIfObservationWentIdle(outcomes, context);
             }, repeatState::reset,
             () -> contextSupport.stopForCancellation(context.messages(), context.events()));
+
+        // 再配上并行判定策略（只读并行安全、写操作按不交路径放行），交给 ToolTurn 驱动
         ToolTurn.ParallelPolicy parallelPolicy = new ToolTurn.ParallelPolicy(
             state.getPermissionGate().supportsParallelPrecheck(), this::parallelSafe, this::parallelWriteTargets,
             state.getParallelWorkerScope());
@@ -93,6 +99,9 @@ class AgentLoopToolCoordinator {
             context);
     }
 
+    /**
+     * 核对相同调用重复次数：连续报错严格按阈值熔断，只读重复放宽下限避免排查时误杀
+     */
     private boolean checkRepeatState(List<ToolCall> calls, String signature, boolean awaitingDynamicObservation,
         List<ToolExecutor.Outcome> outcomes, LoopContext context, RepeatState repeatState) {
         if (awaitingDynamicObservation) {
@@ -120,6 +129,9 @@ class AgentLoopToolCoordinator {
         return true;
     }
 
+    /**
+     * 观察后台任务轮询是否陷入无变化空转：先给温和提示，超限则暂停高频轮询让用户或稍后再查
+     */
     private static void checkDynamicPolls(DynamicPollTracker dynamicPolls, String signature, List<ToolCall> calls,
         List<ToolExecutor.Outcome> outcomes, LoopContext context) {
         DynamicPollTracker.Decision decision = dynamicPolls.observe(signature, calls, outcomes);
@@ -132,6 +144,9 @@ class AgentLoopToolCoordinator {
             "后台任务连续 " + decision.unchangedCount() + " 次有界观察都没有新状态，已暂停高频轮询；稍后使用原 taskId 继续查询，观察状态或日志是否发生变化。"));
     }
 
+    /**
+     * 把本批验证结果喂给防验证死循环追踪器：触发熔断直接停机，触发提醒就切回规划模型并塞纠偏提示
+     */
     private void checkVerificationLoop(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes, long batchElapsedMs,
         LoopContext context) {
         VerificationLoopTracker.Decision decision =
@@ -144,6 +159,9 @@ class AgentLoopToolCoordinator {
         context.events().accept(new RunContinued(1, 1, decision.eventReason()));
     }
 
+    /**
+     * 检查本批有没有撞上 OS 沙箱短路拦截，撞上了立刻提醒模型换参数或改缓存目录，别硬着头皮重跑
+     */
     private static void checkSandboxDenialShortCircuit(List<ToolExecutor.Outcome> outcomes, LoopContext context) {
         if (outcomes == null) {
             return;
@@ -157,6 +175,9 @@ class AgentLoopToolCoordinator {
         }
     }
 
+    /**
+     * 喂给同错连败熔断器：同一报错连撞多次就拉响警报并切回规划模型，suppressReminder 防同轮重复刷屏
+     */
     private void checkFailureCircuitBreaker(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes,
         LoopContext context, boolean suppressReminder) {
         var alert = state.getFailureCircuitBreaker().observeBatch(calls, outcomes);
@@ -171,6 +192,9 @@ class AgentLoopToolCoordinator {
         context.events().accept(new RunContinued(1, 1, "同一错误连续失败 " + strike.count() + " 次，停止重复修改并重读原始错误"));
     }
 
+    /**
+     * 判断工具是否声明可并行且已过权限预检（无需弹窗审批）
+     */
     private boolean parallelSafe(ToolCall call) {
         return state.getTools().find(call.name())
             .map(tool -> tool.parallelSafe(call.args()) && state.getPermissionGate().check(call, tool).isAllowed())
@@ -185,6 +209,7 @@ class AgentLoopToolCoordinator {
             return Set.of();
         }
         return state.getTools().find(call.name()).map(tool -> {
+            // 任何需要人工确认、硬阻断或沙箱外不可逆写入的调用，统统退回串行保安全
             if (tool.hardBlocked(call.args()) || tool.confirm(call.args())) {
                 return Set.<String>of();
             }
@@ -192,6 +217,8 @@ class AgentLoopToolCoordinator {
             if (!permission.isAllowed() || permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
                 return Set.<String>of();
             }
+
+            // 收集所有写入路径；只要有一条路径解析不出或为空就整体放弃并行，免得并发写花同一个文件
             List<String> targets = tool.writtenPaths(call.args());
             if (targets == null || targets.isEmpty()) {
                 return Set.<String>of();
@@ -211,6 +238,7 @@ class AgentLoopToolCoordinator {
      * 编码中途按冷却策略运行一次本地编译/类型诊断，尽早暴露语法与类型错误
      */
     private void runMidCodingCheckpointIfDue(LoopContext context) {
+        // 先看工作流是否开了且到了检查点时机；重型构建项目（Maven/Gradle/Cargo）走更长冷却防拖慢节奏
         WorkflowGuard workflowGuard = state.getWorkflowGuard();
         Path workspace = state.getQualityWorkspace();
         if (!workflowGuard.enabled() || workspace == null || state.getCancellation().cancelled()
@@ -222,6 +250,8 @@ class AgentLoopToolCoordinator {
         if (!workflowGuard.consumeMidCodingCheckpointDue(cooldownMs, WorkflowGuard.RECENT_VERIFICATION_AVOIDANCE_MS)) {
             return;
         }
+
+        // 跑一次本地诊断：真查出报错才截断到 1200 字塞进下一轮引导，没装工具或出错静默跳过
         try {
             LocalCodeChecker checker = LocalCodeChecker.installed(workspace);
             if (!checker.available()) {
@@ -241,10 +271,14 @@ class AgentLoopToolCoordinator {
         }
     }
 
+    /**
+     * 识别 Maven/Gradle/Cargo 等编译较重的项目或对应源码后缀，用来拉长中途诊断冷却时间
+     */
     private static boolean isHeavyBuildWorkspace(Path workspace, String target) {
         if (workspace == null) {
             return false;
         }
+        // 根目录存在重型构建描述文件，直接算重型项目
         if (Files.isRegularFile(workspace.resolve("pom.xml")) || Files.isRegularFile(workspace.resolve("Cargo.toml"))
             || Files.isRegularFile(workspace.resolve("build.gradle"))
             || Files.isRegularFile(workspace.resolve("build.gradle.kts"))
@@ -252,6 +286,7 @@ class AgentLoopToolCoordinator {
             || Files.isRegularFile(workspace.resolve("settings.gradle.kts"))) {
             return true;
         }
+        // 子模块目录没放构建文件时，退而看最近改的文件扩展名
         if (target == null || target.isBlank()) {
             return false;
         }
@@ -259,6 +294,9 @@ class AgentLoopToolCoordinator {
         return lower.endsWith(".java") || lower.endsWith(".kt") || lower.endsWith(".kts") || lower.endsWith(".rs");
     }
 
+    /**
+     * 从本轮改过的文件里挑出最后一个需要编译/类型检查的源码路径作为诊断焦点
+     */
     private static String latestVerifiableChangedFile(Set<String> changedFiles) {
         if (changedFiles == null || changedFiles.isEmpty()) {
             return null;

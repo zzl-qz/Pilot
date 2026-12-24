@@ -97,6 +97,9 @@ class AgentLoopRunner {
         return loop(messages, events, checkpoint);
     }
 
+    /**
+     * 主循环外壳：装配本轮瞬态组件、跑入口钩子和步进循环，并兜底处理停机异常与退出清理
+     */
     private AgentLoop.Result loop(List<Message> messages, Consumer<SessionEvent> events,
         Consumer<List<Message>> checkpoint) {
         // 先包装事件消费者，保证工具与结束事件按消息块装配顺序发出
@@ -136,6 +139,9 @@ class AgentLoopRunner {
         }
     }
 
+    /**
+     * 按步数上限循环推进；走到上限仍未交卷就保留历史并走阶段总结收尾
+     */
     private AgentLoop.Result runSteps(AgentLoop.Config config, LoopContext context, LoopUsageTracker usage,
         RepeatState repeatState, DynamicPollTracker dynamicPolls) {
         int[] outputLimitStreak = {0};
@@ -150,6 +156,9 @@ class AgentLoopRunner {
             "已达到本轮步数上限 " + config.maxSteps() + "，历史已保留，可以继续执行。", true);
     }
 
+    /**
+     * 执行单步主流程：步前预算与插话准备 -> 调模型 -> 响应后插话/截断分流 -> 交卷或工具批调度
+     */
     private AgentLoop.Result executeStep(int step, LoopContext context, LoopUsageTracker usage,
         RepeatState repeatState, DynamicPollTracker dynamicPolls, int[] outputLimitStreak) {
         List<Message> messages = context.messages();
@@ -197,8 +206,11 @@ class AgentLoopRunner {
     private AgentLoop.Result fireEntryHooks(List<Message> messages, LoopContext context, LoopUsageTracker usage) {
         Hooks hooks = state.getHooks();
         Consumer<SessionEvent> events = context.events();
+        // 先跑会话级启动钩子，再看有没有配用户提交钩子
         fireSessionStartHook(hooks, messages, context, events);
         if (!hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) return null;
+
+        // 取出最后一条真实用户输入交给 UserPromptSubmit 钩子，被拦直接走失败收尾
         int lastUserIdx = Message.lastRealUserTurnIndex(messages);
         String promptText = lastUserIdx >= 0 ? messages.get(lastUserIdx).content() : "";
         Hooks.Result submitHook = state.fireLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt",
@@ -207,6 +219,8 @@ class AgentLoopRunner {
             return contextSupport.finalizeFailure(context, usage, RunFailureCode.HOOK_BLOCKED.name(),
                 "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), true);
         }
+
+        // 没拦住但钩子返回了附加上下文或输出，就塞进本轮运行引导给模型参考
         if (!submitHook.additionalContext().isBlank()) {
             context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.additionalContext());
         } else if (!submitHook.output().isBlank()) {
@@ -215,6 +229,9 @@ class AgentLoopRunner {
         return null;
     }
 
+    /**
+     * 新会话刚开始时（消息数 <= 3，即刚放入 system + 首批用户消息）跑一次 SessionStart 钩子
+     */
     private void fireSessionStartHook(Hooks hooks, List<Message> messages, LoopContext context,
         Consumer<SessionEvent> events) {
         if (!hooks.hasHooks(Hooks.Event.SESSION_START) || messages.size() > 3) return;
@@ -225,6 +242,9 @@ class AgentLoopRunner {
         if (!startContext.isBlank()) context.runtimeGuidance().add("[SessionStart]\n" + startContext);
     }
 
+    /**
+     * 拦截风控过滤或异常中断的模型响应，避免把半截废话当正常回复往下走
+     */
     private static void requireValidFinishReason(ModelResponse response) {
         ModelResponse.FinishReason reason = response.finishReason();
         Checks.isTrue(

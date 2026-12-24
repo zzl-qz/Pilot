@@ -215,10 +215,12 @@ public class ToolExecutor {
         Checks.isNotNull(events, "events 不能为空");
         Checks.isNotNull(beforeStart, "beforeStart 不能为空");
 
+        // 先广播 ToolStarted 并打点计时，确保前端卡片先挂出来
         String argsSummary = summarizeArgs(call);
         events.accept(new ToolStarted(call.callId(), call.name(), argsSummary));
         long startedAt = System.nanoTime();
 
+        // 命中延迟加载工具就按需激活，再依次走前置派发与后置收尾
         tools.enableIfDeferred(call.name());
         Optional<Tool> tool = tools.find(call.name());
         Invocation invocation = new Invocation(argsSummary);
@@ -242,6 +244,7 @@ public class ToolExecutor {
         return approvalGate.runLifecycleHook(event, target, payload, events, guard, nonInteractive);
     }
 
+    // 依次过工具可用性、工作流阶段门、沙箱拒绝短路、幂等账本重放，最后才进权限审批与钩子执行
     private ToolResult dispatch(ToolCall call, Optional<Tool> tool, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, Invocation invocation, boolean verification) {
         Availability availability = tool.map(ToolRegistry::available).orElse(Availability.ready());
@@ -285,6 +288,7 @@ public class ToolExecutor {
                 verification));
     }
 
+    // 权限审批放行后先跑 PreToolUse 钩子；若钩子改了参数要复核权限再真正调工具
     private ToolResult invokeAfterHooks(ToolCall call, Tool tool, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, AtomicBoolean userApproved, Invocation invocation, boolean verification) {
         Result pre = approvalGate.runToolHooks(Hooks.Event.PRE_TOOL_USE, call, null, false, events, beforeStart);
@@ -311,6 +315,7 @@ public class ToolExecutor {
                 argsRewritten, events, beforeStart, userApproved, invoke);
     }
 
+    // 工具跑完后的统一收口：拼接前后置钩子反馈、提取失败摘要与编辑提示、更新沙箱缓存、写追踪与归档并广播 ToolCompleted
     private Outcome finishInvocation(ToolCall call, Optional<Tool> tool, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, Invocation invocation, ToolResult execution, long startedAt) {
         ToolCallJournal.Recorded replayed = invocation.getReplayed();
@@ -361,10 +366,11 @@ public class ToolExecutor {
         return new Outcome(call.name(), result, changedPaths, checks, status, images, failureDigest, failureSignature);
     }
 
+    // 承载 PreToolUse 钩子改写参数后的结果（要么放行新调用，要么直接拦截报错）
     private static class HookRewrite {
 
-        private final ToolCall call;
-        private final ToolResult rejection;
+        private final ToolCall call; // 合并 updatedInput 后的最终调用
+        private final ToolResult rejection; // 非空表示钩子改参触发了门禁拒绝
 
         private HookRewrite(ToolCall call, ToolResult rejection) {
             this.call = call;
@@ -372,6 +378,7 @@ public class ToolExecutor {
         }
     }
 
+    // 合并 PreToolUse 钩子返回的参数补丁，并防住三类越权：改坏验证命令、绕过工作流门、篡改高危确认参数
     private HookRewrite applyHookUpdatedInput(ToolCall call, Tool tool, Map<String, Object> updatedInput,
         AtomicBoolean userApproved, boolean verification) {
         if (updatedInput.isEmpty()) return new HookRewrite(call, null);
@@ -394,6 +401,7 @@ public class ToolExecutor {
         return new HookRewrite(effectiveCall, null);
     }
 
+    // 补记写文件工具声明的改动路径、命令类工具产出的检查行，并对非沙箱原因的命令失败提取失败摘要
     private VerificationFailureExtractor.FailureDigest recordToolArtifacts(ToolCall call, Optional<Tool> tool,
         String result, String primaryResult, String nativeCheck, boolean commandFailed, long startedAt,
         List<String> changedPaths, List<String> checks) {
@@ -409,19 +417,23 @@ public class ToolExecutor {
         return extracted.hasDetails() ? extracted : null;
     }
 
+    // 拼出当前所有可用工具名列表，方便报错提示模型改用合法工具
     private String availableNames() {
         List<String> names = tools.availableTools().stream().map(Tool::name).toList();
         return names.isEmpty() ? "(无)" : String.join(", ", names);
     }
 
+    // 生成发往事件流的简短参数摘要：ask_user 按前端约定格式编码，其余优先摘 path/pattern 并截到 120 字
     private static String summarizeArgs(ToolCall call) {
         Map<String, Object> args = call.args() == null ? Map.of() : call.args();
+        // ask_user 要把问题和选项按特殊分隔符拼出来，前端靠它直接渲染提问卡片
         if (ToolNames.ASK_USER.equals(call.name())) {
             Object options = args.get("options");
             String joined = options instanceof List<?> list
                 ? list.stream().map(String::valueOf).collect(Collectors.joining("\u001f")) : "";
             return "ASK\n" + args.getOrDefault("question", "") + "\n" + joined;
         }
+        // 文件和检索工具优先突出 path/pattern，找不到再退回按 key 排序的规范串
         for (String key : List.of("path", "pattern")) {
             Object value = args.get(key);
             if (value != null) {
@@ -431,6 +443,7 @@ public class ToolExecutor {
         return Texts.oneLine(canonical(args), 120);
     }
 
+    // 把嵌套 Map/List 按 key 字典序序列化，保证同样参数每次展示出来的摘要顺序稳定
     private static String canonical(Object value) {
         if (value instanceof Map<?, ?> map) {
             return map.entrySet().stream().sorted(Comparator.comparing(entry -> String.valueOf(entry.getKey())))

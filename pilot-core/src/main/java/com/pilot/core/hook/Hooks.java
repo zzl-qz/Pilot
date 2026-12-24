@@ -22,6 +22,9 @@ public class Hooks {
 
     public static final int VETO_EXIT_CODE = 2; // 显式否决退出码，无论是否声明 blockOnFailure 均强制阻断
 
+    /**
+     * 钩子生命周期事件枚举，名称同时兼容大驼峰协议名与下划线枚举名
+     */
     public enum Event {
         PRE_TOOL_USE("PreToolUse"), POST_TOOL_USE("PostToolUse"), POST_TOOL_USE_FAILURE("PostToolUseFailure"),
         USER_PROMPT_SUBMIT("UserPromptSubmit"), STOP("Stop"), PRE_COMPACT("PreCompact"), SESSION_START("SessionStart"),
@@ -38,6 +41,9 @@ public class Hooks {
             return wireName;
         }
 
+        /**
+         * 忽略大小写与下划线解析事件名，不认识的配置键返回 null
+         */
         public static Event parse(String value) {
             if (value == null) {
                 return null;
@@ -255,17 +261,25 @@ public class Hooks {
         return run(event, toolName, command -> new CommandResult("ERROR: 钩子缺少受控执行上下文，未执行", false, false));
     }
 
+    /**
+     * 依次执行命中当前事件与工具名的所有钩子，汇总输出、附加上下文和入参改写；遇到阻断立刻短路返回
+     */
     public Result run(Event event, String toolName, Runner runner) {
+        // 先按事件和 matcher 筛出命中的钩子，没命中直接返回空结果
         List<Command> matched = specs.getOrDefault(event, List.of()).stream()
                 .filter(command -> command.spec().matches(toolName)).toList();
         if (matched.isEmpty()) {
             return Result.NONE;
         }
+
+        // 只有前置或关口类事件支持阻断主流程；事后通知类事件只收集输出不拦路
         StringBuilder out = new StringBuilder();
         StringBuilder extraContext = new StringBuilder();
         Map<String, Object> updatedInput = new LinkedHashMap<>();
         boolean canBlockEvent = event == Event.PRE_TOOL_USE || event == Event.USER_PROMPT_SUBMIT
                 || event == Event.STOP || event == Event.SUBAGENT_START;
+
+        // 顺序逐条跑：先过只读/信任守卫，再跑真实命令并解析退出码 2 否决与 JSON 决策
         for (Command command : matched) {
             String guardDenial = checkExecutionGuard(event, toolName, command);
             CommandResult result =
@@ -274,8 +288,11 @@ public class Hooks {
             Decision decision = result.executed() && (result.ok() || vetoByExitCode)
                     ? HookDecisionParser.parse(result.rawStdout())
                     : Decision.NONE;
+            // PreToolUse 如果钩子本身没执行成（被守卫拦截或审批拒绝），必须保守阻断该工具调用
             boolean blocking = (event == Event.PRE_TOOL_USE && !result.executed()) || (canBlockEvent
                     && (vetoByExitCode || (command.spec().blockOnFailure() && !result.ok()) || decision.blocks()));
+
+            // 汇总附加注入上下文、PreToolUse 入参改写和展示文案
             if (!decision.additionalContext().isBlank()) {
                 HookDecisionParser.appendLine(extraContext, decision.additionalContext());
             }
@@ -286,6 +303,8 @@ public class Hooks {
             if (displayText != null && !displayText.isBlank()) {
                 HookDecisionParser.appendLine(out, displayText);
             }
+
+            // 只要有一条钩子判阻断，立刻短路不再跑后面的钩子
             if (blocking) {
                 return new Result(HookDecisionParser.clip(out.toString()), true,
                         HookDecisionParser.clip(extraContext.toString()), updatedInput);
@@ -295,6 +314,9 @@ public class Hooks {
                 HookDecisionParser.clip(extraContext.toString()), updatedInput);
     }
 
+    /**
+     * 钩子执行前的双重安全守卫：先查只读模式边界，再查工作区指纹信任
+     */
     private String checkExecutionGuard(Event event, String toolName, Command command) {
         String sourceName = command.source() == null ? "unknown" : String.valueOf(command.source().getFileName());
         String readOnlyDenial = checkReadOnlyGuard(event, toolName, command, sourceName);
@@ -302,6 +324,9 @@ public class Hooks {
         return checkWorkspaceTrustGuard(event, toolName, command, sourceName);
     }
 
+    /**
+     * 只读模式守卫：拦掉全部工作区钩子以及未通过安全白名单校验的用户级钩子
+     */
     private String checkReadOnlyGuard(Event event, String toolName, Command command, String sourceName) {
         if (permissionMode != PermissionMode.READ_ONLY) return null;
         if (command.requiresTrust()) {
@@ -317,13 +342,21 @@ public class Hooks {
                 + "），需显式声明 readOnly=true 并通过只读安全校验";
     }
 
+    /**
+     * 工作区钩子信任守卫：工作区明确不受信任或指纹不在信任库里时，直接拦截并记审计日志
+     */
     private String checkWorkspaceTrustGuard(Event event, String toolName, Command command, String sourceName) {
+        // 用户级/插件级钩子不走工作区信任校验
         if (!command.requiresTrust()) return null;
+
+        // 显式标了不信任整个工作区，直接全部拦截
         if (Boolean.FALSE.equals(workspaceTrusted)) {
             log.warn("AUDIT workspace hook skipped (untrusted workspace): event={}, tool={}, source={}",
                     event.wireName(), toolName, command.source());
             return "ERROR: [AUDIT] 未受信任工作区禁止执行项目钩子（" + sourceName + "），请先显式信任工作区";
         }
+
+        // 未配信任库（走交互审批）、已整仓信任或指纹已登记的放行，否则拦下
         if (trustStore == null || Boolean.TRUE.equals(workspaceTrusted)
                 || trustStore.isTrusted(command.workspace(), command.fingerprint())) {
             return null;

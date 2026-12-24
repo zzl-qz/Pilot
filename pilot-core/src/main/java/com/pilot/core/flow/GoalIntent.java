@@ -82,6 +82,9 @@ public final class GoalIntent {
     private GoalIntent() {
     }
 
+    /**
+     * 判断用户原话有没有明说“这轮只看不改”，防止后续流程误开写权限
+     */
     public static boolean isExplicitReadOnly(String goal) {
         if (goal == null || goal.isBlank()) {
             return false;
@@ -90,9 +93,13 @@ public final class GoalIntent {
         if (EXPLICIT_READ_ONLY_HINTS.stream().anyMatch(lower::contains)) {
             return true;
         }
+        // “不动手”要排除反问催促（如“为什么不动手”“别光说不动手”），免得把催着改代码的句子误判成只读
         return goal.contains("不动手") && !NEGATED_NO_ACTION_CN.matcher(goal).find();
     }
 
+    /**
+     * 判断句子里有没有明显的调研/分析类措辞
+     */
     public static boolean looksLikeResearch(String goal) {
         if (goal == null || goal.isBlank()) {
             return false;
@@ -113,35 +120,48 @@ public final class GoalIntent {
         return SYMPTOM_HINTS.stream().anyMatch(lower::contains) || SYMPTOM_HINTS_EN.matcher(goal).find();
     }
 
+    /**
+     * 判断原话里是否带有明确的修改/实现动作词，同时过滤掉问原理或否定句里的伪动作词
+     */
     public static boolean hasActionVerb(String goal) {
         if (goal == null || goal.isBlank()) {
             return false;
         }
+        // 先抹掉“为什么没有修复”“怎么实现”“解决方案”这类非祈使短语，防止误命中动作词
         String strippedCn = NON_IMPERATIVE_ACTION_CN.matcher(goal).replaceAll(" ");
         if (ACTION_HINTS.stream().anyMatch(strippedCn::contains) || ACTION_MASK_CN.matcher(strippedCn).find()) {
             return true;
         }
+        // 纯英文 why/how 问句且后面没跟祈使动作的，不算要动手改代码
         if (PURE_INTERROGATIVE_EN.matcher(goal).matches() && !IMPERATIVE_FOLLOWUP_EN.matcher(goal).find()) {
             return false;
         }
         return ACTION_HINTS_EN.matcher(goal).find();
     }
 
+    /**
+     * 判断是不是要真正动手改代码：既要有动作词，又不能被显式只读或纯咨询语气拦下
+     */
     public static boolean looksLikeAction(String goal) {
         if (isExplicitReadOnly(goal) || !hasActionVerb(goal)) {
             return false;
         }
         String lower = goal.toLowerCase(Locale.ROOT);
+        // 只要明确点到了代码/接口/报错等工程对象，直接算动手任务
         boolean codeTarget = CODE_HINTS.stream().anyMatch(lower::contains)
                 || CODE_HINTS_EN.stream().anyMatch(lower::contains);
         if (codeTarget) {
             return true;
         }
+        // 没点具体代码对象时，如果语气偏向“给个建议/评估一下”，就先当咨询不当动手
         boolean consult = CONSULT_HINTS.stream().anyMatch(goal::contains)
                 || CONSULT_HINTS_EN.stream().anyMatch(lower::contains);
         return !consult;
     }
 
+    /**
+     * 综合判断本轮是否属于纯只读调研：明说只读直接认，带改动动作或报故障现象的不能算纯调研
+     */
     public static boolean isResearchOnly(String goal) {
         if (isExplicitReadOnly(goal)) {
             return true;
@@ -165,6 +185,7 @@ public final class GoalIntent {
         if (!mentionsOps) {
             return false;
         }
+        // 如果同时提了报错、排查、为什么，说明是在查问题而不是单纯拉服务
         boolean diagnostic = DIAGNOSTIC_HINTS.stream().anyMatch(goal::contains)
                 || DIAGNOSTIC_HINTS_EN.stream().anyMatch(lower::contains);
         return !diagnostic;

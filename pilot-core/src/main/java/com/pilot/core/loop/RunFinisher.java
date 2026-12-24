@@ -84,6 +84,7 @@ class RunFinisher {
         LoopContext context) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
+        // 还可以继续补救：撤回刚写的草稿、把催办要求塞进运行引导后返回 null 让主循环跑下一轮
         if (!nudge.halt()) {
             rejectDraft.accept(events);
             context.runtimeGuidance().add(nudge.prompt());
@@ -91,6 +92,8 @@ class RunFinisher {
             checkpoint.accept(messages);
             return null;
         }
+
+        // 已触达停机条件：缺验证算部分交付（PARTIAL），真失败或规范拦截算阻断（BLOCKED）
         List<String> changed = List.copyOf(context.changedFiles());
         List<String> checksOut = List.copyOf(context.checks());
         RunOutcome outcome =
@@ -160,6 +163,9 @@ class RunFinisher {
             planSummary.plan());
     }
 
+    /**
+     * 把多条提示文案拼成 Markdown NOTE 引用块贴到正文末尾
+     */
     private static String appendNoteBlock(String content, List<String> lines) {
         StringBuilder out = new StringBuilder(content);
         out.append("\n\n> [!NOTE]");
@@ -169,6 +175,9 @@ class RunFinisher {
         return out.toString();
     }
 
+    /**
+     * 按停机原因给出前端展示的下一步快捷建议
+     */
     private static List<String> nextActionsFor(CompletionGate.HaltKind kind) {
         return switch (kind) {
             case VERIFICATION_MISSING -> List.of("运行构建或测试验证当前改动", "查看本轮差异");
@@ -178,12 +187,16 @@ class RunFinisher {
         };
     }
 
+    /**
+     * 停机时在正文末尾补一句通俗状态说明（正文自己已经交代过的就不重复补）
+     */
     private static String appendHaltSummary(String content, CompletionGate.HaltKind haltKind, RunOutcome outcome,
         String reason, List<String> changed, List<String> checks) {
         if (hasHaltNote(content, outcome)) {
             return content;
         }
         String line;
+        // 分三档措辞：缺验证走部分交付提醒、验证真挂了明确指出失败或语法错、其余走规范门禁提示
         if (outcome == RunOutcome.PARTIAL) {
             if (!changed.isEmpty() && !checks.isEmpty()) {
                 line = "本轮已改动 " + changed.size() + " 个文件，尚有检查步骤待确认，可展开下方检查记录或继续执行。";
@@ -212,6 +225,9 @@ class RunFinisher {
         return appendSingleLine(content, line);
     }
 
+    /**
+     * 计划里还有未完成或阻塞项时，在正文末尾补一句“部分交付”明细
+     */
     private static String appendPartialSummary(String content, PlanSummary planSummary) {
         if (content != null && content.contains("本轮为部分交付")) {
             return content;
@@ -227,6 +243,9 @@ class RunFinisher {
         return appendSingleLine(content, note.toString());
     }
 
+    /**
+     * 判断模型正文里是不是已经自己写过类似的未完成/失败声明，避免尾巴上叠罗汉
+     */
     private static boolean hasHaltNote(String content, RunOutcome outcome) {
         if (content == null || content.isBlank()) {
             return false;
@@ -241,11 +260,17 @@ class RunFinisher {
             || content.contains("已停止");
     }
 
+    /**
+     * 空行分隔后在正文末尾追加一行提示，原正文为空时直接返回该行
+     */
     private static String appendSingleLine(String content, String line) {
         String base = content == null ? "" : content;
         return base.isBlank() ? line : base.stripTrailing() + "\n\n" + line;
     }
 
+    /**
+     * 把多行失败原因压成单行，方便嵌进括号提示语
+     */
     private static String singleLineReason(String reason) {
         if (reason == null || reason.isBlank()) {
             return "";

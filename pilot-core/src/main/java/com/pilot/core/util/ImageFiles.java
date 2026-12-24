@@ -18,9 +18,9 @@ import java.util.ServiceLoader;
 @Slf4j
 public final class ImageFiles {
 
-    public static final int DEFAULT_MAX_DIMENSION = 2048;
-    public static final int DEFAULT_TARGET_BYTES = 2_000_000;
-    public static final int DEFAULT_HARD_LIMIT_BYTES = 4_500_000;
+    public static final int DEFAULT_MAX_DIMENSION = 2048; // 标准化输出默认最长边像素上限
+    public static final int DEFAULT_TARGET_BYTES = 2_000_000; // 常规压缩优先压到的目标字节数（约 2MB）
+    public static final int DEFAULT_HARD_LIMIT_BYTES = 4_500_000; // 单图绝不允许突破的硬体积上限（约 4.5MB）
 
     /**
      * 图片校验结果：合法性、真实 MIME、像素尺寸、是否需转码为 JPEG 以及失败原因
@@ -70,6 +70,9 @@ public final class ImageFiles {
         private NativeCodecHolder() {
         }
 
+        /**
+         * 通过 ServiceLoader 懒加载原生 SIMD 图片编解码器，没有或加载失败时静默退回纯 Java 实现
+         */
         private static NativeImageCodec discover() {
             try {
                 for (NativeImageCodec codec : ServiceLoader.load(NativeImageCodec.class)) {
@@ -99,6 +102,8 @@ public final class ImageFiles {
         if (path == null || !Files.isRegularFile(path)) {
             return Inspection.fail("图片文件不存在");
         }
+
+        // 先查磁盘文件大小挡掉空文件和超大文件，避免直接 readAllBytes 把大文件全读进堆内存
         try {
             long size = Files.size(path);
             if (size <= 0) {
@@ -150,6 +155,9 @@ public final class ImageFiles {
         return ImageTranscoder.normalizeDecoded(rawBytes, info, maxDim, target, hard);
     }
 
+    /**
+     * 尝试走原生编解码器标准化；TIFF 跳过原生层，原生报错时除 WebP 外直接透传失败防 ImageIO OOM
+     */
     private static Normalization tryNormalizeNative(byte[] rawBytes, int maxDim, int target, int hard) {
         NativeImageCodec nativeCodec = NativeCodecHolder.INSTANCE;
         if (nativeCodec == null || ImageHeaders.hasTiffMagic(rawBytes)) return null;
@@ -164,6 +172,7 @@ public final class ImageFiles {
      * 将文件名扩展名替换为标准化后的目标扩展名（仅替换最后一段不超过 10 字符的扩展名）
      */
     public static String replaceExtension(String fileName, String extension) {
+        // 规范化目标扩展名，去掉前导点号；没传扩展名就原样返回
         String ext = extension == null ? "" : extension.strip();
         if (ext.startsWith(".")) {
             ext = ext.substring(1);
@@ -171,6 +180,8 @@ public final class ImageFiles {
         if (ext.isEmpty()) {
             return fileName == null ? "" : fileName;
         }
+
+        // 只替换文件名里长度 <= 10 的末段扩展名，防止把带点的版本号或长句误截断
         String base = fileName == null || fileName.isBlank() ? "image" : fileName;
         int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
         int dot = base.lastIndexOf('.');

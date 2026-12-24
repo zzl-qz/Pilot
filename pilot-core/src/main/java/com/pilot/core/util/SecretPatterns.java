@@ -7,8 +7,8 @@ import java.util.regex.Pattern;
  */
 final class SecretPatterns {
 
-    static final String MASK = "***";
-    static final String REDACTED_KEY_PLACEHOLDER = "[REDACTED_PRIVATE_KEY]";
+    static final String MASK = "***"; // 通用密钥脱敏掩码
+    static final String REDACTED_KEY_PLACEHOLDER = "[REDACTED_PRIVATE_KEY]"; // PEM 私钥块整体脱敏占位符
 
     // 私钥块与 IM Webhook 地址
     static final Pattern PEM_PRIVATE_KEY = Pattern.compile(

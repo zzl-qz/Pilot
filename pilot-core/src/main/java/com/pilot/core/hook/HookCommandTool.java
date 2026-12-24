@@ -71,6 +71,9 @@ public class HookCommandTool implements Tool {
         return Hooks.isAllowedInReadOnly(command);
     }
 
+    /**
+     * 判断本次钩子执行前是否需要弹窗审批：用户级免审，工作区级查指纹信任库，没信任过就必须审
+     */
     @Override
     public boolean confirm(Map<String, Object> args) {
         if (!command.requiresTrust()) {
@@ -84,6 +87,9 @@ public class HookCommandTool implements Tool {
         return confirm(args);
     }
 
+    /**
+     * 拼出给用户看的审批说明，明确标出来源、触发事件、指纹和实际要跑的命令
+     */
     @Override
     public String approvalDescription(Map<String, Object> args) {
         return "配置钩子将执行 shell 命令。本次确认只适用于此命令：\n来源=" + command.source() + "\n工作区=" + command.workspace() + "\n触发="
@@ -91,12 +97,18 @@ public class HookCommandTool implements Tool {
                 + command.spec().command();
     }
 
+    /**
+     * 把钩子指纹与工作区绑定到审批上下文，供审批通过后写入指纹信任库
+     */
     @Override
     public Map<String, Object> approvalBinding(Map<String, Object> args) {
         return Map.of("hookFingerprint", command.fingerprint(), "hookWorkspace", command.workspace().toString(),
                 "source", command.source().toString());
     }
 
+    /**
+     * 在权限、隔离和 OS 沙箱约束下实际跑这条钩子命令，并把结果缓存到 result 供调用方读取
+     */
     @Override
     public String execute(Map<String, Object> args) {
         // 只读模式下执行前二次守卫，阻断任何未通过只读校验的钩子命令
@@ -139,6 +151,7 @@ public class HookCommandTool implements Tool {
             request = applySandboxLaunch(request, sandbox);
         }
 
+        // 真正执行命令，finally 里务必清理沙箱临时目录免得泄露
         ExecutionResult executed;
         try {
             executed = selected.backend().run(request);
@@ -147,6 +160,8 @@ public class HookCommandTool implements Tool {
                 sandbox.cleanup();
             }
         }
+
+        // 整理输出文本并记下原始 stdout 与退出码，供后续 JSON 决策解析使用
         String rawStdout = executed.output() == null ? "" : executed.output().strip();
         String output = executed.ok() ? rawStdout : "ERROR: 钩子退出码 " + executed.exitCode()
                 + (executed.timedOut() ? "（超时）" : "") + "：" + executed.error() + "\n" + executed.output();
@@ -154,12 +169,18 @@ public class HookCommandTool implements Tool {
         return result.output();
     }
 
+    /**
+     * 按当前权限和钩子只读声明选定沙箱级别，并包一层 OS 级沙箱启动命令
+     */
     private OsSandbox.Launch wrapOsSandbox(ExecutionRequest request) {
         SandboxMode sandboxMode = (permissionMode == PermissionMode.READ_ONLY || readOnly())
                 ? SandboxMode.READ_ONLY : OsSandbox.currentMode();
         return OsSandbox.wrap(request.argv(), command.workspace(), List.of(), sandboxMode);
     }
 
+    /**
+     * 用沙箱改写后的命令行与隔离临时目录环境变量替换原执行请求
+     */
     private static ExecutionRequest applySandboxLaunch(ExecutionRequest request, OsSandbox.Launch sandbox) {
         Map<String, String> launchEnv = withSandboxTempEnv(request.env(), sandbox);
         return new ExecutionRequest(sandbox.command(), request.script(), request.workdir(),
@@ -167,6 +188,9 @@ public class HookCommandTool implements Tool {
                 request.dependencyCache(), request.stdin());
     }
 
+    /**
+     * 沙箱分配了独立临时目录时，同步覆盖 TMPDIR/TEMP/TMP 三个跨平台临时目录变量
+     */
     private static Map<String, String> withSandboxTempEnv(Map<String, String> baseEnv, OsSandbox.Launch sandbox) {
         if (sandbox.tempDir() == null) return baseEnv;
         Map<String, String> launchEnv = new LinkedHashMap<>(baseEnv);
@@ -177,11 +201,17 @@ public class HookCommandTool implements Tool {
         return launchEnv;
     }
 
+    /**
+     * 组装透传给钩子进程的 PILOT_* 环境变量（含工作区、触发工具与生命周期上下文）
+     */
     private Map<String, String> hookEnv(Map<String, Object> args) {
+        // 先塞基础工作区与钩子来源，即使没有触发参数也能定位上下文
         Map<String, String> env = new LinkedHashMap<>();
         env.put("PILOT_WORKSPACE", command.workspace().toString());
         env.put("PILOT_HOOK_SOURCE", command.source().toString());
         if (args == null) return env;
+
+        // 透传当前触发事件、工具名、调用 ID 和目标文件路径
         putIfPresent(env, "PILOT_HOOK_EVENT", args.get("event"));
         putIfPresent(env, "PILOT_TOOL_NAME", args.get("trigger_tool"));
         putIfPresent(env, "PILOT_TOOL_CALL_ID", args.get("trigger_call_id"));
@@ -189,6 +219,8 @@ public class HookCommandTool implements Tool {
         if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
             putIfPresent(env, "PILOT_TOOL_PATH", toolArgs.get("path"));
         }
+
+        // 若是会话/子代理/通知类生命周期钩子，再补齐对应 ID 环境变量
         if (!(args.get("lifecycle_payload") instanceof Map<?, ?> lifecycle)) return env;
         putIfPresent(env, "PILOT_SESSION_ID", lifecycle.get("session_id"));
         putIfPresent(env, "PILOT_RUN_ID", lifecycle.get("run_id"));
@@ -197,6 +229,9 @@ public class HookCommandTool implements Tool {
         return env;
     }
 
+    /**
+     * 把钩子事件上下文序列化成一行 JSON 喂给子进程 stdin（兼容 Claude Code 钩子协议）
+     */
     private String hookStdinJson(Map<String, Object> args) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("hook_event_name", args == null ? "" : String.valueOf(args.getOrDefault("event", "")));
@@ -211,8 +246,13 @@ public class HookCommandTool implements Tool {
         }
     }
 
+    /**
+     * 往 stdin JSON 里补充调用 ID、入参、截断后的响应和生命周期附加字段
+     */
     private static void populateStdinPayload(Map<String, Object> payload, Map<String, Object> args) {
         if (args == null) return;
+
+        // 填入工具调用标识与原始入参，供 Pre/PostToolUse 钩子做细粒度判断
         Object callId = args.get("trigger_call_id");
         if (callId != null && !callId.toString().isBlank()) {
             payload.put("tool_call_id", callId.toString());
@@ -220,12 +260,16 @@ public class HookCommandTool implements Tool {
         if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
             payload.put("tool_input", toolArgs);
         }
+
+        // 工具响应过长时截断，避免把超大输出直接灌进钩子进程 stdin 卡住管道
         Object response = args.get("trigger_response");
         if (response != null) {
             String text = response.toString();
             payload.put("tool_response", text.length() > MAX_STDIN_RESPONSE_CHARS
                     ? text.substring(0, MAX_STDIN_RESPONSE_CHARS) + "…" : text);
         }
+
+        // 透传失败标记与生命周期扩展字段
         Object isError = args.get("trigger_error");
         if (isError != null) {
             payload.put("is_error", Boolean.parseBoolean(isError.toString()));
@@ -233,6 +277,9 @@ public class HookCommandTool implements Tool {
         mergeLifecyclePayload(payload, args.get("lifecycle_payload"));
     }
 
+    /**
+     * 把生命周期扩展字段按 putIfAbsent 合入 payload，避免覆盖顶层标准字段
+     */
     private static void mergeLifecyclePayload(Map<String, Object> payload, Object raw) {
         if (!(raw instanceof Map<?, ?> extra)) return;
         for (Map.Entry<?, ?> entry : extra.entrySet()) {
@@ -241,6 +288,9 @@ public class HookCommandTool implements Tool {
         }
     }
 
+    /**
+     * 仅在值非空时写入环境变量，防止出现空串覆盖
+     */
     private static void putIfPresent(Map<String, String> env, String key, Object value) {
         if (value == null) return;
         String text = value.toString().strip();

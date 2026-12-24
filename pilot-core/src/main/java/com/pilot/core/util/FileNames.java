@@ -9,7 +9,7 @@ import java.util.Locale;
  */
 public final class FileNames {
 
-    private static final List<String> SCRATCH_SUFFIXES = List.of(".tmp", ".bak", ".orig", ".rej");
+    private static final List<String> SCRATCH_SUFFIXES = List.of(".tmp", ".bak", ".orig", ".rej"); // 常见临时/备份/冲突文件后缀
 
     private FileNames() {
     }
@@ -21,6 +21,8 @@ public final class FileNames {
         if (rawPath == null || rawPath.isBlank()) {
             return null;
         }
+
+        // 先统一成正斜杠并逐段排查隐藏暂存目录（如 .tmp / .scratch-xxx）
         String normalized = rawPath.strip().replace('\\', '/');
         String[] segments = normalized.split("/");
         if (segments.length == 0) {
@@ -32,6 +34,8 @@ public final class FileNames {
                 return lower;
             }
         }
+
+        // 目录段没命中时再看末段文件名是否带常见临时/备份后缀
         String lowerLeaf = segments[segments.length - 1].toLowerCase(Locale.ROOT);
         for (String suffix : SCRATCH_SUFFIXES) {
             if (lowerLeaf.endsWith(suffix)) {
@@ -41,6 +45,9 @@ public final class FileNames {
         return null;
     }
 
+    /**
+     * 判断单个路径段是不是隐藏的临时/暂存目录名
+     */
     private static boolean isScratchDirSegment(String lower) {
         if (!lower.startsWith(".")) {
             return false;
@@ -105,6 +112,9 @@ public final class FileNames {
         return dot > 0 ? base.substring(0, dot) : base;
     }
 
+    /**
+     * 找到文件名里扩展名点的下标；如果最后一个点落在目录名里（斜杠之前）就当没有扩展名
+     */
     private static int extensionDot(String filename) {
         int slash = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
         int dot = filename.lastIndexOf('.');

@@ -40,19 +40,25 @@ final class ContextPinsToolTracker {
     private ContextPinsToolTracker() {
     }
 
+    // 单条工具结果总入口：依次抽取归档引用、嵌套沙箱限制、技能激活，再按命令/非命令分流
     static void processToolResult(Message message, String text, ContextPinsState state,
         Function<String, Tool> lookup) {
+        // 先不管调用成没成功，把归档引用和嵌套沙箱限制先捞出来
         addReference(text, state.getReferences());
         boolean nestedSandbox = ToolResults.isNestedSandboxFailure(text);
         if (nestedSandbox) {
             addEnvironmentConstraint(text, state.getEnvConstraints());
         }
+
+        // use_skill 成功执行时把技能名钉进活跃列表
         ToolCall call = state.getCallsById().get(message.toolCallId());
         if (call != null && ToolNames.USE_SKILL.equals(call.name()) && call.args() != null
             && call.args().get("name") instanceof String skillName && !skillName.isBlank()
             && !ToolResults.isError(text) && !ToolResults.isSkipped(text)) {
             ContextPinsState.addBoundedSet(skillName.strip(), state.getSkills(), ContextPinsState.MAX_ACTIVE_SKILLS);
         }
+
+        // 找不到对应调用或本次被跳过就结束，其余按命令工具和文件/普通工具分别追踪
         if (call == null || ToolResults.isSkipped(text)) {
             return;
         }
@@ -63,6 +69,7 @@ final class ContextPinsToolTracker {
         processNonCommandToolResult(call, text, state, lookup);
     }
 
+    // 判断是否为 run_command / command_status / stop_command 三类命令工具
     static boolean commandTool(String name) {
         return ToolNames.RUN_COMMAND.equals(name) || ToolNames.COMMAND_STATUS.equals(name)
             || ToolNames.STOP_COMMAND.equals(name);
@@ -76,6 +83,8 @@ final class ContextPinsToolTracker {
         if (!commandTool(tool) || ToolResults.isSkipped(text)) {
             return "";
         }
+
+        // 从受保护的命令头解析退出码和状态：运行中或退出码为 0 的已完成命令都不算失败
         String normalized = ToolOutputPresenter.normalizeLineEndings(text);
         String header = commandHeader(normalized);
         Integer exit = extractExitCode(header);
@@ -84,6 +93,8 @@ final class ContextPinsToolTracker {
             || ((exit == null || exit == 0) && (status == null || "COMPLETED".equals(status)))) {
             return "";
         }
+
+        // 从输出正文里挑第一条有价值的报错诊断行拼在失败原因后面，跳过归档头和占位小标题
         String reason = exit == null || exit == 0 ? status : "exit " + exit;
         String body = normalized.substring(header.length()).stripLeading();
         int firstNewline = body.indexOf('\n');
@@ -125,6 +136,7 @@ final class ContextPinsToolTracker {
         return cut >= 0 ? normalized.substring(0, cut) : normalized;
     }
 
+    // 继承旧交接元数据里的验证检查项，按规范命令键归并防同命令重复占位
     static void inheritVerificationCheck(String raw, LinkedHashMap<String, String> checks) {
         String clean = Texts.oneLine(raw, MAX_VERIFICATION_CHECK_CHARS);
         if (clean.isEmpty()) {
@@ -137,9 +149,12 @@ final class ContextPinsToolTracker {
         }
     }
 
+    // 汇总多条检查记录得出整体状态：任一实时 FAIL 立即判 failed，其次 incomplete，有 PASS 才判 verified，全是旧记录则 stale
     static String verificationStatus(Collection<String> checks) {
         boolean anyPass = false;
         boolean incomplete = false;
+
+        // 优先级：FAIL > INCOMPLETE > PASS > STALE（过期记录不直接抬高成 verified）
         for (String check : checks) {
             if (check.startsWith("FAIL ")) {
                 return "failed";
@@ -157,6 +172,7 @@ final class ContextPinsToolTracker {
         return anyPass ? "verified" : "stale";
     }
 
+    // 处理命令类工具回执：维护后台任务表、记录合格验证命令结果，以及更新/自愈命令死路
     private static void processCommandToolResult(ToolCall call, String text, boolean nestedSandbox,
         ContextPinsState state) {
         String header = commandHeader(text);
@@ -210,6 +226,7 @@ final class ContextPinsToolTracker {
         ContextPinsDeadEnds.recordCommandFailure(call, rawCmd, text, header, exitCode, kind.qualifies(), state);
     }
 
+    // 同步活跃后台命令表：仍在跑的记下来，已结束或失败的删掉
     private static void updatePendingCommand(Matcher task, String status, String rawCmd, ContextPinsState state) {
         if (!task.find() || status == null) return;
         if (CommandTaskStatus.active(status)) {
@@ -220,9 +237,11 @@ final class ContextPinsToolTracker {
         state.getPendingCommands().remove(task.group(1));
     }
 
+    // 写入单条验证检查结果：测试命令退出码 0 时还要过一遍测试报告否决检查，且 INCOMPLETE 不覆盖已有 FAIL
     private static void recordVerificationCheck(VerificationCheck.Kind kind, String displayCmd, String cmdKey,
         String header, String text, Integer exitCode, String status, boolean passed, boolean untrackedVerify,
         ContextPinsState state) {
+        // 先算基础结论，测试类命令通过时再叠加测试报告否决（如跑了 0 个用例或报告里实际有挂）
         String outcome = verificationOutcome(text, exitCode, status, passed, untrackedVerify);
         String result = passed ? "PASS" : "FAIL";
         String veto = passed && kind == VerificationCheck.Kind.TEST ? testVeto(header, text) : "";
@@ -230,6 +249,8 @@ final class ContextPinsToolTracker {
             outcome = veto;
             result = "NO_TESTS".equals(veto) ? "INCOMPLETE" : "FAIL";
         }
+
+        // 失败条目顺手挂上归档定位符方便复查；如果之前已经是 FAIL，不让模糊的 INCOMPLETE 把它洗掉
         String entry = appendArchiveLocator(result + " [" + kind.name() + "] " + displayCmd + " → " + outcome, text,
             result);
         String previous = state.getVerificationChecks().get(cmdKey);
@@ -238,6 +259,7 @@ final class ContextPinsToolTracker {
         }
     }
 
+    // 给未通过的验证记录附上短归档定位号（长度够放才加，不把命令正文挤没）
     private static String appendArchiveLocator(String entry, String text, String result) {
         if ("PASS".equals(result)) return entry;
         String ref = ToolOutputArchiveReference.trailingReference(text);
@@ -248,8 +270,10 @@ final class ContextPinsToolTracker {
             ? entry + " [" + locator + "]" : entry;
     }
 
+    // 处理非命令工具回执：被拒/报错记死路，成功时自愈对应路径并把修改可验证代码前的旧验证标为过期
     private static void processNonCommandToolResult(ToolCall call, String text, ContextPinsState state,
         Function<String, Tool> lookup) {
+        // 权限拒绝或工具报错直接入死路黑名单，空返回忽略
         if (ToolResults.isDenied(text)) {
             ContextPinsDeadEnds.addDeadEnd(state.getDeadEnds(), "denied", ToolCallPaths.describe(call),
                 ContextPinsDeadEnds.briefReason(text));
@@ -262,6 +286,8 @@ final class ContextPinsToolTracker {
         if (text.isBlank()) {
             return;
         }
+
+        // 工具跑通后自愈不可用标记，再分别处理只读路径自愈与写入路径记账
         ContextPinsDeadEnds.healUnavailableTool(state, call.name());
         Set<String> read = new LinkedHashSet<>();
         Set<String> written = new LinkedHashSet<>();
@@ -273,12 +299,15 @@ final class ContextPinsToolTracker {
             state.getModifiedFiles().addLast(path);
             ContextPinsDeadEnds.healWritePathDeadEnds(state, path);
         }
+
+        // 只要动了可验证源码，之前的所有验证记录全部打上 STALE_ 过期戳，同时清掉旧的失败截断标记
         if (!written.isEmpty() && VerificationCheck.touchesVerifiableCode(written)) {
             markVerificationStale(state.getVerificationChecks());
             state.getTruncatedFields().remove("verification_state.failures");
         }
     }
 
+    // 给已有验证条目统一加 STALE_ 前缀（已有前缀的不重复叠写）
     private static void markVerificationStale(LinkedHashMap<String, String> checks) {
         for (Map.Entry<String, String> entry : checks.entrySet()) {
             String value = entry.getValue();
@@ -288,11 +317,13 @@ final class ContextPinsToolTracker {
         }
     }
 
+    // 把命令退出状态翻译成紧凑可读的验证结果短语（变更追踪不全、嵌套沙箱、非终态、退出码等）
     private static String verificationOutcome(String text, Integer exitCode, String status, boolean passed,
         boolean untrackedVerify) {
         if (passed) {
             return "exit 0";
         }
+        // 按明确性从高到低归因：先标特殊的框架/环境拦截，再报异常任务状态或退出码
         if (ToolResults.isChangeTrackingIncomplete(text) || untrackedVerify) {
             return "CHANGE_TRACKING_INCOMPLETE";
         }
@@ -308,6 +339,7 @@ final class ContextPinsToolTracker {
         return "ERROR";
     }
 
+    // 提取工具输出末尾的归档定位符并压入滑动集合
     private static void addReference(String text, LinkedHashSet<String> references) {
         String ref = ToolOutputArchiveReference.trailingReference(text);
         if (ref != null) {
@@ -315,6 +347,7 @@ final class ContextPinsToolTracker {
         }
     }
 
+    // 遇到嵌套 OS 沙箱报错时写一条环境限制提醒，防止压缩后再次尝试同类子沙箱命令
     private static void addEnvironmentConstraint(String text, LinkedHashSet<String> constraints) {
         String command = ContextPinsState.summarizeCommand(extractRawCommandLine(commandHeader(text)),
             ContextPinsState.MAX_COMMAND_CHARS);
@@ -324,7 +357,9 @@ final class ContextPinsToolTracker {
         ContextPinsState.addBoundedSet(entry, constraints, ContextPinsState.MAX_ENVIRONMENT_CONSTRAINTS);
     }
 
+    // 逐行从命令头里抽出 "命令: ..." 那一行并压成单行
     private static String extractRawCommandLine(String header) {
+        // 手动按换行切片扫描，避免整段正则切分或把输出正文里的伪造行算进来
         int start = 0;
         while (start <= header.length()) {
             int end = header.indexOf('\n', start);
@@ -340,6 +375,7 @@ final class ContextPinsToolTracker {
         return "";
     }
 
+    // 解析命令头里的整型退出码，缺失或格式异常返回 null
     private static Integer extractExitCode(String header) {
         Matcher matcher = EXIT_CODE_LINE.matcher(header);
         if (!matcher.find()) {
@@ -352,6 +388,7 @@ final class ContextPinsToolTracker {
         }
     }
 
+    // 解析命令头里的任务状态枚举名
     private static String extractStatus(String header) {
         Matcher matcher = STATUS_LINE.matcher(header);
         return matcher.find() ? matcher.group(1) : null;

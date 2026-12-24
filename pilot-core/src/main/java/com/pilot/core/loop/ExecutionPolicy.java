@@ -12,6 +12,7 @@ import com.pilot.core.message.ToolCall;
  */
 public interface ExecutionPolicy {
 
+    /** 每次发起主模型请求前触发，用于预算检查、阶段推进或抛出 Stop 终止运行 */
     void beforeRequest(List<Message> history);
 
     /**
@@ -22,9 +23,11 @@ public interface ExecutionPolicy {
         return null;
     }
 
+    /** 单个工具即将执行前的观测钩子 */
     default void beforeTool(ToolCall call) {
     }
 
+    /** 判断当前阶段是否放行该工具调用 */
     default boolean permits(ToolCall call) {
         return true;
     }
@@ -36,6 +39,7 @@ public interface ExecutionPolicy {
         return "当前执行阶段不允许这个工具调用。";
     }
 
+    /** 工具执行完毕后回传结果，供策略更新进度、验证记录或异常窗口 */
     default void observed(ToolCall call, ToolExecutor.Outcome outcome) {
     }
 
@@ -91,6 +95,7 @@ public interface ExecutionPolicy {
      */
     String review(List<Message> history, Set<String> changedFiles, List<String> checks);
 
+    /** 策略主动叫停执行循环时抛出的受控异常，携带标准化失败/停止码 */
     class Stop extends RuntimeException {
 
         private final String code; // 失败或停止状态码

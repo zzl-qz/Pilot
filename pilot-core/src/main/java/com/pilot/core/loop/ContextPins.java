@@ -31,6 +31,7 @@ final class ContextPins {
         return capture(messages, end, source, name -> null);
     }
 
+    /** 扫描 [1, end) 消息，确定性提取用户诉求、硬约束、工具改动、验证与死路并渲染元数据块 */
     static String capture(List<Message> messages, int end, String source, Function<String, Tool> toolLookup) {
         int safeEnd = messages == null ? 0 : Math.min(end, messages.size());
         if (safeEnd <= 1) {
@@ -50,6 +51,7 @@ final class ContextPins {
         return ContextPinsBudgetSlots.fromState(state, source, safeEnd - 1).rendered();
     }
 
+    // 处理 user 消息：旧交接消息走元数据继承，普通消息抓技能激活、原文诉求和硬约束
     private static void captureUserMessage(String text, ContextPinsState state) {
         if (isHandoff(text)) {
             ContextPinsExtractor.mergeHandoff(text, state);
@@ -61,12 +63,14 @@ final class ContextPins {
         ContextPinsExtractor.extractUserConstraints(text, state.getUserConstraints());
     }
 
+    // 按 callId 建索引，后面读到 tool 回执时才能反查当初调了哪个工具、传了什么参数
     private static void indexToolCalls(List<ToolCall> calls, ContextPinsState state) {
         for (ToolCall call : calls) {
             state.getCallsById().put(call.callId(), call);
         }
     }
 
+    // 判断是否为压缩交接或硬裁剪生成的占位消息（区分于真实用户输入）
     static boolean isHandoff(String text) {
         return text != null && (text.startsWith(HANDOFF_PREFIX) || text.startsWith(MANUAL_HANDOFF_PREFIX)
             || text.startsWith(DROPPED_PREFIX));
@@ -100,10 +104,14 @@ final class ContextPins {
         if (text == null || target == null) {
             return;
         }
+
+        // 先解析尾部 JSON 元数据块，找不到或格式不对直接退出
         JsonNode metadata = parsedMetadata(text);
         if (metadata == null || !metadata.path("modified_files").isArray()) {
             return;
         }
+
+        // 逐条校验路径合法性后再收进集合，防噪声文本混入文件清单
         for (JsonNode item : metadata.path("modified_files")) {
             String path = item.asString("").strip();
             if (ToolCallPaths.validTrackedPath(path)) {

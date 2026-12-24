@@ -77,6 +77,7 @@ class AgentLoopContextSupport {
      */
     LoopContext initLoopContext(List<Message> messages, Consumer<SessionEvent> events,
         Consumer<List<Message>> checkpoint) {
+        // 先把跨轮持久化下来的旧改动和旧检查基线灌进来，供完成门区分“以前就改过”和“本轮新改”
         LinkedHashSet<String> changedFiles = new LinkedHashSet<>();
         ArrayList<String> checks = new ArrayList<>();
         ExecutionPolicy executionPolicy = state.getExecutionPolicy();
@@ -85,6 +86,8 @@ class AgentLoopContextSupport {
             addNonBlank(executionPolicy.priorChecks(), checks);
             state.getCompletionGate().baseline(List.copyOf(checks));
         }
+
+        // 重置计划门禁并消费掉一次性开场引导（如续跑提示），免得下一轮重复塞
         state.getPlanGate().reset();
         state.getPlanGate().observeChangedFiles(changedFiles.size());
         RuntimeGuidance guidance = new RuntimeGuidance();
@@ -123,6 +126,7 @@ class AgentLoopContextSupport {
         if (input == null || !input.hasInput()) {
             return false;
         }
+        // 新指令进场意味着方向可能已经变了，先把旧方向上的熔断器、空转计数和阻塞标记全归零
         messages.add(input);
         state.getWorkflowGuard().onSteering(input.content());
         state.getVerificationLoopTracker().reset();
@@ -137,6 +141,8 @@ class AgentLoopContextSupport {
         if (state.getHypotheses() != null) {
             state.getHypotheses().invalidateObservations(input.content());
         }
+
+        // 清掉旧的反例和对抗复核状态，再按新插话内容刷新阶段提示并通知前端
         state.setCounterexample(null);
         state.setAdversarialNote("");
         state.setAdversarialChanges(Map.of());
@@ -201,12 +207,14 @@ class AgentLoopContextSupport {
      */
     Consumer<SessionEvent> wrapBlockEvents(Consumer<SessionEvent> raw) {
         return event -> {
+            // 工具与审批事件必须先发原始事件，前端才拿得到工具卡片再去挂块更新
             if (event instanceof ToolStarted || event instanceof ApprovalRequired || event instanceof ApprovalResolved
                 || event instanceof ToolCompleted) {
                 raw.accept(event);
                 state.getBlockAssembler().onSessionEvent(event, raw);
                 return;
             }
+            // 终态事件反过来：必须先把最后一块文字结算出去，再发 RunCompleted/RunFailed，不然末端文本会丢
             if (event instanceof RunCompleted || event instanceof RunEnded || event instanceof RunFailed
                 || event instanceof RunCancelled) {
                 state.getBlockAssembler().onSessionEvent(event, raw);
@@ -248,10 +256,13 @@ class AgentLoopContextSupport {
      * 统一处理取消与预算看门狗停机：按取消原因前缀区分 BUDGET_EXHAUSTED 与用户 CANCELLED
      */
     AgentLoop.Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
+        // 先把当前活跃上下文里的改动、检查和计划拍个快照，停机也要完整交账
         LoopContext ctx = state.getActiveContext();
         List<String> changed = ctx == null ? List.of() : List.copyOf(ctx.changedFiles());
         List<String> checksOut = ctx == null ? List.of() : List.copyOf(ctx.checks());
         List<PlanItem> plan = state.planSnapshot();
+
+        // 预算看门狗也是通过取消令牌刹车的，这里靠 reason 前缀拆分成预算耗尽和用户主动取消两种终态
         String reason = state.getCancellation().reason();
         if (reason != null && reason.startsWith(RunFailureCode.BUDGET_EXHAUSTED.name())) {
             events.accept(new RunFailed(RunFailureCode.BUDGET_EXHAUSTED, reason, false));
@@ -281,10 +292,11 @@ class AgentLoopContextSupport {
             List.copyOf(context.changedFiles()), List.copyOf(context.checks()), state.planSnapshot());
     }
 
+    // 失败收尾阶段由模型生成的正文与思考摘要
     private static class FinalSummary {
 
-        private final String text;
-        private final String reasoning;
+        private final String text; // 阶段交付正文
+        private final String reasoning; // 模型思考内容
 
         private FinalSummary(String text, String reasoning) {
             this.text = text;
@@ -299,11 +311,14 @@ class AgentLoopContextSupport {
         boolean emitFailure) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
+        // 先备好兜底文案，再用模型尝试生成人话阶段总结，模型不可用就退回兜底
         String fallbackText = "本轮未能完整结束（" + code + "）：" + Texts.oneLine(reason, 500) + (RunFailureCode.NO_PROGRESS.is(code)
             ? "\n\n已有进度已保存。可以先继续一次推进未完成步骤，或直接补充要执行的命令与资料后重新发送。" : "\n\n已有进度已保存。请根据上面的原因补充条件或选择继续执行。");
         FinalSummary summary = requestFailureSummary(messages, usage, code, reason);
         String finalText = summary != null ? summary.text : fallbackText;
         String finalReasoning = summary != null ? summary.reasoning : "";
+
+        // 把收尾答复写入历史并刷出最终文本块，再按错误类型发终态事件
         messages.add(Message.assistant(finalText, List.of(), finalReasoning));
         emitFinalTextBlock(finalText, finalReasoning, events);
         List<PlanItem> plan = state.planSnapshot();
@@ -314,6 +329,7 @@ class AgentLoopContextSupport {
         return new AgentLoop.Result(finalText, code, state.conversation(messages), changed, checksOut, plan);
     }
 
+    // 尝试调一次无工具模型生成阶段交付说明；模型本身挂了、网络断了或上下文塞不下时直接放弃走本地兜底
     private FinalSummary requestFailureSummary(List<Message> messages, LoopUsageTracker usage, String code,
         String reason) {
         if (state.getCancellation().cancelled() || WireEnum.in(code, RunFailureCode.NO_PROGRESS,
@@ -349,6 +365,7 @@ class AgentLoopContextSupport {
         }
     }
 
+    // 按终态性质分发事件：真失败发 RunFailed，可恢复的非完成态（如部分完成/阻断）发 RunEnded
     private static void emitFailureTerminalEvent(Consumer<SessionEvent> events, boolean emitFailure, RunOutcome outcome,
         String code, String reason, String finalText, List<String> changed, List<String> checksOut,
         List<PlanItem> plan) {
@@ -364,6 +381,7 @@ class AgentLoopContextSupport {
      * 构造暴露给 {@link LoopModelCaller} 的宿主机回调视图
      */
     LoopModelCaller.Host createModelCallerHost() {
+        // 用匿名适配器把 AgentLoopState 和当前类收口成窄接口，不让模型调用器直接依赖整坨运行态
         return new LoopModelCaller.Host() {
             @Override
             public boolean cancelled() {
@@ -437,6 +455,7 @@ class AgentLoopContextSupport {
         };
     }
 
+    // 把非空、去首尾空白后的字符串并入目标集合
     private static void addNonBlank(Collection<String> source, Collection<String> target) {
         if (source == null) {
             return;

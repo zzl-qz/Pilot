@@ -91,10 +91,14 @@ public final class WorkflowRecordStore {
         if (workspace == null || sessionId == null || sessionId.isBlank()) {
             return Optional.empty();
         }
+
+        // 文件不存在说明是全新会话，直接返回空而不是抛异常
         Path target = statePath(workspace, sessionId);
         if (!Files.isRegularFile(target)) {
             return Optional.empty();
         }
+
+        // 反序列化损坏的旧文件时兜底降级为空，避免单个坏 JSON 把整个续跑卡死
         try {
             WorkflowState state =
                     Jsons.mapper().readValue(Files.readString(target, StandardCharsets.UTF_8), WorkflowState.class);
@@ -143,7 +147,11 @@ public final class WorkflowRecordStore {
         return relativePath(workspace, target);
     }
 
+    /**
+     * 把实施计划对象渲染成可读的 Markdown 文档，供落盘和界面计划面板共用
+     */
     public static String renderPlanMarkdown(PlanDocument doc) {
+        // 先拼文档元信息和审批状态头
         StringBuilder out = new StringBuilder();
         out.append("# 实施计划（Implementation Plan）\n\n");
         out.append("- 会话 ID：`").append(safe(doc.sessionId())).append("`\n");
@@ -181,12 +189,19 @@ public final class WorkflowRecordStore {
         return out.toString();
     }
 
+    /**
+     * 渲染独立验证报告 Markdown（自动根据文档里的验证记录推算交付清单）
+     */
     public static String renderVerificationMarkdown(VerificationDocument doc) {
         return renderVerificationMarkdown(doc, buildChecklistFromDocument(doc));
     }
 
+    /**
+     * 渲染独立验证报告 Markdown，拼出项目生态、交付清单、变更文件和每轮测试轨迹
+     */
     public static String renderVerificationMarkdown(VerificationDocument doc,
                                                     CompletionVerificationChecklist.Result checklist) {
+        // 先写报告头、生态识别结果、交付清单与变更文件清单
         StringBuilder out = new StringBuilder();
         out.append("# 独立验证记录（Verification Report）\n\n");
         out.append("- 会话 ID：`").append(safe(doc.sessionId())).append("`\n");
@@ -224,6 +239,9 @@ public final class WorkflowRecordStore {
         return out.toString();
     }
 
+    /**
+     * 把变更文件列表追加到验证报告末尾，列表为空时整节省略
+     */
     private static void appendChangedFiles(StringBuilder out, List<String> changedFiles) {
         if (changedFiles == null || changedFiles.isEmpty()) return;
         out.append("\n## 变更文件\n\n");
@@ -232,8 +250,13 @@ public final class WorkflowRecordStore {
         }
     }
 
+    /**
+     * 根据验证文档里的逐轮尝试记录，反推出交付前验证清单评估结果
+     */
     private static CompletionVerificationChecklist.Result buildChecklistFromDocument(VerificationDocument doc) {
         if (doc == null) return null;
+
+        // 逐轮汇总验证命令和最近一次失败分类，特别处理“退出码为 0 但测试报告判失败”的隐蔽情况
         List<String> checks = new ArrayList<>();
         TestFailureClassifier.Classification latestFailure = null;
         List<VerificationAttempt> attempts = doc.attempts() == null ? List.of() : doc.attempts();
@@ -247,6 +270,8 @@ public final class WorkflowRecordStore {
             latestFailure = TestFailureClassifier.classify("", check,
                     safe(attempt.summary()) + "\n" + safe(attempt.outputExcerpt()), List.of());
         }
+
+        // 把汇总后的改动文件和检查记录交给统一清单评估器打分
         return CompletionVerificationChecklist.evaluate(CompletionVerificationChecklist.Input.builder()
                 .changedFiles(doc.changedFiles())
                 .verificationChecks(checks)
@@ -254,6 +279,9 @@ public final class WorkflowRecordStore {
                 .build());
     }
 
+    /**
+     * 原子写入 UTF-8 追溯文件，写失败只打告警不中断主流程
+     */
     private static void writeUtf8(Path target, String content) {
         try {
             FileTrees.writeAtomic(target, content);
@@ -262,6 +290,9 @@ public final class WorkflowRecordStore {
         }
     }
 
+    /**
+     * 计算目标文件相对工作区的正斜杠路径；跨盘符无法相对化时退回原路径
+     */
     private static String relativePath(Path workspace, Path target) {
         try {
             return workspace.toAbsolutePath().normalize()

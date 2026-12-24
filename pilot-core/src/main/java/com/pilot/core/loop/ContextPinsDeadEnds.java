@@ -33,6 +33,7 @@ final class ContextPinsDeadEnds {
     private ContextPinsDeadEnds() {
     }
 
+    // 从上一轮交接元数据继承死路条目，按标准键归并以便后续成功时精准自愈
     static void inheritDeadEnd(String raw, LinkedHashMap<String, String> deadEnds) {
         String clean = Texts.oneLine(raw, MAX_DEAD_END_CHARS);
         if (clean.isEmpty()) {
@@ -44,6 +45,7 @@ final class ContextPinsDeadEnds {
         ContextPinsState.putBoundedMap(deadEnds, key, clean, ContextPinsState.MAX_DEAD_ENDS);
     }
 
+    // 写入一条带类型与原因摘要的死路记录，走有界滑动 Map 防无限增长
     static void addDeadEnd(LinkedHashMap<String, String> deadEnds, String kind, String target, String reason) {
         String cleanTarget = clipDeadEndTarget(target);
         if (cleanTarget.isEmpty()) {
@@ -55,6 +57,7 @@ final class ContextPinsDeadEnds {
         ContextPinsState.putBoundedMap(deadEnds, deadEndKey(kind, target), entry, ContextPinsState.MAX_DEAD_ENDS);
     }
 
+    // 归类命令失败：命令不可用/被拦记 blocked_cmd，路径缺失记 missing_path，非验证命令连续挂记 repeated_fail
     static void recordCommandFailure(ToolCall call, String rawCmd, String text, String header, Integer exitCode,
         boolean qualifyingCommand, ContextPinsState state) {
         if (isBlockedOrMissingCommand(text, header, exitCode, qualifyingCommand)) {
@@ -71,7 +74,9 @@ final class ContextPinsDeadEnds {
         }
     }
 
+    // 归类非命令工具失败：工具不可用、路径缺失、以及对同一文件反复 edit/patch 失败
     static void recordNonCommandError(ToolCall call, String text, ContextPinsState state) {
+        // 先判工具不可用和路径不存在这两类明确硬伤
         if (text.startsWith("ERROR: 未知工具 ") || text.contains("当前不可用：")) {
             addDeadEnd(state.getDeadEnds(), "unavailable_tool", call.name(), briefReason(text));
             return;
@@ -80,6 +85,8 @@ final class ContextPinsDeadEnds {
             addDeadEnd(state.getDeadEnds(), "missing_path", missingPathTarget(call, text), briefReason(text));
             return;
         }
+
+        // 其余只盯 edit_file/apply_patch：同一文件连挂两次或触发自纠偏提示就拉黑，逼模型先重读文件再改
         if (!ToolNames.EDIT_FILE.equals(call.name()) && !ToolNames.APPLY_PATCH.equals(call.name())) return;
         String targetPath = editTargetPath(call);
         String target = call.name() + (targetPath.isEmpty() ? "" : " " + targetPath);
@@ -90,6 +97,7 @@ final class ContextPinsDeadEnds {
         }
     }
 
+    // 命令一旦跑通，清掉它之前留下的拦截、拒绝和重复失败记录
     static void healCommandDeadEnds(ContextPinsState state, String rawCmd) {
         state.getDeadEnds().remove(deadEndKey("blocked_cmd", rawCmd));
         state.getDeadEnds().remove(deadEndKey("denied", rawCmd));
@@ -98,6 +106,7 @@ final class ContextPinsDeadEnds {
         state.getRepeatFailureCounts().remove(repeatKey);
     }
 
+    // 工具恢复可用后移除不可用标记
     static void healUnavailableTool(ContextPinsState state, String toolName) {
         state.getDeadEnds().remove(deadEndKey("unavailable_tool", toolName));
     }
@@ -111,6 +120,7 @@ final class ContextPinsDeadEnds {
         state.getDeadEnds().remove(deadEndKey("denied", ToolNames.READ_FILE + " " + path));
     }
 
+    // 写文件成功后自愈该路径的缺失记录，以及所有写工具对应的拒绝和重复失败计数
     static void healWritePathDeadEnds(ContextPinsState state, String path) {
         if (path == null || path.isBlank()) {
             return;
@@ -125,6 +135,7 @@ final class ContextPinsDeadEnds {
         }
     }
 
+    // 抽一条简洁报错原因：跳过“任务ID/工作目录”头行，去掉 ERROR: 前缀并压成 60 字单行
     static String briefReason(String text) {
         String firstLine = ToolOutputPresenter.normalizeLineEndings(text).lines().map(String::strip)
             .filter(line -> !line.isEmpty() && !line.startsWith("任务ID:") && !line.startsWith("工作目录:")).findFirst()
@@ -144,11 +155,13 @@ final class ContextPinsDeadEnds {
         return kind + ":" + clipDeadEndTarget(normalized).toLowerCase(Locale.ROOT);
     }
 
+    // 规范化后按长度上限截取展示用目标文本
     private static String clipDeadEndTarget(String raw) {
         return ContextPinsState.summarizeCommand(ContextPinsState.normalizeDeadEndTarget(raw),
             MAX_DEAD_END_TARGET_CHARS);
     }
 
+    // 判断命令是否属于“根本找不到/没权限/被沙箱拦截”，和普通业务非零退出区分开
     private static boolean isBlockedOrMissingCommand(String text, String header, Integer exitCode,
         boolean qualifyingCommand) {
         if (exitCode != null && (exitCode == 127 || exitCode == 126)) {
@@ -173,12 +186,14 @@ final class ContextPinsDeadEnds {
         return MISSING_EXECUTABLE.matcher(sample).find();
     }
 
+    // 匹配常见的文件/目录不存在或二进制不可读报错前缀
     private static boolean isMissingPathError(String text) {
         return text.startsWith("ERROR: 文件不存在:") || text.startsWith("ERROR: 不是普通文件:")
             || text.startsWith("ERROR: 二进制文件，无法读取:") || text.startsWith("ERROR: workdir 不是现有目录：")
             || text.startsWith("ERROR: cd 目标不是现有目录：");
     }
 
+    // 定位真正缺失的路径：优先读报错正文里指出的路径，读不到再兜底取工具参数
     private static String missingPathTarget(ToolCall call, String text) {
         // 先从 ERROR: 之后的消息体提取精确报错目标，避免 cd nonexistent 误取合法 workdir
         String fromBody = extractPathFromErrorBody(text);
@@ -187,6 +202,7 @@ final class ContextPinsDeadEnds {
         return !fromArgs.isEmpty() ? fromArgs : ToolCallPaths.describe(call);
     }
 
+    // 截取报错首行冒号后面的具体路径文本
     private static String extractPathFromErrorBody(String text) {
         String body = text.startsWith("ERROR:") ? text.substring("ERROR:".length()).strip() : text;
         int colon = firstColon(body);
@@ -196,6 +212,7 @@ final class ContextPinsDeadEnds {
         return (newline >= 0 ? tail.substring(0, newline) : tail).strip();
     }
 
+    // 按 path -> source -> workdir 顺序从工具调用参数里兜底捞路径
     private static String extractPathFromCallArgs(ToolCall call) {
         if (call.args() == null) return "";
         for (String key : List.of("path", "source", "workdir")) {
@@ -204,6 +221,7 @@ final class ContextPinsDeadEnds {
         return "";
     }
 
+    // 找文本中最早出现的中英文冒号位置
     private static int firstColon(String text) {
         int ascii = text.indexOf(':');
         int cn = text.indexOf('：');
@@ -211,6 +229,7 @@ final class ContextPinsDeadEnds {
         return Math.max(ascii, cn);
     }
 
+    // 提取 edit_file / apply_patch 正在改的目标文件路径（补丁模式取首文件）
     private static String editTargetPath(ToolCall call) {
         if (call.args() == null) return "";
         if (call.args().get("path") instanceof String path && !path.isBlank()) return path.strip();

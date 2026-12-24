@@ -14,11 +14,11 @@ class PlanGate {
 
     private static final String REMINDER = "已连续执行多步且尚无计划；若仍有多个未完成步骤，先调用 update_plan 列出剩余步骤，即将收尾则忽略。";
 
-    private int toolTurns;
-    private int changedFiles;
-    private int modelRequests;
-    private boolean planned;
-    private boolean reminded;
+    private int toolTurns; // 已发生的工具执行回合数
+    private int changedFiles; // 当前有效的去重改动文件数
+    private int modelRequests; // 已发出的主模型请求数
+    private boolean planned; // 本轮是否已经调用过 update_plan
+    private boolean reminded; // 是否已发过一次建计划提醒（保证每轮最多提醒一次）
 
     /** 每个 run 开始时重置状态。 */
     void reset() {

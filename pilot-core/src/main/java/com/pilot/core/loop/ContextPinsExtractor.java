@@ -105,6 +105,7 @@ final class ContextPinsExtractor {
         }
     }
 
+    // 继承旧元数据里的已截断字段标记和活跃后台命令表
     static void inheritStatus(JsonNode metadata, Set<String> truncated, LinkedHashMap<String, String> pending) {
         metadata.path("truncated_fields").forEach(field -> truncated.add(field.asString("")));
         JsonNode commands = metadata.path("pending_commands");
@@ -120,6 +121,8 @@ final class ContextPinsExtractor {
         if (text == null || text.isBlank()) {
             return;
         }
+
+        // 逐行扫描并跟踪 ``` / ~~~ 代码围栏状态，避免把粘贴的代码或堆栈报错误当成用户约束
         String normalized = ToolOutputPresenter.normalizeLineEndings(text);
         boolean inFence = false;
         for (String rawLine : normalized.split("\n", -1)) {
@@ -136,6 +139,7 @@ final class ContextPinsExtractor {
         }
     }
 
+    // 从元数据数组里逐条校验并追加合法的已改文件路径
     private static void inheritModifiedFiles(JsonNode array, LinkedHashSet<String> target) {
         if (!array.isArray()) return;
         for (JsonNode item : array) {
@@ -144,6 +148,7 @@ final class ContextPinsExtractor {
         }
     }
 
+    // 把单行拆成子句，跳过疑问句，命中禁止词或硬要求词才收进约束表
     private static void extractLineConstraints(String cleanLine, LinkedHashMap<String, String> constraints) {
         for (String rawClause : CLAUSE_SPLIT.split(cleanLine)) {
             String rawTrimmed = rawClause.strip();
@@ -155,6 +160,7 @@ final class ContextPinsExtractor {
         }
     }
 
+    // 查找子句中首个禁止类或强制要求类关键词的位置，都没命中返回 -1
     private static int findConstraintSignalStart(String clause) {
         Matcher prohibition = PROHIBITION.matcher(clause);
         if (prohibition.find()) return prohibition.start();
@@ -162,6 +168,7 @@ final class ContextPinsExtractor {
         return requirement.find() ? requirement.start() : -1;
     }
 
+    // 超长子句围绕命中关键词向前后切片，既保住主语也不把双字代理对切碎
     private static String sliceAroundMatch(String clause, int matchStart) {
         // 禁止项可能埋在长句中间：围绕命中位置截取，保留前文适用对象并避免切破代理对
         if (clause.length() <= MAX_USER_CONSTRAINT_CHARS) return clause;
@@ -172,6 +179,7 @@ final class ContextPinsExtractor {
         return clause.substring(start, end);
     }
 
+    // 从技能激活消息里抠出技能名称并记入活跃技能集合（带上限）
     static void addActivatedSkill(String text, LinkedHashSet<String> skills) {
         if (text == null) {
             return;
@@ -180,6 +188,8 @@ final class ContextPinsExtractor {
         if (!trimmed.startsWith(Message.SKILL_ACTIVATION_PREFIX)) {
             return;
         }
+
+        // 技能名在前缀后到首个中英文逗号或换行之间
         String rest = trimmed.substring(Message.SKILL_ACTIVATION_PREFIX.length());
         int comma = rest.indexOf('，');
         if (comma < 0) {
@@ -212,6 +222,7 @@ final class ContextPinsExtractor {
 
     /** 兼容旧版未将 modified_files 写入 JSON 元数据的交接摘要，从正文标签补齐 */
     private static void inheritModifiedFilesFromBody(String text, LinkedHashSet<String> modifiedFiles) {
+        // 先找成对的 <modified_files> 标签，缺任意一端说明不是旧版清单块
         int start = text.indexOf(MODIFIED_FILES_START);
         if (start < 0) {
             return;
@@ -220,6 +231,8 @@ final class ContextPinsExtractor {
         if (end < 0) {
             return;
         }
+
+        // 逐行校验路径合法性再合并，防脏数据混进已改文件集合
         String block = text.substring(start + MODIFIED_FILES_START.length(), end);
         for (String line : block.lines().toList()) {
             String path = line.strip();
@@ -229,6 +242,7 @@ final class ContextPinsExtractor {
         }
     }
 
+    // 过滤引用行、diff 片段、异常栈、代码行和闭合标签，避免把粘贴文本误识别成用户约束
     private static boolean isNoiseLine(String line) {
         return line.startsWith(">") || line.startsWith("@@ ") || line.startsWith("+++ ") || line.startsWith("--- ")
             || line.startsWith("diff --git ") || line.startsWith("at ") || line.startsWith("Caused by:")
@@ -236,6 +250,7 @@ final class ContextPinsExtractor {
             || line.startsWith("</");
     }
 
+    // 清洗、去重后写入约束表：忽略过短碎片，去标点归一后重复的不重复加
     private static void addUserConstraint(String raw, LinkedHashMap<String, String> constraints) {
         String clause = Texts.oneLine(raw, MAX_USER_CONSTRAINT_CHARS);
         if (clause.length() < MIN_CONSTRAINT_CHARS) {
@@ -248,6 +263,7 @@ final class ContextPinsExtractor {
         constraints.put(key, clause);
     }
 
+    // 去掉空白、引号和常见标点后转小写，专门拿来做约束语义去重键
     private static String normalizeConstraintKey(String clause) {
         return clause.toLowerCase(Locale.ROOT).replaceAll("[\\s`\"'“”‘’.,;:!?，。！？；：、()（）\\[\\]]+", "");
     }

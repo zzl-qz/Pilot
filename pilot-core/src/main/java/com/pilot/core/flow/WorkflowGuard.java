@@ -27,6 +27,9 @@ public class WorkflowGuard {
     public static final long HEAVY_CHECKPOINT_COOLDOWN_MS = 90_000L; // 重型构建检查点冷却窗口（毫秒）
     public static final long RECENT_VERIFICATION_AVOIDANCE_MS = 60_000L; // 近期主动验证后的自动检查点避让窗口（毫秒）
 
+    /**
+     * 入口任务分类枚举，用来决定后续走纯问答、只读调研、澄清还是编码通道
+     */
     public enum RequestCategory {
         PURE_QA, RESEARCH, NEEDS_CLARIFICATION, SIMPLE_EDIT, COMPLEX_CODING;
 
@@ -34,17 +37,26 @@ public class WorkflowGuard {
             return this == SIMPLE_EDIT || this == COMPLEX_CODING;
         }
 
+        /**
+         * 忽略大小写和首尾空格解析分类名，空值或未知值直接抛异常
+         */
         public static RequestCategory parse(String raw) {
             String normalized = Checks.isNotBlank(raw, "category 不能为空");
             return RequestCategory.valueOf(normalized.toUpperCase(Locale.ROOT));
         }
     }
 
+    /**
+     * 工作流状态机所处的具体阶段
+     */
     public enum Phase {
         DISABLED, CLASSIFYING, READ_ONLY_ANSWER, CLARIFYING, PLAN_ONLY, SCOPED_EDIT, PLANNING,
         AWAITING_PLAN_APPROVAL, PLAN_DECLINED, IMPLEMENTING, VERIFYING, DELIVERED, VERIFICATION_FAILED
     }
 
+    /**
+     * 用户对实施计划的审批结果（通过、带反馈退回修改或直接取消）
+     */
     public record PlanApprovalDecision(boolean approved, String feedback, boolean cancelled) {
 
         public PlanApprovalDecision(boolean approved, String feedback) {
@@ -161,14 +173,19 @@ public class WorkflowGuard {
                                                        PlanApprovalHandler approvalHandler,
                                                        BiConsumer<String, String> planArtifactPublisher,
                                                        boolean requirePlanWhenMissing) {
+        // 先从 .pilot/workflows/<sessionId>/state.json 读回上次停下的阶段
         WorkflowState state = WorkflowRecordStore.loadState(workspace, sessionId).orElse(null);
         Phase restored = state == null ? null : WorkflowToolRules.parsePhase(state.phase());
+
+        // 只有上次已经获批在干活/验证/验证失败的，才能免重审直接续跑；否则按新入口重新走流程
         if (restored != Phase.IMPLEMENTING && restored != Phase.VERIFYING
                 && restored != Phase.VERIFICATION_FAILED) {
             return requirePlanWhenMissing
                     ? enforce(workspace, sessionId, goal, approvalHandler, planArtifactPublisher)
                     : directExecution(workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
         }
+
+        // 恢复为 IMPLEMENTING 实施态，并把之前批过的计划摘要、验证策略和落盘路径回填回来
         WorkflowGuard guard = startAt(Phase.IMPLEMENTING,
                 WorkflowToolRules.parseCategoryOrDefault(state.category(), RequestCategory.COMPLEX_CODING),
                 workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
@@ -250,11 +267,17 @@ public class WorkflowGuard {
         return controller.allowsInvestigationEditNudge();
     }
 
+    /**
+     * 工具调用前的硬门禁检查，放行返回 null，拦截返回具体报错提示
+     */
     public String checkToolCall(String toolName, boolean writesFiles, boolean readOnlyForArgs,
                                 Map<String, Object> args) {
         return controller.checkToolCall(toolName, writesFiles, readOnlyForArgs, args, checkpointGate);
     }
 
+    /**
+     * 登记入口分类结果并推进阶段，加锁保证状态切换和持久化一致
+     */
     public synchronized String recordClassification(RequestCategory nextCategory, String reason,
                                                     boolean needsCodeChanges, List<String> questions) {
         return controller.recordClassification(nextCategory, reason, needsCodeChanges, questions, planFlow);
@@ -264,6 +287,7 @@ public class WorkflowGuard {
      * 校验计划完整性、落盘 plan.md 并等待用户审批；等待外部审批期间释放监视器锁，避免阻塞取消或只读查询
      */
     public PlanSubmissionResult submitPlanForApproval(PlanSubmission submission) {
+        // 第一段持锁：校验并把计划落盘，同时把状态切成 AWAITING_PLAN_APPROVAL
         PendingPlan staged;
         synchronized (this) {
             staged = planFlow.stagePendingPlan(controller, submission);
@@ -271,7 +295,11 @@ public class WorkflowGuard {
         if (staged.getEarlyResult() != null) {
             return staged.getEarlyResult();
         }
+
+        // 第二段无锁阻塞等待用户审批，防止外部读取状态或取消任务时被锁死
         PlanApprovalDecision decision = planFlow.requestApproval(staged);
+
+        // 第三段重新持锁：把审批决议写回 plan.md 和状态机
         synchronized (this) {
             return planFlow.applyPlanDecision(controller, staged, decision);
         }

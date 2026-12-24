@@ -58,10 +58,15 @@ public final class FileTrees {
                 .resolve(sanitizeWorkflowSessionId(sessionId));
     }
 
+    /**
+     * 把会话 ID 清洗成安全的目录名：只留字母数字和 ._-，防止路径穿越和跨平台非法字符
+     */
     private static String sanitizeWorkflowSessionId(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return "default";
         }
+
+        // 逐字符过白名单，不在白名单里的一律换成下划线
         String stripped = sessionId.strip();
         StringBuilder cleaned = new StringBuilder(stripped.length());
         for (int i = 0; i < stripped.length(); i++) {
@@ -70,6 +75,8 @@ public final class FileTrees {
                     || c == '.' || c == '_' || c == '-';
             cleaned.append(safe ? c : '_');
         }
+
+        // 防清洗后退化成 "." 或 ".." 这种相对目录段，统一转小写兼容大小写不敏感文件系统
         String result = cleaned.toString();
         if (result.isEmpty() || ".".equals(result) || "..".equals(result)) {
             return "default";
@@ -114,11 +121,16 @@ public final class FileTrees {
         writeAtomicInternal(target, bytes, true, false, null, MoveMode.FAIL_IF_EXISTS, nonAtomicError);
     }
 
+    /**
+     * 原子落盘核心流程：在目标同目录创建临时文件 -> 写入并按需 fsync -> 同步权限 -> 原子替换，finally 清理残留临时文件
+     */
     private static void writeAtomicInternal(Path target, byte[] bytes, boolean sync, boolean preservePermissions,
                                             Set<PosixFilePermission> explicitPermissions, MoveMode mode,
                                             String nonAtomicError) throws IOException {
         requireNotNull(target, "target 不能为空");
         requireNotNull(bytes, "bytes 不能为空");
+
+        // 临时文件必须建在目标同目录（同一挂载点），否则 ATOMIC_MOVE 跨文件系统必失败
         Path absolute = target.toAbsolutePath();
         Path parent = absolute.getParent();
         if (parent != null) {
@@ -127,6 +139,7 @@ public final class FileTrees {
             parent = Path.of(".").toAbsolutePath();
         }
 
+        // 写内容、套权限、替换目标；中途任一步抛错都在 finally 里把孤儿临时文件清掉
         Path tmp = Files.createTempFile(parent, ".pilot-", ".tmp");
         try {
             writeTempFile(tmp, bytes, sync);
@@ -137,6 +150,9 @@ public final class FileTrees {
         }
     }
 
+    /**
+     * 写临时文件；开启 sync 时用 FileChannel 循环写完并 force(true) 刷盘保证崩溃不丢数据
+     */
     private static void writeTempFile(Path tmp, byte[] bytes, boolean sync) throws IOException {
         if (!sync) {
             Files.write(tmp, bytes);
@@ -152,6 +168,9 @@ public final class FileTrees {
         }
     }
 
+    /**
+     * 按需给临时文件设置显式 POSIX 权限或继承旧文件权限（Windows 等非 POSIX 系统静默跳过）
+     */
     private static void applyPermissions(Path tmp, Path target, boolean preserveExisting,
                                          Set<PosixFilePermission> explicit) throws IOException {
         if (explicit != null && !explicit.isEmpty()) {
@@ -170,6 +189,9 @@ public final class FileTrees {
         }
     }
 
+    /**
+     * 将写好的临时文件移到目标路径：优先 ATOMIC_MOVE，不支持时按 MoveMode 决定降级替换或拒覆盖
+     */
     private static void moveTempIntoPlace(Path tmp, Path target, MoveMode mode, String nonAtomicError)
             throws IOException {
         if (mode == MoveMode.STRICT) {
@@ -189,6 +211,9 @@ public final class FileTrees {
         }
     }
 
+    /**
+     * 底层文件系统不支持原子替换时的降级移动策略
+     */
     private static void fallbackMoveOnNonAtomic(Path tmp, Path target, MoveMode mode, String nonAtomicError,
                                                 AtomicMoveNotSupportedException cause) throws IOException {
         if (mode != MoveMode.FAIL_IF_EXISTS) {
@@ -219,10 +244,13 @@ public final class FileTrees {
      */
     public static Deletion deleteBestEffort(Path root, BiConsumer<Path, IOException> onFailure) {
         requireNotNull(onFailure, "onFailure 不能为空");
+
+        // 先遍历收集全部路径再按字典逆序排，确保子文件/子目录先于父目录被删除
         List<Path> entries = new ArrayList<>();
         walkBestEffort(root, onFailure, entries::add);
         entries.sort(Comparator.reverseOrder());
 
+        // 逐个尝试删除并分类计数，单条删不掉只回调 onFailure 不中断其余清理
         int files = 0;
         int directories = 0;
         for (Path entry : entries) {
@@ -233,6 +261,9 @@ public final class FileTrees {
         return new Deletion(files, directories);
     }
 
+    /**
+     * 删除单个路径并返回它原本是文件还是目录，用于删除统计
+     */
     private static DeleteOutcome deleteSingleEntry(Path entry, BiConsumer<Path, IOException> onFailure) {
         try {
             boolean directory = Files.isDirectory(entry);
@@ -244,6 +275,9 @@ public final class FileTrees {
         }
     }
 
+    /**
+     * 遍历目录树并对每个条目执行动作，根路径级别异常统一交给 onFailure
+     */
     private static void walkBestEffort(Path root, BiConsumer<Path, IOException> onFailure, PathAction action) {
         try {
             Files.walkFileTree(root, new DeleteVisitor(root, true, onFailure, action));
@@ -297,6 +331,7 @@ public final class FileTrees {
             return error == null ? process(dir) : handleFailure(dir, error);
         }
 
+        // 先解除 Windows 只读属性再执行删除动作，避免 .git 对象等只读文件删不掉
         private FileVisitResult process(Path path) throws IOException {
             try {
                 makeWritable(path);
@@ -307,10 +342,13 @@ public final class FileTrees {
             }
         }
 
+        // 摘掉只读标记（跳过软链本身，防止顺着软链改到外部目标文件属性）
         private static void makeWritable(Path path) {
             if (Files.isSymbolicLink(path)) {
                 return;
             }
+
+            // 优先通过 NIO DosFileAttributeView 清只读位，失败时在 Windows 上退回 File.setWritable
             try {
                 DosFileAttributeView dos = Files.getFileAttributeView(
                         path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
@@ -326,6 +364,7 @@ public final class FileTrees {
             }
         }
 
+        // 无失败回调时直接上抛中断删除，有回调则记下错误继续清理其余条目
         private FileVisitResult handleFailure(Path path, IOException error) throws IOException {
             if (onFailure == null) {
                 throw error;

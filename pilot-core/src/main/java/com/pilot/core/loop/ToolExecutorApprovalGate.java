@@ -90,8 +90,12 @@ class ToolExecutorApprovalGate {
         return executeTool(call, tool, argsSummary, events, beforeStart, null, action);
     }
 
+    /**
+     * 先按权限门和安全边界档位裁决：放行则直接跑，拒绝直接报错，需要确认则弹窗挂起等人工批
+     */
     ToolResult executeTool(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
+        // 非全自动模式下，两类高风险动作不能被通用 allow 规则悄悄放过：工具自声明要 confirm 的，以及沙箱外不可逆写操作
         PermissionResult permission = permissionGate.check(call, tool);
         if (!autoMode() && permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
@@ -100,6 +104,8 @@ class ToolExecutorApprovalGate {
             && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE && !tool.readOnly(call.args())) {
             permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
         }
+
+        // 按最终裁决分流执行
         return switch (permission.decision()) {
             case ALLOW -> runIfCurrent(beforeStart, action);
             case DENY -> ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + permission.reason());
@@ -108,12 +114,16 @@ class ToolExecutorApprovalGate {
         };
     }
 
+    /**
+     * 审批回来或 PreToolUse 改参后按最新权限复核再执行；防止等待期间策略收紧或参数被改后越权放行
+     */
     ToolResult runWithCurrentPermission(ApprovalContext context, boolean reapproveOnAsk,
         Consumer<SessionEvent> events, Supplier<String> guard, AtomicBoolean userApproved,
         Supplier<ToolResult> action) {
         ToolCall call = context.getCall();
         Tool tool = context.getTool();
         return runIfCurrent(guard, () -> {
+            // 重新算一次权限：被改成 DENY 直接拦住；钩子改参导致再次落回 ASK 且要求重审时再弹一次窗
             PermissionResult current = evaluatePermission(call, tool);
             if (current.decision() == PermissionDecision.DENY) {
                 return ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + current.reason());
@@ -132,6 +142,7 @@ class ToolExecutorApprovalGate {
     Result runToolHooks(Hooks.Event event, ToolCall trigger, String responseText, boolean failed,
         Consumer<SessionEvent> events, Supplier<String> guard) {
         return hooks.run(event, trigger.name(), command -> {
+            // 把钩子命令包成标准 HookCommandTool，复用同一套权限审批与开始/完成事件流
             HookCommandTool tool = new HookCommandTool(command, hookExecution, hookTrustStore);
             Map<String, Object> hookArgs = new LinkedHashMap<>();
             hookArgs.put("command", command.spec().command());
@@ -146,6 +157,8 @@ class ToolExecutorApprovalGate {
                 hookArgs.put("trigger_response", responseText);
                 hookArgs.put("trigger_error", String.valueOf(failed));
             }
+
+            // 派发工具开始/结束事件执行钩子，再解析钩子标准输出里的拦截或改参协议
             ToolCall call = new ToolCall(trigger.callId() + ".hook." + UUID.randomUUID(), tool.name(), hookArgs);
             events.accept(new ToolStarted(call.callId(), call.name(), tool.approvalDescription(call.args())));
             long started = System.nanoTime();
@@ -181,6 +194,8 @@ class ToolExecutorApprovalGate {
         } : events;
         Supplier<String> effectiveGuard = guard == null ? () -> "" : guard;
         String matchTarget = target == null || target.isBlank() ? event.wireName() : target;
+
+        // 逐条执行匹配到的生命周期钩子，按是否非交互决定走预信任直通还是常规审批
         return hooks.run(event, matchTarget, command -> {
             HookCommandTool tool = new HookCommandTool(command, hookExecution, hookTrustStore);
             Map<String, Object> hookArgs = new LinkedHashMap<>();
@@ -204,12 +219,18 @@ class ToolExecutorApprovalGate {
         });
     }
 
+    /**
+     * 执行前检查取消/用户插话看门哨：一旦有中断原因立刻返回 skipped，避免产生多余副作用
+     */
     static ToolResult runIfCurrent(Supplier<String> beforeStart, Supplier<ToolResult> action) {
         String interruption = beforeStart.get();
         return interruption == null || interruption.isBlank() ? action.get()
             : ToolResult.text(ToolResults.skipped(interruption));
     }
 
+    /**
+     * 在当前线程绑定 ToolCallScope 调用上下文后执行工具，保证异常转文本且 finally 必清理作用域
+     */
     static ToolResult invokeTool(Tool tool, ToolCall call, boolean userApproved) {
         ToolCallScope.bind(call.callId(), userApproved);
         try {
@@ -224,6 +245,9 @@ class ToolExecutorApprovalGate {
         }
     }
 
+    /**
+     * 注册审批请求、广播 ApprovalRequired 并阻塞等用户拍板；批准后复核权限再执行，拒绝则带理由返回
+     */
     private ToolResult awaitApproval(ApprovalContext context, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
         ToolCall call = context.getCall();
@@ -268,6 +292,9 @@ class ToolExecutorApprovalGate {
         return ToolResult.text(deniedText);
     }
 
+    /**
+     * 非交互场景跑生命周期钩子：只放行已预信任的 ALLOW，需要确认或不可逆的直接拒绝绝不弹窗卡死
+     */
     private ToolResult executeNonInteractiveLifecycleHook(Hooks.Event event, ToolCall call, HookCommandTool tool,
         Supplier<String> guard) {
         PermissionResult permission = permissionGate.check(call, tool);
@@ -281,6 +308,9 @@ class ToolExecutorApprovalGate {
         return ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + permission.reason());
     }
 
+    /**
+     * 重算当前调用权限：即便规则给 ALLOW，只要工具要求 confirm 或非自动模式下属沙箱外不可逆写，仍升级为 ASK
+     */
     private PermissionResult evaluatePermission(ToolCall call, Tool tool) {
         PermissionResult permission = permissionGate.check(call, tool);
         if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
@@ -297,6 +327,9 @@ class ToolExecutorApprovalGate {
         return permissionGate.fullyPermissive();
     }
 
+    /**
+     * 结合工具审批绑定参数升级最终展示给用户的安全风险档位（只升不降，防误把越界操作标成沙箱内）
+     */
     private static PermissionTier resolveApprovalTier(ToolCall call, Tool tool, PermissionTier gateTier,
         Map<String, Object> structured) {
         PermissionTier tier = gateTier == null ? PermissionTier.IN_SANDBOX : gateTier;
@@ -328,6 +361,7 @@ class ToolExecutorApprovalGate {
         if (args.isEmpty()) {
             return Map.of();
         }
+        // 只保留布尔、数值和 <=500 字符的短串，大文件正文或嵌套 JSON 不塞进审批事件
         Map<String, Object> safe = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : args.entrySet()) {
             Object value = entry.getValue();
@@ -340,6 +374,9 @@ class ToolExecutorApprovalGate {
         return safe;
     }
 
+    /**
+     * 合并钩子标准输出与附加上下文，内容已包含时去重不重复拼
+     */
     private static String combineHookFeedback(Result hookResult) {
         if (hookResult == null) {
             return "";

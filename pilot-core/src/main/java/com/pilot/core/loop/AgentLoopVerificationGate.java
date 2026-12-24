@@ -141,6 +141,9 @@ class AgentLoopVerificationGate {
             state.conversation(context.messages()), changed, checksOut, planSummary.plan()));
     }
 
+    /**
+     * 补录自定义测试 runner 产出的检查行到上下文与完成门，保证跟走 run_command 的记账口径一致
+     */
     private static void recordCustomRunnerCheck(IndependentVerificationGate gate,
         IndependentVerificationGate.Outcome outcome, LoopContext context, CompletionGate completionGate) {
         if (!gate.usesCustomRunner() || outcome.executedCheckLine().isBlank()) return;
@@ -177,12 +180,16 @@ class AgentLoopVerificationGate {
         }
     }
 
+    /**
+     * 执行单条验证命令；若转入后台运行，则改用 command_status 按 30 秒片轮询原 taskId 直到结束或超限
+     */
     private IndependentVerificationGate.CommandExecution pollVerificationCommand(ToolCall initialCall, int maxWaits,
         LoopContext context, ToolStartGuard guard) {
         List<Message> messages = context.messages();
         ExecutionPolicy executionPolicy = state.getExecutionPolicy();
         ToolCall call = initialCall;
         for (int waits = 0;; waits++) {
+            // 先过执行策略检查，再伪装一条 assistant 工具调用写进历史并实际执行
             if (executionPolicy != null && !executionPolicy.permits(call)) {
                 return new IndependentVerificationGate.CommandExecution(-1, executionPolicy.denialReason(call), "");
             }
@@ -190,10 +197,14 @@ class AgentLoopVerificationGate {
             messages.add(Message.assistant("核对本次修改的测试结果。", List.of(call)));
             ToolExecutor.Outcome result = state.getToolExecutor().execute(call, context.events(), guard, true);
             outcomeRecorder.recordToolOutcome(call, result, context.changedFiles(), context.checks(), messages);
+
+            // 命令已结束、用户取消/插话，或轮询次数触顶就收手交账
             if (result.status() != ToolExecutor.OutcomeStatus.RUNNING || state.getCancellation().cancelled()
                 || guard.correction() != null || waits >= maxWaits) {
                 return IndependentVerificationGate.CommandExecution.fromTool(result);
             }
+
+            // 仍在跑：抽出 taskId 切到 command_status 接着等，避免重复把测试命令再启动一遍
             String id = ToolResults.commandTaskId(result.result());
             if (id.isEmpty()) return IndependentVerificationGate.CommandExecution.fromTool(result);
             call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.COMMAND_STATUS,
@@ -201,6 +212,9 @@ class AgentLoopVerificationGate {
         }
     }
 
+    /**
+     * 把独立验证报告摘要贴到最终正文末尾；如果正文已经带过这份报告路径就不重复贴
+     */
     static String appendVerifyReport(String content, VerifyGateOutcome verifyOutcome) {
         if (verifyOutcome == null || verifyOutcome.getReportSummary().isBlank()) {
             return content;
@@ -211,6 +225,9 @@ class AgentLoopVerificationGate {
         return (content.isBlank() ? "" : content + "\n\n") + verifyOutcome.getReportSummary();
     }
 
+    /**
+     * 按构建工具类型选验证命令超时：Maven/Gradle/Cargo 给 600 秒，其余默认 300 秒
+     */
     static int verificationTimeoutSeconds(String command) {
         if (command == null || command.isBlank()) {
             return 300;
@@ -224,6 +241,9 @@ class AgentLoopVerificationGate {
         return 300;
     }
 
+    /**
+     * 按总超时换算 30 秒轮询的最大等待次数（至少给 7 次，再加 2 次余量）
+     */
     static int verificationMaxWaits(int timeoutSeconds) {
         return Math.max(7, (Math.max(0, timeoutSeconds) / 30) + 2);
     }

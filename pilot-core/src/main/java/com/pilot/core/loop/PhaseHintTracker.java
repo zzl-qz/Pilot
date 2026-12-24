@@ -14,7 +14,7 @@ import lombok.Getter;
  */
 class PhaseHintTracker {
 
-    private static final Set<String> EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
+    private static final Set<String> EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR, // 只要模型自己开始读/搜代码，首轮定位提示就功成身退
         ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline");
 
     /**
@@ -41,6 +41,7 @@ class PhaseHintTracker {
         this.defaultTurns = Math.max(1, defaultTurns);
     }
 
+    /** 刷新当前阶段提示并重置存活轮次；传入空提示等同清退 */
     void refresh(String hint, Set<String> candidatePaths) {
         if (hint == null || hint.isBlank()) {
             this.current = null;
@@ -60,6 +61,7 @@ class PhaseHintTracker {
         return current != null;
     }
 
+    /** 取出当前仍在有效轮次内的提示正文，过期或为空时返回空串 */
     String activeContent() {
         State snapshot = current;
         if (snapshot == null || snapshot.getRemaining() <= 0 || snapshot.getContent().isBlank()) {
@@ -68,6 +70,7 @@ class PhaseHintTracker {
         return snapshot.getContent();
     }
 
+    /** 每完成一轮模型请求扣减一次存活轮次，归零后自动清退 */
     void consumeTurn() {
         State snapshot = current;
         if (snapshot == null) {
@@ -77,6 +80,7 @@ class PhaseHintTracker {
         current = next > 0 ? new State(snapshot.getContent(), next, snapshot.getCandidates()) : null;
     }
 
+    /** 观测到探索类工具调用，或任意工具访问了候选路径列表里的文件时，立即清退阶段提示 */
     void clearIfExplored(ToolCall call) {
         State snapshot = current;
         if (snapshot == null || call == null) {
@@ -100,6 +104,7 @@ class PhaseHintTracker {
         }
     }
 
+    /** 统一为正斜杠并去掉开头 ./，确保候选路径和工具参数能准确比对 */
     static String normalizePath(String path) {
         String value = path == null ? "" : path.strip().replace('\\', '/');
         while (value.startsWith("./")) {

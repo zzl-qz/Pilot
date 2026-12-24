@@ -44,7 +44,9 @@ class ContextPinsBudgetSlots {
         this.coveredMessages = coveredMessages;
     }
 
+    // 从采集完的 ContextPinsState 拷贝各槽位并套用初始条数上限
     static ContextPinsBudgetSlots fromState(ContextPinsState state, String source, int coveredMessages) {
+        // 先原样搬进所有槽位，最后统一走 applyCaptureLimits 做超限裁剪并记录 truncatedFields
         ContextPinsBudgetSlots slots = new ContextPinsBudgetSlots(1, source == null ? "" : source, coveredMessages);
         slots.requests.addAll(state.getRequests());
         slots.references.addAll(state.getReferences());
@@ -60,6 +62,7 @@ class ContextPinsBudgetSlots {
         return slots;
     }
 
+    // 把已解析的 JSON 元数据反序列化回槽位对象，方便做预算降级重排
     static ContextPinsBudgetSlots fromJson(JsonNode metadata) {
         ContextPinsBudgetSlots slots = new ContextPinsBudgetSlots(metadata.path("schema_version").asInt(1),
             metadata.path("source_sha256").asString(""), metadata.path("covered_messages").asInt(0));
@@ -96,6 +99,8 @@ class ContextPinsBudgetSlots {
         if (content == null || maxChars <= 0) {
             return null;
         }
+
+        // 先定位最外层闭合元数据块；找不到说明不是交接消息，返回 null 让上层走普通裁剪
         int start = content.lastIndexOf(ContextPins.MARKER);
         int endTag = start < 0 ? -1 : content.lastIndexOf(ContextPins.END);
         if (start < 0 || endTag <= start) {
@@ -104,6 +109,8 @@ class ContextPinsBudgetSlots {
         if (content.length() <= maxChars) {
             return content;
         }
+
+        // 把正文和元数据块拆开各自算预算：元数据优先给足 2/3，剩下的空间再拿去截正文
         String prefix = content.substring(0, start);
         String suffix = endTag + ContextPins.END.length() < content.length()
             ? content.substring(endTag + ContextPins.END.length()) : "";
@@ -181,6 +188,7 @@ class ContextPinsBudgetSlots {
         return renderedWithRequests(requests);
     }
 
+    // 对刚采集完的各槽位套用默认条数上限，被裁掉的字段一律记入 truncatedFields
     private void applyCaptureLimits() {
         trimUserConstraints();
         if (modifiedFiles.size() > ContextPinsState.MAX_MODIFIED_FILES) {
@@ -193,6 +201,7 @@ class ContextPinsBudgetSlots {
         }
     }
 
+    // 超出用户约束条数上限时按优先级逐条淘汰（优先保禁止项和头尾纠偏）
     private void trimUserConstraints() {
         if (userConstraints.size() <= ContextPinsState.MAX_USER_CONSTRAINTS) return;
         truncatedFields.add("user_constraints");
@@ -201,6 +210,7 @@ class ContextPinsBudgetSlots {
         }
     }
 
+    // 后台命令超上限时从最老的条目开始淘汰
     private void trimPendingCommands() {
         if (pendingCommands.size() <= ContextPinsState.MAX_PENDING_COMMANDS) return;
         truncatedFields.add("pending_commands");
@@ -209,7 +219,9 @@ class ContextPinsBudgetSlots {
         }
     }
 
+    // 按价值从低到高每次淘汰一条元数据（归档引用 -> 技能 -> 死路 -> 环境限制 -> 已改文件 -> 验证 -> 后台命令 -> 用户约束）
     private boolean evictNextLowestPriorityField() {
+        // 先丢最容易重新查到的辅助引用和技能，最关键的用户硬约束放到最后才动
         if (!references.isEmpty()) {
             references.removeFirst();
         } else if (!skills.isEmpty()) {
@@ -235,10 +247,13 @@ class ContextPinsBudgetSlots {
         return true;
     }
 
+    // 二分查找每条用户诉求最多能留多少字符，把淘汰完低优字段后空出来的预算全还给用户原文
     private String fitRequests(List<String> originals, int max) {
         int low = 1;
         int high = Math.min(max, originals.stream().mapToInt(String::length).max().orElse(0));
         String best = "";
+
+        // 用无符号右移求中点防溢出，每次用完整 JSON 序列化后的真实长度去比对 max（把转义膨胀算进去）
         while (low <= high) {
             int keep = (low + high) >>> 1;
             List<String> excerpts = originals.stream().map(request -> excerpt(request, keep)).toList();
@@ -253,6 +268,7 @@ class ContextPinsBudgetSlots {
         return best;
     }
 
+    // 淘汰验证记录时先丢已过期和已通过的，真动到实时 FAIL 时额外标明 failures 已截断防误判“全绿”
     private void evictVerification() {
         truncatedFields.add("verification_state.checks");
         for (String prefix : List.of("STALE_PASS ", "STALE_INCOMPLETE ", "STALE_FAIL ", "PASS ", "INCOMPLETE ")) {
@@ -262,6 +278,7 @@ class ContextPinsBudgetSlots {
         truncatedFields.add("verification_state.failures");
     }
 
+    // 删除第一条带指定状态前缀的验证记录
     private boolean removeFirstCheckWithPrefix(String prefix) {
         for (int i = 0; i < verificationChecks.size(); i++) {
             if (!verificationChecks.get(i).startsWith(prefix)) continue;
@@ -271,7 +288,9 @@ class ContextPinsBudgetSlots {
         return false;
     }
 
+    // 把当前槽位序列化成带闭合 XML 标签的 JSON 元数据块，空字段省略以省空间
     private String renderedWithRequests(List<String> reqs) {
+        // 先写固定头字段和必填数组，再按需追加非空可选槽位
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("schema_version", schemaVersion);
         payload.put("source_sha256", source);
@@ -285,6 +304,8 @@ class ContextPinsBudgetSlots {
         if (!envConstraints.isEmpty()) payload.put("environment_constraints", envConstraints);
         if (!deadEnds.isEmpty()) payload.put("dead_ends", deadEnds);
         if (!skills.isEmpty()) payload.put("active_skills", skills);
+
+        // 用户诉求或硬约束被裁过时，顺手挂上 read_task_history 提示模型可以回去翻完整原文
         if (!truncatedFields.isEmpty()) payload.put("truncated_fields", truncatedFields);
         if (truncatedFields.contains("user_requests") || truncatedFields.contains("user_constraints")) {
             payload.put("user_history_tool", "read_task_history");
@@ -292,6 +313,7 @@ class ContextPinsBudgetSlots {
         return ContextPins.MARKER + JSON.writeValueAsString(payload) + ContextPins.END;
     }
 
+    // 写入验证状态摘要；如果之前被迫丢掉过失败记录，绝不能继续对外标成 verified
     private void putVerificationState(Map<String, Object> payload) {
         if (verificationChecks.isEmpty()) return;
         String status = ContextPinsToolTracker.verificationStatus(verificationChecks);
@@ -302,6 +324,7 @@ class ContextPinsBudgetSlots {
         payload.put("verification_state", verification);
     }
 
+    // 把 JSON 数组里的文本元素顺次拷贝到目标列表
     private static void copyArray(JsonNode node, List<String> target) {
         if (node.isArray()) {
             node.forEach(item -> target.add(item.asString("")));
@@ -332,6 +355,8 @@ class ContextPinsBudgetSlots {
         if (prefix.length() <= budget) {
             return prefix;
         }
+
+        // 预算紧到塞不下省略标记+最小头尾时，退化成纯前缀截断（避开切碎 UTF-16 代理对）
         int markLen = SHAVED_SUMMARY_MARK.length();
         if (budget <= markLen + 40) {
             int cut = budget;
@@ -340,6 +365,8 @@ class ContextPinsBudgetSlots {
             }
             return prefix.substring(0, cut);
         }
+
+        // 常规情况按 2/3 头 + 1/3 尾保留，首尾边界都避开表情符号等双字代理对
         int keep = budget - markLen;
         int head = Math.max(40, keep * 2 / 3);
         int tail = Math.max(0, keep - head);

@@ -19,6 +19,9 @@ class ToolStartGuard implements Supplier<String> {
         this.pendingInput = pendingInput;
     }
 
+    /**
+     * 执行前复查取消与插话信号：先查取消、再试探一次插话、再查取消，有任一信号就返回跳过文案
+     */
     @Override
     public String get() {
         if (cancellation.cancelledBeforeTool()) return "运行已暂停或取消，本次调用未执行。";
@@ -27,6 +30,9 @@ class ToolStartGuard implements Supplier<String> {
         return correction != null && correction.hasInput() ? "用户已纠正当前任务，本次调用未执行，请重新规划。" : null;
     }
 
+    /**
+     * 只在还没抓到有效用户纠偏时拉取一次队列，避免覆盖已捕获的插话
+     */
     private void pollPendingCorrection() {
         if (correction != null && correction.hasInput()) return;
         Message next = pendingInput.get();

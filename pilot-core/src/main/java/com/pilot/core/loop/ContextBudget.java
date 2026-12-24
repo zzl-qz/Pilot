@@ -67,6 +67,7 @@ class ContextBudget {
         this.compactor = Checks.isNotNull(compactor, "摘要压缩器不能为空");
     }
 
+    // 手动覆盖估算校准系数，自动钳制在安全区间内
     void setTokenScale(double scale) {
         if (Double.isFinite(scale) && scale > 0.0) {
             this.tokenScale = Math.clamp(scale, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
@@ -78,6 +79,7 @@ class ContextBudget {
         this.warmPrefixCache = warm;
     }
 
+    // 切换模型或重开会话时清零校准倍率与热缓存标记，免得拿旧模型的账本算新模型
     void resetTokenScale() {
         this.tokenScale = 1.0;
         this.tokenScaleCalibrated = false;
@@ -175,6 +177,7 @@ class ContextBudget {
         return usage(messages, charBudget, tokenBudget, 0);
     }
 
+    // 带固定开销（如工具定义、系统提示额外开销）的水位计算口径
     static double usage(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens) {
         double byChars = ContextCompactor.totalChars(messages) / (double)Math.max(1, charBudget);
         double byTokens = (ContextCompactor.estimateTokens(messages) + Math.max(0, fixedOverheadTokens))
@@ -182,6 +185,7 @@ class ContextBudget {
         return Math.max(byChars, byTokens);
     }
 
+    // 预算切小或切大时把冷却水位清零，不然换模型后可能沿用旧预算的触发门槛
     private void resetCooldownIfBudgetChanged(int tokensLimit, int charsLimit) {
         if (lastTokenBudget == tokensLimit && lastCharBudget == charsLimit) {
             return;
@@ -206,13 +210,14 @@ class ContextBudget {
         return scaledUsage(probe, charsLimit, tokensLimit, overhead) < PRE_COMPACT_RATIO;
     }
 
+    // 记录第一层本地清理的结果与推进后的冷却线，方便预演模式不落盘
     private static class PruneStep {
 
-        private final boolean pruned;
-        private final int pruneCharsAt;
-        private final int pruneTokensAt;
-        private final int truncateCharsAt;
-        private final int truncateTokensAt;
+        private final boolean pruned; // 是否实际清理了旧图或旧工具输出
+        private final int pruneCharsAt; // 下次允许第一层清理的字符线
+        private final int pruneTokensAt; // 下次允许第一层清理的 token 线
+        private final int truncateCharsAt; // 下次允许第二层截断的字符线
+        private final int truncateTokensAt; // 下次允许第二层截断的 token 线
 
         private PruneStep(boolean pruned, int pruneCharsAt, int pruneTokensAt, int truncateCharsAt,
             int truncateTokensAt) {
@@ -227,11 +232,14 @@ class ContextBudget {
     /** 第一、二层本地清理：占位符化、旧图降级与超长输出首尾截断 */
     private void localCleanup(List<Message> messages, int tokensLimit, int charsLimit, int overhead, int boundary,
         boolean commit) {
+        // 先跑第一层清理（旧图降级 + 旧输出占位符化），顺手算出下一轮冷却步长
         int charStep = Math.max(1, (int)(charsLimit * COOLDOWN_STEP_RATIO));
         int tokenStep = Math.max(1, (int)(tokensLimit * COOLDOWN_STEP_RATIO));
         PruneStep step = tryFirstLayerPrune(messages, tokensLimit, charsLimit, overhead, boundary, charStep, tokenStep);
         int truncateCharsAt = step.truncateCharsAt;
         int truncateTokensAt = step.truncateTokensAt;
+
+        // 水位还在第二层截断线以上时，才动刀做超长输出首尾截断，并把截断冷却线往后推
         double usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
         int curChars = ContextCompactor.totalChars(messages);
         int curTokens = scaledTokens(messages, overhead);
@@ -241,6 +249,8 @@ class ContextBudget {
             truncateCharsAt = ContextCompactor.totalChars(messages) + charStep;
             truncateTokensAt = scaledTokens(messages, overhead) + tokenStep;
         }
+
+        // 预演探针 commit=false 时不写回状态，避免污染真实滞回水位
         if (!commit) return;
         if (step.pruned) lastPruneApply = applyIndex;
         nextPruneChars = step.pruneCharsAt;
@@ -249,6 +259,7 @@ class ContextBudget {
         nextTruncateTokens = truncateTokensAt;
     }
 
+    // 尝试执行第一层清理：必须跨过水位线和步数冷却（或触及硬保护线），避免每步都改前缀击穿 KV 缓存
     private PruneStep tryFirstLayerPrune(List<Message> messages, int tokensLimit, int charsLimit, int overhead,
         int boundary, int charStep, int tokenStep) {
         double usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
@@ -276,10 +287,13 @@ class ContextBudget {
         return new PruneStep(pruned, pruneCharsAt, pruneTokensAt, truncateCharsAt, truncateTokensAt);
     }
 
+    // 水位回到预压线以下时松绑退避计数；降到恢复线以下才解除熔断开关
     private void updateLowPressureState(double usage) {
         backoffUntilChars = 0;
         backoffUntilTokens = 0;
         consecutiveCompactFailures = 0;
+
+        // 彻底安全（低于恢复线）直接复位熔断；否则只要挺过了快速回填观察窗，也清掉回填连击
         if (usage < CIRCUIT_RECOVERY_RATIO) {
             compactCircuitOpen = false;
             rapidRefillStreak = 0;
@@ -293,6 +307,7 @@ class ContextBudget {
         }
     }
 
+    // 判断是否仍在上次无收益摘要的退避窗口内
     private boolean inBackoff(List<Message> messages, int overhead) {
         // 上次摘要无收益后，在上下文再涨 5% 之前不再重复调用摘要模型
         int currentChars = ContextCompactor.totalChars(messages);
@@ -301,12 +316,16 @@ class ContextBudget {
             && currentTokens < backoffUntilTokens;
     }
 
+    // 执行一轮或多轮摘要压缩：水位超过强制线时最多连压 MAX_COMPACT_ROUNDS 轮，降回安全线即停
     private boolean runCompactionRounds(List<Message> messages, int tokensLimit, int charsLimit, int overhead,
         int boundary, double usage, Consumer<SessionEvent> events) {
+        // 先把校准后目标水位换算回本地未校准 token 口径，供 compactor 内部估算对齐
         int rounds = usage >= FORCE_COMPACT_RATIO ? MAX_COMPACT_ROUNDS : 1;
         int targetChars = Math.max(1, (int)(charsLimit * TARGET_RATIO));
         int targetCalibrated = Math.max(1, (int)(tokensLimit * TARGET_RATIO) - scaledTokens(List.of(), overhead));
         int targetTokens = Math.max(1, unscaleTokens(targetCalibrated));
+
+        // 仅压缩 [0, end) 已观察前缀，每轮按实际缩短条数同步前移 end 边界
         boolean reduced = false;
         int end = boundary;
         for (int round = 0; round < rounds; round++) {
@@ -326,6 +345,7 @@ class ContextBudget {
         return reduced;
     }
 
+    // 按本轮摘要是否真的省下空间更新退避线与熔断状态，防止摘要反复空转烧 token
     private void updateCompactionOutcome(List<Message> messages, int overhead, boolean reduced) {
         if (reduced) {
             backoffUntilChars = 0;
@@ -335,6 +355,8 @@ class ContextBudget {
             rapidRefillCounted = false;
             return;
         }
+
+        // 没压下来就拉一条 +5% 退避线，连续失败达标直接拉闸熔断
         int totalChars = ContextCompactor.totalChars(messages);
         int totalTokens = scaledTokens(messages, overhead);
         backoffUntilChars = (int)(totalChars * 1.05) + 1;
@@ -345,10 +367,13 @@ class ContextBudget {
         }
     }
 
+    // 监测“刚压完没几步又撞墙”的死循环，连续触发超限就拉闸改走本地清理+硬裁剪
     private void recordRapidRefill() {
         if (lastSuccessfulCompactApply < 0 || rapidRefillCounted) {
             return;
         }
+
+        // 每次成功压缩后最多计一次回填，落在窗口内累加连击，否则归零重算
         int distance = applyIndex - lastSuccessfulCompactApply;
         rapidRefillCounted = true;
         if (distance <= RAPID_REFILL_WINDOW_APPLIES) {
@@ -362,6 +387,7 @@ class ContextBudget {
         lastSuccessfulCompactApply = -1;
     }
 
+    // 按动态校准倍率折算消息+固定开销对应的真实 token 数
     private int scaledTokens(List<Message> messages, int overhead) {
         long raw = (long)ContextCompactor.estimateTokens(messages) + Math.max(0, overhead);
         if (raw <= 0) {
@@ -370,6 +396,7 @@ class ContextBudget {
         return (int)Math.max(1L, Math.min(Integer.MAX_VALUE, Math.round(raw * tokenScale)));
     }
 
+    // 把校准后 token 目标逆算回本地估算口径（与 scaledTokens 互逆）
     private int unscaleTokens(int calibratedTokens) {
         if (calibratedTokens <= 0) {
             return 0;
@@ -377,12 +404,14 @@ class ContextBudget {
         return (int)Math.max(1L, Math.min(Integer.MAX_VALUE, Math.round(calibratedTokens / tokenScale)));
     }
 
+    // 校准后的双口径占用率，取字符和 token 两边更高的那一个
     private double scaledUsage(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens) {
         double byChars = ContextCompactor.totalChars(messages) / (double)Math.max(1, charBudget);
         double byTokens = scaledTokens(messages, fixedOverheadTokens) / (double)Math.max(1, tokenBudget);
         return Math.max(byChars, byTokens);
     }
 
+    // 第四层兜底硬裁剪：跨过 DROP_RATIO 时把已观察前缀里最旧消息组丢到目标水位，尾部未观察消息不动
     private void dropIfOverBudget(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens,
         int boundary) {
         if (scaledUsage(messages, charBudget, tokenBudget, fixedOverheadTokens) < DROP_RATIO) return;

@@ -79,11 +79,14 @@ final class WorkflowToolRules {
      * 只接纳原话中唯一且已存在的工作区相对路径；不将搜索命中、同名文件或软链目标当作用户指定文件
      */
     static Path singleEditTarget(Path workspace, String goal) {
+        // 先剔除“无需计划”之类的话，防止误触发下面的计划/审批守卫词，再拦掉只读、调研和高风险请求
         String scope = NO_PLAN_REQUESTED.matcher(goal).replaceAll(" ");
         if (workspace == null || GoalIntent.isExplicitReadOnly(goal) || GoalIntent.isResearchOnly(goal)
                 || SINGLE_EDIT_SCOPE_GUARD.matcher(scope).find()) {
             return null;
         }
+
+        // 从原话里捞文件提及：必须恰好只提了一个文件，且剩下文本里有明确的直接修改动词
         Matcher mentions = FILE_MENTION.matcher(goal);
         if (!mentions.find()) {
             return null;
@@ -96,10 +99,15 @@ final class WorkflowToolRules {
         return resolveSingleEdit(workspace, file);
     }
 
+    /**
+     * 校验并规范化单文件快改目标：禁敏感文件、禁绝对路径、禁隐藏目录、禁软链逃逸
+     */
     static Path resolveSingleEdit(Path workspace, String file) {
         if (file == null || file.isBlank() || SensitiveFileGuard.isSensitivePath(file)) {
             return null;
         }
+
+        // 只接受工作区下的普通源码/文本相对路径，并比对 realPath 防止通过软链绕出边界
         try {
             Path relative = workspace.getFileSystem().getPath(file);
             if (relative.getRoot() != null
@@ -114,6 +122,9 @@ final class WorkflowToolRules {
         }
     }
 
+    /**
+     * 检查相对路径里是否包含以点开头的隐藏目录/文件（放行当前目录 "."）
+     */
     private static boolean hasHiddenPathSegment(Path relative) {
         for (Path part : relative) {
             String name = part.toString();
@@ -122,8 +133,12 @@ final class WorkflowToolRules {
         return false;
     }
 
+    /**
+     * 判断某个工具在“计划未获批/非编码阶段”是否允许放行
+     */
     static boolean allowedBeforeApproval(Phase phase, String toolName, boolean writesFiles, boolean readOnlyForArgs,
                                          Map<String, Object> args, boolean allowBrowserAgent) {
+        // 计划已经被用户拒了，就不许再调 request_plan_approval 死缠烂打
         if (phase == Phase.PLAN_DECLINED && ToolNames.REQUEST_PLAN_APPROVAL.equals(toolName)) {
             return false;
         }
@@ -133,9 +148,13 @@ final class WorkflowToolRules {
         if ("publish_artifact".equals(toolName)) {
             return isInlinePlanArtifact(args);
         }
+
+        // 浏览器代理只在明确开启且非 /plan 只读规划模式下放行
         if (ToolNames.BROWSER_AGENT.equals(toolName) || ToolNames.BROWSER.equals(toolName)) {
             return allowBrowserAgent && phase != Phase.PLAN_ONLY;
         }
+
+        // 拦截带写副作用的蜂群协作、批处理与子代理派生调用，纯只读工具才放行
         if (ToolNames.SWARM_BOARD.equals(toolName) && isMutatingSwarmBoard(args)) {
             return false;
         }
@@ -145,7 +164,11 @@ final class WorkflowToolRules {
         return !writesFiles && readOnlyForArgs && !(ToolNames.SPAWN_AGENT.equals(toolName) && isMutatingSpawn(args));
     }
 
+    /**
+     * 按当前所处阶段拼出对应的硬拒绝报错文案，明确告诉模型下一步该干什么
+     */
     static String denial(Phase current, RequestCategory category, String toolName) {
+        // 按阶段分支给出可执行的纠偏指引，避免只丢一句冷冰冰的拒绝
         return switch (current) {
             case CLASSIFYING -> "ERROR: [工作流硬门禁·入口分流] 当前尚未完成请求分类，严禁调用写入或修改工具（" + toolName
                     + "）。请先调用 classify_request 判断任务类型（PURE_QA / RESEARCH / NEEDS_CLARIFICATION / SIMPLE_EDIT / COMPLEX_CODING）。";
@@ -167,6 +190,9 @@ final class WorkflowToolRules {
         };
     }
 
+    /**
+     * 校验计划步骤是否非空且每一步都填了明确验证方式，通过返回 null
+     */
     static String validatePlanItems(List<PlanItem> items) {
         if (items.isEmpty()) {
             return "ERROR: 计划不能为空，请先分解出至少 1 个带验证方式的具体步骤。";
@@ -180,6 +206,9 @@ final class WorkflowToolRules {
         return null;
     }
 
+    /**
+     * 安全解析持久化的阶段名，空值或未知旧枚举兜底回退 CLASSIFYING
+     */
     static Phase parsePhase(String raw) {
         if (raw == null || raw.isBlank()) {
             return Phase.CLASSIFYING;
@@ -191,6 +220,9 @@ final class WorkflowToolRules {
         }
     }
 
+    /**
+     * 安全解析持久化的任务分类名，失败时返回调用方指定的兜底分类
+     */
     static RequestCategory parseCategoryOrDefault(String raw, RequestCategory fallback) {
         if (raw == null || raw.isBlank()) {
             return fallback;
@@ -202,6 +234,9 @@ final class WorkflowToolRules {
         }
     }
 
+    /**
+     * 判断该目标是否必须走编码前计划审批（只读、用户显式要求先看计划，或涉及部署/迁移等高风险操作）
+     */
     static boolean requiresPlanReview(String goal) {
         if (goal == null || goal.isBlank()) {
             return false;
@@ -211,6 +246,9 @@ final class WorkflowToolRules {
                 || HIGH_RISK_PLAN_REVIEW.matcher(scope).find();
     }
 
+    /**
+     * 判断用户原话有没有明说“先给计划/等我确认后再改”
+     */
     static boolean isExplicitPlanApprovalRequest(String goal) {
         if (goal == null || goal.isBlank()) {
             return false;
@@ -240,6 +278,9 @@ final class WorkflowToolRules {
                 + "\n写工具已直接解锁。请先阅读相关上下文再精准编辑，并在完成后通过真实构建或测试验证。";
     }
 
+    /**
+     * 拼出非编码分类锁定后的返回提示文案
+     */
     static String nonCodingClassificationMessage(RequestCategory category, String reason) {
         return switch (category) {
             case PURE_QA -> "[请求分类已锁定] 类型=PURE_QA（无需写代码）| 原因：" + reason
@@ -270,6 +311,9 @@ final class WorkflowToolRules {
                         + "请先调用 classify_request 输出分类判断（PURE_QA / RESEARCH / NEEDS_CLARIFICATION / SIMPLE_EDIT / COMPLEX_CODING），再按对应通道处理。");
     }
 
+    /**
+     * 检查当前阶段能否提交计划审批，不能提交（或已经批准过）时返回提前终结结果
+     */
     static PlanSubmissionResult earlyPlanError(Phase phase, RequestCategory category, String persistedPlanPath) {
         return switch (phase) {
             case CLASSIFYING -> new PlanSubmissionResult(false, false,
@@ -284,6 +328,9 @@ final class WorkflowToolRules {
         };
     }
 
+    /**
+     * 根据审批结果（批准/退回修订/彻底拒批）生成给模型的下一步指令
+     */
     static PlanSubmissionResult planDecisionResult(boolean approved, boolean revise, String feedback, String planPath) {
         if (approved) {
             return new PlanSubmissionResult(true, true,
@@ -305,12 +352,18 @@ final class WorkflowToolRules {
                 planPath);
     }
 
+    /**
+     * 校验入口分类入参和当前阶段是否自洽，发现矛盾或越权时返回报错文案
+     */
     static String classificationInputError(Phase phase, RequestCategory nextCategory, boolean needsCodeChanges,
                                            List<String> questions) {
+        // 已锁定的只读/待澄清/拒批态，禁止靠再次分类偷偷解锁写权限
         if (phase == Phase.PLAN_ONLY || phase == Phase.CLARIFYING || phase == Phase.READ_ONLY_ANSWER
                 || phase == Phase.PLAN_DECLINED) {
             return "ERROR: 当前处于 " + phase + " 阶段，不能通过重复分类改变任务范围。";
         }
+
+        // 校验分类枚举和 needsCodeChanges 标志不能自相矛盾
         if (nextCategory.isCoding() && !needsCodeChanges) {
             return "ERROR: 分类 " + nextCategory
                     + " 属于编码任务，needsCodeChanges 必须为 true；若不需要改代码，请改选 PURE_QA / RESEARCH / NEEDS_CLARIFICATION。";
@@ -319,6 +372,8 @@ final class WorkflowToolRules {
             return "ERROR: 分类 " + nextCategory
                     + " 属于非编码任务，严禁修改文件，needsCodeChanges 必须为 false；若确实需要改代码，请改选 SIMPLE_EDIT / COMPLEX_CODING。";
         }
+
+        // 选了需要澄清就必须把具体问题列出来，不能空手卡住流程
         if (nextCategory == RequestCategory.NEEDS_CLARIFICATION
                 && (questions == null || questions.stream().allMatch(q -> q == null || q.isBlank()))) {
             return "ERROR: 分类为 NEEDS_CLARIFICATION 时必须在 clarificationQuestions 中列出至少 1 个具体的澄清问题。";
@@ -326,6 +381,9 @@ final class WorkflowToolRules {
         return null;
     }
 
+    /**
+     * 判断 publish_artifact 是否只是发布内联计划/任务清单（不写工作区文件），这类才在审批前放行
+     */
     private static boolean isInlinePlanArtifact(Map<String, Object> args) {
         if (args == null) {
             return false;
@@ -338,10 +396,15 @@ final class WorkflowToolRules {
         return "implementation_plan".equals(kind) || "task_list".equals(kind);
     }
 
+    /**
+     * 判断 spawn_agent 是否可能带写权限或恢复旧写代理，避免在未审批阶段绕过主循环门禁
+     */
     private static boolean isMutatingSpawn(Map<String, Object> args) {
         if (args == null) {
             return false;
         }
+
+        // 显式要求写权限、隔离 worktree 或写类模式的一律算带写副作用
         if (Boolean.TRUE.equals(args.get("write")) || Boolean.TRUE.equals(args.get("worktree"))) {
             return true;
         }
@@ -352,6 +415,8 @@ final class WorkflowToolRules {
         if ("worktree".equals(lowerArg(args, "isolation"))) {
             return true;
         }
+
+        // 指定了非内置只读代理，或者恢复已有子代理会话的，也按有写风险拦下
         String agent = lowerArg(args, "agent");
         if (!agent.isEmpty() && !READ_ONLY_SPAWN_MODES.contains(mode) && !READ_ONLY_BUILTIN_AGENTS.contains(agent)) {
             return true;
@@ -368,6 +433,9 @@ final class WorkflowToolRules {
         return "save_selector".equals(lowerArg(args, "action"));
     }
 
+    /**
+     * 安全取出参数字典里的字段并转成去空格小写字符串，缺省返回空串
+     */
     private static String lowerArg(Map<String, Object> args, String key) {
         if (args == null) {
             return "";

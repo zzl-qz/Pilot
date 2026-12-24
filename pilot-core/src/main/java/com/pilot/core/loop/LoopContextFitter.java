@@ -53,6 +53,7 @@ class LoopContextFitter {
     private int runStartIndex = 1; // 本轮新对话在 messages 中的起点，历史折叠时同步左移
     private int contextCeiling; // 服务端拒收超长请求后记录的字符天花板，0 表示未触发
 
+    // 装配压缩器与四层预算状态机，并在真正触发摘要前挂载 PreCompact 钩子与账本焦点
     LoopContextFitter(ModelClient client, ToolRegistry tools, AgentLoop.Config config, ToolExecutor toolExecutor,
         AtomicBoolean observedCacheHit, Callbacks callbacks) {
         this.client = Checks.isNotNull(client, "模型客户端不能为空");
@@ -140,6 +141,8 @@ class LoopContextFitter {
     void fitHistoryToInputBudget(List<Message> messages, Consumer<SessionEvent> events, String guidance) {
         activeEvents = events == null ? NOOP_EVENTS : events;
         int before = ContextCompactor.totalChars(messages);
+
+        // 第一步先走无损/低损清理：把旧工具输出占位符化、旧截图降级、超长输出掐头去尾
         if (!requestFits(messages, guidance)) {
             pruneObservedToolOutputs(messages);
             ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES, observedThroughIndex);
@@ -147,15 +150,20 @@ class LoopContextFitter {
                 observedThroughIndex);
             ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         }
+
+        // 还装不下就逐级加码：按线上输入上限做交接摘要 -> 整组丢最旧消息 -> 极端掐中截断
         compactToWireLimitIfNeeded(messages, guidance);
         dropOldestGroupsUntilFits(messages, guidance);
         LoopContextFitterShaver.shaveWhile(messages, observedThroughIndex, () -> !requestFits(messages, guidance));
+
+        // 只要真发生了瘦身就通知上层视图失效并向前端报一条继续提示
         if (ContextCompactor.totalChars(messages) < before) {
             notifyContextShrink();
             activeEvents.accept(new RunContinued(1, 1, "上下文超过安全输入预算，已折叠更早的记录并继续"));
         }
     }
 
+    // 仍超线上窗口且删历史有意义（单条 system 本身不超限）时，关闭热缓存保护直接按 wireLimit 走一轮摘要
     private void compactToWireLimitIfNeeded(List<Message> messages, String guidance) {
         if (requestFits(messages, guidance) || !historyCanShrink(messages)) return;
         int wireLimit = Math.max(1, (int)Math.min(Integer.MAX_VALUE,
@@ -223,6 +231,8 @@ class LoopContextFitter {
         }
         String target = goal.strip();
         int partialMatch = -1;
+
+        // 倒序找真实用户输入（跳过交接消息）：精确匹配立刻返回，否则先记下最近一次包含目标的下标兜底
         for (int i = messages.size() - 1; i >= 1; i--) {
             Message message = messages.get(i);
             if (!message.isRealUserTurn() || ContextPins.isHandoff(message.content())) {
@@ -274,6 +284,7 @@ class LoopContextFitter {
         return LoopContextFitterShaver.shaveLongestMessage(messages, observedThroughIndex, handoffShaver);
     }
 
+    // 服务端报坏图时按报错提示剔除图片，成功剔除后顺手通知上下文瘦身
     boolean stripRejectedImagesForServerError(List<Message> messages, String errorMessage, boolean stripAll) {
         boolean stripped =
             LoopContextFitterImages.stripRejectedImagesForServerError(messages, errorMessage, stripAll);
@@ -283,6 +294,7 @@ class LoopContextFitter {
         return stripped;
     }
 
+    // 切到纯文本模型时把历史里的全部图片降级为路径引用
     boolean stripAllImagesForTextOnlyModel(List<Message> messages) {
         boolean stripped = LoopContextFitterImages.stripAllImagesForTextOnlyModel(messages);
         if (stripped) {
@@ -291,11 +303,14 @@ class LoopContextFitter {
         return stripped;
     }
 
+    // 压缩前触发 PRE_COMPACT 生命周期钩子，提取钩子返回的补充焦点文本
     private String firePreCompactHook(List<Message> messages) {
         Hooks hooks = callbacks.hooksSupplier().get();
         if (hooks == null || !hooks.hasHooks(Hooks.Event.PRE_COMPACT) || toolExecutor == null) {
             return null;
         }
+
+        // 把当前消息条数和字符量传给钩子，优先取 additionalContext，为空再退回取标准输出
         Hooks.Result result = toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
             Map.of("message_count", messages.size(), "char_count", ContextCompactor.totalChars(messages)), activeEvents,
             callbacks.beforeHookGuard());
@@ -310,6 +325,7 @@ class LoopContextFitter {
         return out.isEmpty() ? null : out;
     }
 
+    // 把钩子焦点与运行账本摘录拼在一起，尖括号先转义防破坏摘要模板标签
     private static String mergeCompactionFocus(String hookFocus, String factsFocus) {
         String cleanHook = hookFocus == null ? "" : hookFocus.strip();
         String cleanFacts = Texts.oneLine(factsFocus, 500).replace("<", "&lt;").replace(">", "&gt;");
@@ -323,6 +339,7 @@ class LoopContextFitter {
         return !ModelProfile.COMPACTION_LOCAL.equals(client.profile().compactionMode());
     }
 
+    // 读取 JVM 属性 pilot.context.max-chars 覆盖字符护栏（调试/排障用），非法值当未配置
     private static int explicitCharOverride() {
         String override = System.getProperty("pilot.context.max-chars");
         if (override == null || override.isBlank()) {
@@ -340,6 +357,7 @@ class LoopContextFitter {
         ContextCompactor.truncateLongToolOutputs(messages, observedThroughIndex);
     }
 
+    // 循环整组丢弃最旧已观察消息（每次砍到 2/3），直到请求装进预算或删无可删
     private void dropOldestGroupsUntilFits(List<Message> messages, String guidance) {
         int guard = messages.size() + 1;
         while (guard-- > 0 && !requestFits(messages, guidance)) {
@@ -355,6 +373,7 @@ class LoopContextFitter {
         }
     }
 
+    // 历史被折叠或裁短后，同步把已观察边界和本轮起点往前挪同等条数
     private void shiftMessageBoundaries(int beforeSize, int afterSize) {
         int removed = Math.max(0, beforeSize - afterSize);
         observedThroughIndex = Math.max(0, Math.min(afterSize, observedThroughIndex - removed));
@@ -366,6 +385,7 @@ class LoopContextFitter {
             || ContextCompactor.estimateTokens(messages) > targetTokens;
     }
 
+    // 检查光靠压历史有没有救：如果连单条 system 提示都超窗，压缩历史也无济于事
     private boolean historyCanShrink(List<Message> messages) {
         if (messages.isEmpty()) {
             return false;
@@ -377,6 +397,7 @@ class LoopContextFitter {
         return assessBudget(callbacks.requestBuilder().apply(messages, guidance)).fits();
     }
 
+    // 估算除消息正文之外的固定 token 开销（主要是工具定义 JSON）
     private int fixedOverheadTokens(List<Message> messages) {
         long full = RequestBudget.assess(messages, tools.definitions(), client.capacity()).estimatedInputTokens();
         long body = ContextCompactor.estimateTokens(messages);
@@ -388,6 +409,7 @@ class LoopContextFitter {
         return override > 0 ? override : config.contextLimit();
     }
 
+    // 通知外部（如缓存视图）上下文已收缩，吞掉异常避免影响主循环
     private void notifyContextShrink() {
         try {
             shrinkListener.run();

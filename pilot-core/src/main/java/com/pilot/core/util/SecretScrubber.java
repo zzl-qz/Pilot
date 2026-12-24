@@ -30,10 +30,14 @@ public final class SecretScrubber {
         if (value == null || value.isEmpty()) {
             return value == null ? "" : value;
         }
+
+        // 先脱敏多行私钥块、IM Webhook 和带账号密码的 URL
         String result = SecretPatterns.PEM_PRIVATE_KEY.matcher(value)
                 .replaceAll(SecretPatterns.REDACTED_KEY_PLACEHOLDER);
         result = scrubWebhooks(result);
         result = SecretPatterns.URL_CREDENTIALS.matcher(result).replaceAll("$1$2:" + SecretPatterns.MASK + "@");
+
+        // 再脱敏认证头、JSON/CLI/键值对里的敏感字段，最后兜底扫云签名、JWT 和主流厂商前缀
         result = SecretPatterns.AUTH_SCHEME.matcher(result).replaceAll("$1" + SecretPatterns.MASK);
         result = SecretPatterns.JSON_SECRET.matcher(result).replaceAll("$1" + SecretPatterns.MASK + "$3");
         result = SecretPatterns.ESCAPED_JSON_SECRET.matcher(result).replaceAll("$1" + SecretPatterns.MASK + "$3");
@@ -127,6 +131,9 @@ public final class SecretScrubber {
         return new OutboundScanResult(result, hits[0], hits[0] == 0 ? Set.of() : Set.copyOf(categories));
     }
 
+    /**
+     * 脱敏飞书、钉钉、企微和 Slack 机器人 Webhook 里的 token/sign/key 参数
+     */
     private static String scrubWebhooks(String input) {
         String result = SecretPatterns.FEISHU_WEBHOOK.matcher(input).replaceAll("$1" + SecretPatterns.MASK);
         result = replaceLoop(SecretPatterns.DINGTALK_WEBHOOK, result, "$1" + SecretPatterns.MASK);
@@ -134,6 +141,9 @@ public final class SecretScrubber {
         return SecretPatterns.SLACK_WEBHOOK.matcher(result).replaceAll("$1" + SecretPatterns.MASK);
     }
 
+    /**
+     * 检查文本中是否出现任意主流 IM Webhook 密钥地址
+     */
     private static boolean containsWebhookSecret(String input) {
         return SecretPatterns.FEISHU_WEBHOOK.matcher(input).find()
                 || SecretPatterns.DINGTALK_WEBHOOK.matcher(input).find()
@@ -141,6 +151,9 @@ public final class SecretScrubber {
                 || SecretPatterns.SLACK_WEBHOOK.matcher(input).find();
     }
 
+    /**
+     * 最多循环替换 4 轮，覆盖同一条钉钉/企微 URL 里同时带 access_token 和 sign 多个查询参数的情况
+     */
     private static String replaceLoop(Pattern pattern, String input, String replacement) {
         String current = input;
         for (int i = 0; i < 4; i++) {
@@ -153,6 +166,9 @@ public final class SecretScrubber {
         return current;
     }
 
+    /**
+     * 正则全量替换并累加命中次数和脱敏分类（没命中直接返回原串省分配）
+     */
     private static String replaceCounting(Pattern pattern, String input, String replacement, String category,
                                           int[] hits, Set<String> categories) {
         Matcher matcher = pattern.matcher(input);
@@ -169,6 +185,9 @@ public final class SecretScrubber {
         return out.toString();
     }
 
+    /**
+     * 多轮计数替换（应对同一 URL 上同时存在多个敏感查询参数的场景）
+     */
     private static String replaceLoopCounting(Pattern pattern, String input, String replacement, String category,
                                               int[] hits, Set<String> categories) {
         String current = input;
@@ -183,12 +202,17 @@ public final class SecretScrubber {
         return current;
     }
 
+    /**
+     * 对弱结构凭据字段做逐条复核：占位符/代码表达式原样放行，真凭据才打码并计入命中统计
+     */
     private static String replaceFilteredGroup(Pattern pattern, String input, int valueGroup, String replacement,
                                                String category, int[] hits, Set<String> categories) {
         Matcher matcher = pattern.matcher(input);
         if (!matcher.find()) {
             return input;
         }
+
+        // 逐条把捕获值交给 OutboundTokenClassifier 验真，安全值原样保留，避免把源码和单测夹具误打码
         StringBuilder out = new StringBuilder();
         boolean changed = false;
         do {
@@ -202,6 +226,8 @@ public final class SecretScrubber {
                 matcher.appendReplacement(out, replacement);
             }
         } while (matcher.find());
+
+        // 全部命中都被判为安全值时直接回传原字符串引用，零多余拷贝
         if (!changed) {
             return input;
         }
@@ -209,11 +235,16 @@ public final class SecretScrubber {
         return out.toString();
     }
 
+    /**
+     * 针对出站文本里的 Bearer/Basic 片段逐条判定：确认是真实凭据才脱敏，过滤文档与测试示例
+     */
     private static String replaceOutboundAuthScheme(String input, int[] hits, Set<String> categories) {
         Matcher matcher = SecretPatterns.AUTH_SCHEME.matcher(input);
         if (!matcher.find()) {
             return input;
         }
+
+        // 结合前置上下文与令牌熵特征判真，防止把英文文档里的 "basic example" 误替换成 ***
         StringBuilder out = new StringBuilder();
         boolean changed = false;
         do {
@@ -228,6 +259,8 @@ public final class SecretScrubber {
                 matcher.appendReplacement(out, Matcher.quoteReplacement(matcher.group(0)));
             }
         } while (matcher.find());
+
+        // 没有任何真凭据命中时原样返回
         if (!changed) {
             return input;
         }

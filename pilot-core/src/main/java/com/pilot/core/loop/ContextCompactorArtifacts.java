@@ -69,6 +69,7 @@ final class ContextCompactorArtifacts {
         return HANDOFF_TAG.matcher(text).replaceAll("&lt;$1&gt;");
     }
 
+    // 转义并按摘要上限截断文本，防止单份摘要失控膨胀
     static String boundedSummary(String summary) {
         String text = escapeHandoffTags(summary);
         return text.length() <= ContextCompactorLocalSummary.MAX_SUMMARY_CHARS ? text
@@ -77,6 +78,7 @@ final class ContextCompactorArtifacts {
 
     /** 从最新往最旧拼接紧凑摘录，超出预算就丢弃更早的部分并标记省略 */
     static String transcript(List<Message> messages, int from, int to) {
+        // 倒序装入，预算吃满时保住最新上下文、只丢最老的记录
         List<String> parts = new ArrayList<>();
         int total = 0;
         for (int i = to - 1; i >= from; i--) {
@@ -88,6 +90,8 @@ final class ContextCompactorArtifacts {
             parts.add(part);
             total += part.length();
         }
+
+        // 再翻转回正常时间顺序拼成文本
         StringBuilder builder = new StringBuilder();
         for (int i = parts.size() - 1; i >= 0; i--) {
             builder.append(parts.get(i)).append('\n');
@@ -95,6 +99,7 @@ final class ContextCompactorArtifacts {
         return builder.toString().strip();
     }
 
+    // 把单条消息渲染成 "[角色] (调用工具: ...) 正文" 的紧凑摘要行
     static String render(Message message) {
         String content = message.content();
         if ("tool".equals(message.role()) && content.length() > TOOL_SNIPPET_CHARS) {
@@ -113,9 +118,12 @@ final class ContextCompactorArtifacts {
         if (content == null || content.length() <= TOOL_SNIPPET_CHARS) {
             return content == null ? "" : content;
         }
+        // 成功输出直接截前段即可，只有失败输出才需要精挑报错行和尾部
         if (!looksLikeFailedToolOutput(content)) {
             return content.substring(0, TOOL_SNIPPET_CHARS) + "…";
         }
+
+        // 先抽报错高亮行和最后 400 字；抽不出高亮行就退化成头尾拼接
         String normalized = ToolOutputPresenter.normalizeLineEndings(content);
         String highlights = ToolOutputPresenter.extractHighlights(normalized, true, FAILED_TOOL_HIGHLIGHT_CHARS);
         int tailStart = Math.max(0, normalized.length() - FAILED_TOOL_TAIL_CHARS);
@@ -150,12 +158,15 @@ final class ContextCompactorArtifacts {
     /** 确定性拼装并渲染 <state_snapshot>：合并实时运行时快照与消息元数据回退提取 */
     static String renderStateSnapshot(List<Message> messages, int from, int to, String pins,
         Function<String, Tool> toolLookup, Supplier<CompactionStateSnapshot> stateSnapshotSupplier) {
+        // 先取实时运行态快照，再从被折叠消息与 pins 里拼出历史回退快照
         CompactionStateSnapshot runtime = safeRuntimeSnapshot(stateSnapshotSupplier);
         Set<String> historyModified = new LinkedHashSet<>();
         String[] inheritedPlanPath = {""};
         collectTouchedFiles(messages, from, to, new LinkedHashSet<>(), historyModified, inheritedPlanPath, toolLookup);
         CompactionStateSnapshot fallback = CompactionStateSnapshot.fromPinsJson(ContextPins.parsedMetadata(pins),
             historyModified, inheritedPlanPath[0]);
+
+        // 把被折叠区间里最近的工具错误并进回退快照，合并后渲染为 XML 块
         List<String> foldedFailures = collectRecentToolFailures(messages, from, to);
         if (!foldedFailures.isEmpty()) {
             fallback = new CompactionStateSnapshot(fallback.objective(), fallback.planPath(), fallback.nonGoals(),
@@ -169,6 +180,8 @@ final class ContextCompactorArtifacts {
     static String userClues(List<Message> messages, int from, int to, String summary) {
         StringBuilder output = new StringBuilder();
         int kept = 0;
+
+        // 最多捞 6 条高价值用户原话；跳过交接消息、内部提示和摘要里已经写过的线索
         for (int index = from; index < to && index < messages.size() && kept < 6; index++) {
             Message message = messages.get(index);
             if (!"user".equals(message.role()) || message.content() == null) {
@@ -219,6 +232,7 @@ final class ContextCompactorArtifacts {
 
     /** 计算消息列表内容指纹，用于在远端摘要返回后检测历史是否被并发改写 */
     static String sourceFingerprint(List<Message> messages) {
+        // 把角色、正文、工具调用指纹、图片位置和附件路径依次喂进 SHA-256，中间塞 0 字节防拼接碰撞
         var digest = Sha256.newDigest();
         for (Message message : messages) {
             digest.update(message.role().getBytes(StandardCharsets.UTF_8));
@@ -242,6 +256,7 @@ final class ContextCompactorArtifacts {
         return chars(messages, group[0], group[1]);
     }
 
+    // 统计区间 [from, to) 内消息正文总字符数
     static int chars(List<Message> messages, int from, int to) {
         int total = 0;
         for (int i = from; i < to; i++) {
@@ -254,11 +269,13 @@ final class ContextCompactorArtifacts {
         return tokens(messages, group[0], group[1]);
     }
 
+    // 统计区间 [from, to) 的估算 token 数
     static int tokens(List<Message> messages, int from, int to) {
         // 与超窗判断采用相同口径：补丁参数、思考内容和图像附件都可能远大于文本回执
         return ContextCompactor.estimateTokens(messages.subList(from, to));
     }
 
+    // 统计整段消息列表正文总字符数
     static int totalChars(List<Message> messages) {
         int total = 0;
         for (Message message : messages) {
@@ -267,6 +284,7 @@ final class ContextCompactorArtifacts {
         return total;
     }
 
+    // 粗判工具输出是否像报错或非零退出码，决定要不要走高亮报错截取逻辑
     private static boolean looksLikeFailedToolOutput(String content) {
         if (ToolResults.isError(content) || content.contains("状态: FAILED") || content.contains("BUILD FAILURE")
             || content.contains("<<< FAILURE") || content.contains("<<< ERROR") || content.contains("AssertionError")
@@ -280,13 +298,17 @@ final class ContextCompactorArtifacts {
             && !rest.startsWith("0 ");
     }
 
+    // 从被折叠区间汇总已读与已改文件：同时继承旧交接清单和成功执行的工具调用
     private static void collectTouchedFiles(List<Message> messages, int from, int to, Set<String> read,
         Set<String> modified, String[] planPathHolder, Function<String, Tool> toolLookup) {
+        // 先索引所有 tool 回执，方便下一步判断某次工具调用到底成没成功
         Map<String, String> results = new HashMap<>();
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
             if ("tool".equals(message.role())) results.put(message.toolCallId(), message.content());
         }
+
+        // 再顺序扫一遍：遇到旧交接消息就继承历史清单，遇到工具调用就提取真实碰过的文件
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
             if ("user".equals(message.role()) && ContextPins.isHandoff(message.content())) {
@@ -298,6 +320,7 @@ final class ContextCompactorArtifacts {
         }
     }
 
+    // 过滤掉没结果、报错或被跳过的工具调用，只记录真正生效的文件读写
     private static void collectMessageToolPaths(List<ToolCall> calls, Map<String, String> results, Set<String> read,
         Set<String> modified, Function<String, Tool> toolLookup) {
         for (ToolCall call : calls) {
@@ -314,6 +337,8 @@ final class ContextCompactorArtifacts {
         int start = Math.max(0, from);
         int end = Math.min(messages.size(), to);
         Map<String, String> toolByCallId = indexAssistantToolNames(messages, start, end);
+
+        // 倒着扫最近 5 条工具报错，顺手剥掉已经占位符化截断的后缀提示
         Set<String> failures = new LinkedHashSet<>();
         for (int i = end - 1; i >= start && failures.size() < 5; i--) {
             Message msg = messages.get(i);
@@ -328,6 +353,7 @@ final class ContextCompactorArtifacts {
         return failures.isEmpty() ? List.of() : List.copyOf(failures);
     }
 
+    // 建立 callId -> 工具名映射，方便给错误摘要标出是哪个工具挂的
     private static Map<String, String> indexAssistantToolNames(List<Message> messages, int start, int end) {
         Map<String, String> toolByCallId = new HashMap<>();
         for (int i = start; i < end; i++) {
@@ -338,6 +364,7 @@ final class ContextCompactorArtifacts {
         return toolByCallId;
     }
 
+    // 收集单条助手消息里所有工具调用的 callId 与名称
     private static void indexToolCallNames(List<ToolCall> calls, Map<String, String> toolByCallId) {
         for (ToolCall call : calls) {
             if (call != null && call.callId() != null && call.name() != null) {
@@ -346,6 +373,7 @@ final class ContextCompactorArtifacts {
         }
     }
 
+    // 安全调用外部快照供应器，采集异常时降级为空快照，绝不拖垮主压缩流程
     private static CompactionStateSnapshot safeRuntimeSnapshot(Supplier<CompactionStateSnapshot> stateSnapshotSupplier) {
         try {
             CompactionStateSnapshot snapshot = stateSnapshotSupplier.get();
@@ -356,12 +384,15 @@ final class ContextCompactorArtifacts {
         }
     }
 
+    // 判断用户原话是否含界面控件、命名或路径/错误码等容易被摘要抹掉的硬线索
     private static boolean matchesUserClue(String text) {
         return text.contains("点击") || text.contains("控件") || text.contains("命名") || text.contains("名字")
             || USER_CLUE_TECHNICAL_PATTERN.matcher(text).find();
     }
 
+    // 解析旧交接文本里的 <read_files> 与 <modified_files> 段落，把合法路径续传下来
     private static void inheritedFiles(String summary, Set<String> read, Set<String> modified) {
+        // 用 active 指向当前正在读的集合，遇到闭合标签就置空，防止标签外的杂文混进来
         Set<String> active = null;
         for (String line : summary.lines().toList()) {
             String value = line.strip();
@@ -377,12 +408,15 @@ final class ContextCompactorArtifacts {
         }
     }
 
+    // 在预算内输出一组文件路径标签块，装不下的统计省略条数挂在结尾
     private static void appendPaths(StringBuilder output, String start, String end, Set<String> paths, int maxChars) {
         if (paths.isEmpty()) {
             return;
         }
         int sectionStart = output.length();
         output.append(start).append('\n');
+
+        // 逐条追加并预留闭合标签长度，超预算的只计数不写入
         int omitted = 0;
         for (String path : paths) {
             if (output.length() - sectionStart + path.length() + end.length() + 2 > maxChars) {

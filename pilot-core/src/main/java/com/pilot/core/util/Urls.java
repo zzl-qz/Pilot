@@ -19,6 +19,8 @@ public final class Urls {
         if (raw == null || raw.isBlank()) {
             return null;
         }
+
+        // 解析 URI 并只认 http/https 协议及非空主机名，统一转小写
         try {
             URI uri = new URI(raw.strip());
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
@@ -29,6 +31,8 @@ public final class Urls {
             if (host.isEmpty()) {
                 return null;
             }
+
+            // 省略标准默认端口（80/443），保证同一站点的 origin 字符串唯一可比
             int port = uri.getPort();
             boolean defaultPort = port < 0
                     || ("http".equals(scheme) && port == 80)

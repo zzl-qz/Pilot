@@ -106,6 +106,8 @@ final class ContextCompactorPruner {
     static int dropStaleToolImages(List<Message> messages, int keep, int observedThrough) {
         int kept = 0;
         int dropped = 0;
+
+        // 倒序数最近的工具截图：前 keep 条或模型还没看过的原样保留，更早的替换成路径提示省图像 token
         for (int i = messages.size() - 1; i >= 0; i--) {
             Message message = messages.get(i);
             if (!message.isToolImages() || message.attachments().isEmpty()) {
@@ -133,6 +135,8 @@ final class ContextCompactorPruner {
         int keepBudget = Math.max(0, keepImages);
         int kept = 0;
         int updated = 0;
+
+        // 倒序扫描用户消息：未观察到的图计入配额但绝不动它，超配额的旧图只拆出图片附件、非图附件照常保留
         for (int i = messages.size() - 1; i >= 1; i--) {
             Message message = messages.get(i);
             if (message == null || message.isToolImages() || message.attachments().isEmpty()) {
@@ -151,6 +155,8 @@ final class ContextCompactorPruner {
                 kept += images.size();
                 continue;
             }
+
+            // 同一条消息里有多张图时保留靠后的 allow 张，较早的图改成路径提示附在正文末尾（元数据块之前）
             int split = images.size() - allow;
             List<Attachment> omitted = images.subList(0, split);
             List<Attachment> retainedImages = images.subList(split, images.size());
@@ -175,6 +181,8 @@ final class ContextCompactorPruner {
     static int truncateLongToolOutputs(List<Message> messages, int observedThroughIndex) {
         Map<String, String> toolNames = callNameIndex(messages);
         int changed = 0;
+
+        // 只动模型已经看过的超长工具输出；已清理过、已压缩过、未归档小输出和 use_skill 指引全部跳过
         for (int i = 0; i < Math.min(messages.size(), observedThroughIndex); i++) {
             Message message = messages.get(i);
             if (!"tool".equals(message.role())) {
@@ -186,6 +194,8 @@ final class ContextCompactorPruner {
                 || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
+
+            // 先把末尾归档引用剥出来单独保留，再掐头去尾拼回钩子反馈、溢出句柄与归档引用
             boolean unarchivedTruncated = isUnarchivedToolOutput(message);
             String ref = ToolOutputArchiveReference.trailingReference(content);
             if (ref != null) content = content.substring(0, content.lastIndexOf(ref)).stripTrailing();
@@ -204,6 +214,7 @@ final class ContextCompactorPruner {
         return changed;
     }
 
+    // 截断工具输出头部时，若是命令工具顺手把“测试报告否决零退出码”的结论钉进命令头，防中间被砍后误判通过
     private static String prepareTruncatedHead(String toolName, String content) {
         String head = content.substring(0, TRUNCATE_HEAD_CHARS);
         if (!ContextPins.commandTool(toolName)) return head;
@@ -291,6 +302,7 @@ final class ContextCompactorPruner {
         return result;
     }
 
+    // 从 start 往后吃掉一整组：带 tool_calls 的助手消息必须把紧随的 tool 结果和工具图片一起绑成原子组
     private static int advanceGroupEnd(List<Message> messages, int start) {
         int i = start + 1;
         if (!messages.get(start).hasToolCalls()) return i;
@@ -325,6 +337,7 @@ final class ContextCompactorPruner {
         return index;
     }
 
+    // 提取占位符前要保留的关键结果摘要：命令工具保留命令头+测试否决，普通工具出错/跳过保留首行
     private static String prunedOutcome(String toolName, String content) {
         String commandHeader = commandPrunedHeader(toolName, content);
         if (commandHeader != null) return commandHeader;
@@ -334,6 +347,7 @@ final class ContextCompactorPruner {
         return "";
     }
 
+    // 给被清理的命令工具输出拼上保留头部（命令、退出码、测试否决），头部太长则放弃保留
     private static String commandPrunedHeader(String toolName, String content) {
         if (!ContextPins.commandTool(toolName)) return null;
         String header = ContextPins.commandHeader(content);
@@ -341,6 +355,7 @@ final class ContextCompactorPruner {
         return commandHeaderWithVerdict(header, content) + "\n输出:\n";
     }
 
+    // 若退出码为 0 但测试报告里报了失败，把测试否决标记追加到命令头，避免清理正文后丢掉失败事实
     private static String commandHeaderWithVerdict(String header, String content) {
         String veto = ContextPins.testVeto(header, content);
         if (veto.isEmpty() || header.endsWith(ContextPins.TEST_VETO_PREFIX + veto)) {
@@ -349,15 +364,18 @@ final class ContextCompactorPruner {
         return header + ContextPins.TEST_VETO_PREFIX + veto;
     }
 
+    // 判断是否为未落盘归档的工具输出（一旦清掉就找不回原文）
     private static boolean isUnarchivedToolOutput(Message message) {
         return message != null && "tool".equals(message.role())
             && ToolOutputArchiveReference.isUnarchived(message.content());
     }
 
+    // 中小体积的未归档输出尽量保活，避免模型丢失唯一一份不可复读的结果
     private static boolean keepUnarchived(Message message) {
         return isUnarchivedToolOutput(message) && message.content().length() <= UNARCHIVED_KEEP_MAX_CHARS;
     }
 
+    // 提取末尾存档引用；没有存档引用时明确提醒模型别重放有副作用的操作
     private static String archiveReference(String text) {
         String ref = ToolOutputArchiveReference.trailingReference(text);
         return ref == null ? "（旧记录没有存档引用；不得重放有副作用的操作）" : "\n" + ref;

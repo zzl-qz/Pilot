@@ -31,6 +31,7 @@ public class RetryBudget {
     public record Settings(int maxAttempts, long maxElapsedMs, long baseDelayMs, long maxDelayMs,
         int breakerAfterFailures) {
 
+        // 校验各项参数非负，并把基准和封顶等待时长拉到合法正数区间
         public Settings {
             Checks.isTrue(maxAttempts >= 0, "最大重试次数不能为负数");
             Checks.isTrue(maxElapsedMs >= 0, "最大重试总时长不能为负数");
@@ -58,6 +59,7 @@ public class RetryBudget {
                 integer("pilot.retry.breaker-after-failures", defaults.breakerAfterFailures()));
         }
 
+        // 读取整型 JVM 属性，未配置或格式非法时回退默认值
         private static int integer(String key, int fallback) {
             String raw = System.getProperty(key);
             if (raw == null || raw.isBlank()) {
@@ -95,6 +97,7 @@ public class RetryBudget {
         this(settings, System::currentTimeMillis, Math::random);
     }
 
+    /** 构造可注入时钟与随机数源的重试预算（便于单测确定性验证） */
     public RetryBudget(Settings settings, LongSupplier clock, DoubleSupplier random) {
         this.settings = Checks.isNotNull(settings, "重试预算配置不能为空");
         this.clock = Checks.isNotNull(clock, "时钟提供者不能为空");
@@ -202,6 +205,7 @@ public class RetryBudget {
         return retryDecision(delay, elapsed, remaining, reason);
     }
 
+    // 构造“继续重试”裁决，确保等待时长不会越过剩余总时间预算
     private Decision retryDecision(long delay, long elapsed, long remaining, String reason) {
         // 剩余预算不足覆盖完整退避时缩短等待，避免等完即超预算
         long bounded = remaining > 0 ? Math.min(delay, remaining) : delay;
@@ -215,6 +219,7 @@ public class RetryBudget {
         return delayFor(attempt, Tier.DEFAULT);
     }
 
+    // 按档位算指数翻倍 + 等量抖动（Equal Jitter）退避时长
     long delayFor(int attempt, Tier tier) {
         long base = tierBaseDelayMs(tier);
         long max = tierMaxDelayMs(tier, base);
@@ -226,6 +231,7 @@ public class RetryBudget {
         return Math.max(1L, (long)(capped * (0.5 + 0.5 * jitter)));
     }
 
+    // 429 限流首轮起步至少 2 倍基准且不低于 2 秒，其他档位沿用基准
     private long tierBaseDelayMs(Tier tier) {
         long base = settings.baseDelayMs();
         return switch (tier) {
@@ -234,6 +240,7 @@ public class RetryBudget {
         };
     }
 
+    // 429 限流和 5xx 服务端异常提高单次封顶时长，避免高频撞墙
     private long tierMaxDelayMs(Tier tier, long base) {
         long max = settings.maxDelayMs();
         long tiered = switch (tier) {
@@ -244,6 +251,7 @@ public class RetryBudget {
         return Math.max(base, tiered);
     }
 
+    // 把失败原因压成单行并截到 200 字以内，防界面或日志被大段 HTML 刷屏
     private static String clip(String reason) {
         if (reason == null) {
             return "";

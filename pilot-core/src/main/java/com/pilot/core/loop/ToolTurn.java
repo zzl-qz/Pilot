@@ -104,6 +104,9 @@ class ToolTurn {
         CANCELLED
     }
 
+    /**
+     * 跑一组可并行的连续工具调用；遇到取消或插话时给后面没排进这批的调用补 skipped
+     */
     private BatchStep runParallelBatch(List<ToolCall> calls, int index, int group, List<Message> messages,
         Consumer<SessionEvent> events, List<ToolExecutor.Outcome> stepOutcomes) {
         BatchResult batch = parallelRunner.executeBatch(calls.subList(index, index + group), messages, events);
@@ -119,6 +122,9 @@ class ToolTurn {
         return BatchStep.CONTINUE;
     }
 
+    /**
+     * 串行跑单个工具调用并记账；若执行前刚抓到用户插话，立刻给后面剩余调用补跳过并中断本批
+     */
     private BatchStep runSingleCall(List<ToolCall> calls, int index, Consumer<SessionEvent> events,
         List<ToolExecutor.Outcome> stepOutcomes) {
         ToolCall call = calls.get(index);
@@ -149,14 +155,21 @@ class ToolTurn {
         return error instanceof VirtualMachineError || error instanceof ThreadDeath;
     }
 
+    /**
+     * 收到用户插话后三步收场：给未跑的工具补 skipped、把插话追加进历史、重置旧路线的重复计数
+     */
     private void interruptBatchForSteering(List<ToolCall> calls, int skipFrom, Message correction) {
         skipCalls(context.messages(), calls, skipFrom, "用户已纠正当前任务，本次调用未执行，请重新规划。");
         runtime.callbacks().steering().accept(correction);
         runtime.callbacks().interrupted().run();
     }
 
+    /**
+     * 跑单次工具调用并兜底隔离非致命异常：策略拒绝直接 skipped，JVM 致命错透传，取消按中断跳过
+     */
     private ToolExecutor.Outcome executeSingleTool(ToolCall call, Consumer<SessionEvent> events,
         ToolStartGuard startGuard) {
+        // 先过执行策略放行检查，不让跑就直接返回 skipped 并带上策略理由
         ExecutionPolicy policy = runtime.policy();
         if (policy != null && !policy.permits(call)) {
             return new ToolExecutor.Outcome(call.name(), ToolResults.skipped(policy.denialReason(call)), null, null);
@@ -164,6 +177,8 @@ class ToolTurn {
         if (policy != null) {
             policy.beforeTool(call);
         }
+
+        // 真正调工具并兜底异常：OOM 等 JVM 致命错放行上抛，取消中断转 skipped，其余转 ERROR 文本回喂模型
         try {
             return runtime.tools().execute(call, events, startGuard);
         } catch (Throwable executionError) {

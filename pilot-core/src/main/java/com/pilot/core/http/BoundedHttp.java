@@ -24,10 +24,10 @@ import java.util.concurrent.ScheduledFuture;
  */
 public final class BoundedHttp {
 
-    public static final int ERROR_BYTES = 64 * 1024;
-    public static final int JSON_BYTES = 32 * 1024 * 1024;
-    public static final int STREAM_BYTES = 64 * 1024 * 1024;
-    public static final int SSE_LINE_CHARS = 1024 * 1024;
+    public static final int ERROR_BYTES = 64 * 1024; // 非 2xx 错误响应体的最大读取字节数
+    public static final int JSON_BYTES = 32 * 1024 * 1024; // 普通 JSON 响应体的最大读取字节数
+    public static final int STREAM_BYTES = 64 * 1024 * 1024; // 流式响应（如 SSE）的累计读取字节上限
+    public static final int SSE_LINE_CHARS = 1024 * 1024; // 单行 SSE 文本允许的最大字符数
 
     private BoundedHttp() {
     }
@@ -65,9 +65,13 @@ public final class BoundedHttp {
         return open(client, request, firstEventTimeout, interEventIdleTimeout, heartbeatLimit, maxBytes, false);
     }
 
+    /**
+     * 统一发请求入口：校验超时与字节上限、把会话挂到当前线程注册表、发出异步请求并等待响应头
+     */
     private static Exchange open(HttpClient client, HttpRequest request, Duration firstEventTimeout,
                                  Duration interEventIdleTimeout, Duration heartbeatLimit, int maxBytes,
                                  boolean trackByteProgress) throws IOException, InterruptedException {
+        // 先校验总超时、两段空闲超时和字节上限都是正数，心跳上限没配时默认对齐首帧超时
         Duration timeout = request.timeout().orElseThrow(() -> new IllegalArgumentException("请求必须设置总超时"));
         Checks.isTrue(
                 firstEventTimeout != null && !firstEventTimeout.isNegative() && !firstEventTimeout.isZero()
@@ -78,6 +82,7 @@ public final class BoundedHttp {
                 ? firstEventTimeout.toNanos()
                 : heartbeatLimit.toNanos();
 
+        // 顺序不能乱：先注册到线程活跃表再发请求，确保任意时刻外部调 abortThread 都能立刻掐断；失败时必 close 清理
         Thread owner = Thread.currentThread();
         Exchange exchange = new Exchange(owner, firstEventTimeout.toNanos(), interEventIdleTimeout.toNanos(),
                 heartbeatNanos, maxBytes, trackByteProgress);
@@ -92,6 +97,9 @@ public final class BoundedHttp {
         }
     }
 
+    /**
+     * 一次性读取完整 UTF-8 文本响应：2xx 按 maxBytes 读全量，错误状态码最多读 ERROR_BYTES 防大报错页撑爆内存
+     */
     public static TextResponse text(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
             throws IOException, InterruptedException {
         try (Exchange response = open(client, request, idleTimeout, maxBytes)) {
@@ -163,6 +171,9 @@ public final class BoundedHttp {
             this.trackByteProgress = trackByteProgress;
         }
 
+        /**
+         * 启动总超时与首帧空闲定时器，再异步发出 HTTP 请求
+         */
         private synchronized void start(HttpClient client, HttpRequest request, Duration total) {
             totalTimer = HttpDeadlineScheduler.schedule(() -> expire("HTTP 请求总超时（包含响应体）"), total.toNanos());
             idleTimer = HttpDeadlineScheduler.schedule(this::checkIdle, firstEventNanos);
@@ -170,11 +181,17 @@ public final class BoundedHttp {
             pending.thenAccept(this::acceptAsyncResponse);
         }
 
+        /**
+         * 异步回调里收下响应流；如果在这之前会话已经关了，立刻把底层流关掉防连接泄漏
+         */
         private void acceptAsyncResponse(HttpResponse<InputStream> value) {
             if (attachAsyncResponse(value)) return;
             closeBody(value.body());
         }
 
+        /**
+         * 持锁绑定异步返回的响应头，会话已关闭时返回 false 让外层关流
+         */
         private synchronized boolean attachAsyncResponse(HttpResponse<InputStream> value) {
             if (closed) return false;
             response = value;
@@ -182,6 +199,9 @@ public final class BoundedHttp {
             return true;
         }
 
+        /**
+         * 阻塞等待响应头回来，再把原始 InputStream 包成带字节上限的 BoundedBodyInputStream
+         */
         private void awaitHeaders() throws IOException, InterruptedException {
             HttpResponse<InputStream> value;
             try {
@@ -214,6 +234,9 @@ public final class BoundedHttp {
             }
         }
 
+        /**
+         * 优先抛出已记录的超时/中断异常，其次拦截已关闭状态
+         */
         synchronized void checkFailure() throws IOException {
             Checks.isTrue(failure == null, () -> failure);
             Checks.isTrue(!closed, () -> new IOException("HTTP 请求已关闭"));
@@ -223,6 +246,9 @@ public final class BoundedHttp {
             return trackByteProgress;
         }
 
+        /**
+         * 刷新有效业务进度时间戳；SSE 收到首帧且帧间超时比首帧超时更短时，立刻收紧空闲定时器
+         */
         synchronized void progress() {
             long now = System.nanoTime();
             boolean switchingToInterEvent = !firstEventReceived && !trackByteProgress;
@@ -260,9 +286,14 @@ public final class BoundedHttp {
             heartbeatWindowStart = now;
         }
 
+        /**
+         * 空闲超时定时检查：算出距下次超时还剩多久，没到期就续约定时器，到期就按原因断开连接
+         */
         private void checkIdle() {
             boolean eventStream;
             boolean heartbeatCapHit = false;
+
+            // 持锁算剩余空闲预算：SSE 收到注释心跳时可短暂续命，但受 heartbeatLimitNanos 总天花板限制
             synchronized (this) {
                 if (closed) {
                     return;
@@ -285,6 +316,8 @@ public final class BoundedHttp {
                 }
                 eventStream = !trackByteProgress;
             }
+
+            // 锁外触发超时关闭，并区分心跳续命耗尽和完全静默两种报错文案
             if (heartbeatCapHit) {
                 expire("HTTP SSE 流式响应空闲超时（心跳续命已达上限且未收到有效业务事件）");
                 return;
@@ -292,6 +325,9 @@ public final class BoundedHttp {
             expire(eventStream ? "HTTP SSE 流式响应空闲超时（未收到有效业务事件）" : "HTTP 响应空闲超时");
         }
 
+        /**
+         * 被外部取消或线程中断时记下中断异常并立刻关闭底层连接
+         */
         void abortForCancel() {
             synchronized (this) {
                 if (closed) {
@@ -304,6 +340,9 @@ public final class BoundedHttp {
             close();
         }
 
+        /**
+         * 标记超时失败并交给独立虚拟线程去关闭连接，避免阻塞全局共享的定时器线程
+         */
         private void expire(String message) {
             synchronized (this) {
                 if (closed || failure != null) {
@@ -327,8 +366,12 @@ public final class BoundedHttp {
             return body;
         }
 
+        /**
+         * 幂等关闭会话：先持锁停掉两个定时器并摘出引用，再在锁外取消请求、关响应流并从线程注册表注销
+         */
         @Override
         public void close() {
+            // 第一步持锁只做状态切换和定时器取消，防止在锁里关流引发死锁
             HttpResponse<InputStream> current;
             CompletableFuture<HttpResponse<InputStream>> request;
             synchronized (this) {
@@ -345,6 +388,8 @@ public final class BoundedHttp {
                 current = response;
                 request = pending;
             }
+
+            // 第二步锁外取消未完成的异步请求、关闭响应流，最后从活跃线程表摘掉自己
             if (request != null) {
                 request.cancel(true);
             }

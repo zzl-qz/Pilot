@@ -32,10 +32,11 @@ final class CompletionGateWorkspaceScanner {
     private static final int DUPLICATE_WINDOW_LINES = 8; // 滑动窗口行数
     private static final int DUPLICATE_MIN_WINDOW_CHARS = 100; // 窗口最小有效字符数
     private static final int MAX_DUPLICATE_CLUSTERS = 3; // 最多报告重复簇数量
-    private static final long MAX_SCAN_FILE_BYTES = 512L * 1024L;
-    private static final List<String> PROJECT_TEST_MANIFESTS = List.of("pom.xml", "build.gradle", "build.gradle.kts",
+    private static final long MAX_SCAN_FILE_BYTES = 512L * 1024L; // 单文件查重上限 512KB，跳过大文件防 OOM
+    private static final List<String> PROJECT_TEST_MANIFESTS = List.of("pom.xml", "build.gradle", "build.gradle.kts", // 常见多语言构建/测试清单
         "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "pytest.ini");
 
+    /** 带原始行号和归一化文本的单行代码快照 */
     @Getter
     private static class NumberedLine {
 
@@ -50,6 +51,7 @@ final class CompletionGateWorkspaceScanner {
         }
     }
 
+    /** 单个文件内命中的重复窗口位置 */
     @Getter
     private static class DuplicateHit {
 
@@ -72,6 +74,7 @@ final class CompletionGateWorkspaceScanner {
         return VerificationCheck.touchesVerifiableCode(changedFiles);
     }
 
+    /** 判断改动里有没有碰非纯配置文件的源码，避免只改 yml/properties 也硬催跑单测 */
     static boolean touchesNonConfigSource(Set<String> changedFiles) {
         for (String path : changedFiles) {
             if (!VerificationCheck.isVerifiableFile(path)) {
@@ -87,6 +90,7 @@ final class CompletionGateWorkspaceScanner {
         return false;
     }
 
+    /** 判断项目有没有可执行的测试入口（优先查增量推荐测试，兜底看根目录构建清单） */
     static boolean hasAvailableTestCommand(VerifyCoordinator verifyCoordinator, Path workspace,
         Set<String> changedFiles) {
         if (workspace == null) {
@@ -103,14 +107,18 @@ final class CompletionGateWorkspaceScanner {
         return false;
     }
 
+    /** 过滤掉临时/备份文件后，筛出真正的实质可验证源码文件 */
     static List<String> substantiveCodeFiles(Set<String> changedFiles) {
         return changedFiles.stream().filter(path -> path != null && !path.isBlank() && scratchToken(path) == null
             && VerificationCheck.touchesVerifiableCode(List.of(path))).toList();
     }
 
+    /** 找出本轮产生的、用户目标里没显式点名且磁盘上还残留着的临时/备份文件 */
     static List<String> remainingScratchFiles(String goal, Set<String> changedFiles, Path workspace) {
         String lowerGoal = goal == null ? "" : goal.toLowerCase(Locale.ROOT);
         Path root = workspace == null ? null : workspace.toAbsolutePath().normalize();
+
+        // 逐个校验：命中临时文件名特征、不是用户明确要建的文件、且在工作区内依然存在
         return changedFiles.stream().filter(path -> {
             String token = scratchToken(path);
             if (token == null || (!lowerGoal.isEmpty() && lowerGoal.contains(token))) {
@@ -128,6 +136,7 @@ final class CompletionGateWorkspaceScanner {
         return VerificationCheck.scratchToken(rawPath);
     }
 
+    /** 向上查找 .git 标记判断是不是 Git 仓库（workspace 为 null 时默认放行兼容纯内存单测） */
     static boolean isGitWorkspace(Path workspace) {
         if (workspace == null) {
             return true;
@@ -148,10 +157,14 @@ final class CompletionGateWorkspaceScanner {
         if (codeFiles == null || codeFiles.size() < DUPLICATE_MIN_FILES) {
             return List.of();
         }
+
+        // 1. 为每个改动文件提取新增逻辑行的 8 行滑动窗口哈希，归桶汇总
         Map<String, List<DuplicateHit>> buckets = new LinkedHashMap<>();
         for (String path : codeFiles) {
             indexFileDuplicateWindows(workspace, path, qualityChanges, buckets);
         }
+
+        // 2. 筛出跨 >=3 个文件命中的桶，按文件集合去重（避免相邻滑动窗口重复报同一组文件），最多报 3 簇
         List<String> findings = new ArrayList<>();
         Set<String> reportedFileSets = new HashSet<>();
         for (List<DuplicateHit> hits : buckets.values()) {
@@ -173,6 +186,7 @@ final class CompletionGateWorkspaceScanner {
         return findings;
     }
 
+    /** 对单个文件的新增行做 8 行滑动窗口哈希并写入全局桶（同文件同哈希只记一次防自重复凑数） */
     private static void indexFileDuplicateWindows(Path workspace, String path, Map<String, TextChange> qualityChanges,
         Map<String, List<DuplicateHit>> buckets) {
         List<NumberedLine> added = extractAddedSubstantiveLines(workspace, path, qualityChanges);
@@ -187,6 +201,7 @@ final class CompletionGateWorkspaceScanner {
         }
     }
 
+    /** 计算 8 行窗口的 SHA-256 指纹，有效字符太少（如纯样板短行）返回 null 避免误报 */
     private static String buildWindowHash(List<NumberedLine> added, int start) {
         StringBuilder window = new StringBuilder();
         int chars = 0;
@@ -198,11 +213,14 @@ final class CompletionGateWorkspaceScanner {
         return chars < DUPLICATE_MIN_WINDOW_CHARS ? null : Sha256.hex(window.toString());
     }
 
+    /** 提取文件里本次新增的有效逻辑行（优先用内存中的 TextChange.after，再减去改前已有的归一化行） */
     private static List<NumberedLine> extractAddedSubstantiveLines(Path workspace, String path,
         Map<String, TextChange> qualityChanges) {
         TextChange change = findTextChange(qualityChanges, path);
         String afterText = change != null ? change.after() : readWorkspaceFile(workspace, path);
         if (afterText == null || afterText.isBlank()) return List.of();
+
+        // 收集改动前的有效行集合，下面扫描新文本时剔除掉原本就存在的老代码
         Set<String> priorLines = collectNormalizedLines(change == null ? null : change.before());
         String[] afterLines = afterText.split("\\R", -1);
         List<NumberedLine> result = new ArrayList<>();
@@ -215,6 +233,7 @@ final class CompletionGateWorkspaceScanner {
         return result;
     }
 
+    /** 把一段源码里的非空归一化逻辑行收集成集合，用于和改动后做差集 */
     private static Set<String> collectNormalizedLines(String text) {
         if (text == null || text.isEmpty()) return Set.of();
         Set<String> lines = new HashSet<>();
@@ -225,6 +244,7 @@ final class CompletionGateWorkspaceScanner {
         return lines;
     }
 
+    /** 在 qualityChanges 里查对应路径的前后文本（先直查，未命中再统一斜杠兼容 Windows 路径） */
     private static TextChange findTextChange(Map<String, TextChange> qualityChanges, String path) {
         if (qualityChanges == null || qualityChanges.isEmpty() || path == null) {
             return null;
@@ -233,6 +253,8 @@ final class CompletionGateWorkspaceScanner {
         if (direct != null) {
             return direct;
         }
+
+        // 兜底把反斜杠统一成正斜杠后再比对一次
         String normalized = path.replace('\\', '/').strip();
         for (Map.Entry<String, TextChange> entry : qualityChanges.entrySet()) {
             if (entry.getKey() != null && normalized.equals(entry.getKey().replace('\\', '/').strip())) {
@@ -242,15 +264,20 @@ final class CompletionGateWorkspaceScanner {
         return null;
     }
 
+    /** 安全读取工作区内的普通文件文本：校验防路径穿越与 512KB 上限，读失败返回 null */
     private static String readWorkspaceFile(Path workspace, String relPath) {
         if (workspace == null || relPath == null || relPath.isBlank()) {
             return null;
         }
+
+        // 规范化后确认目标仍在工作区目录下，防止越界读取
         Path root = workspace.toAbsolutePath().normalize();
         Path target = root.resolve(relPath).normalize();
         if (!target.startsWith(root) || !Files.isRegularFile(target)) {
             return null;
         }
+
+        // 跳过超大文件，读取异常降级记 debug 日志返回 null
         try {
             if (Files.size(target) > MAX_SCAN_FILE_BYTES) {
                 return null;
@@ -262,16 +289,21 @@ final class CompletionGateWorkspaceScanner {
         }
     }
 
+    /** 归一化单行代码：剔除空行、注释、import/package 和纯标点括号行，压平连续空白 */
     private static String normalizeCodeLine(String line) {
         if (line == null) {
             return "";
         }
+
+        // 注释、导包与声明语句跨文件本来就容易雷同，直接滤掉避免假阳性
         String trimmed = line.strip();
         if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")
             || trimmed.startsWith("#") || trimmed.startsWith("import ") || trimmed.startsWith("package ")
             || trimmed.startsWith("from ")) {
             return "";
         }
+
+        // 压平空白并过滤只剩大括号/括号/分号的纯结构行
         String collapsed = trimmed.replaceAll("\\s+", " ");
         if (collapsed.matches("[{}\\[\\]();,]+")) {
             return "";

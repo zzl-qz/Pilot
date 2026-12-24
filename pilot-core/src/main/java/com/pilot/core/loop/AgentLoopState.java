@@ -120,8 +120,10 @@ class AgentLoopState {
     private int stopHookBlocks; // 本轮 Stop 钩子已阻断收尾次数
     private LoopContext activeContext; // 当前活跃轮次的上下文引用（取消时读取改动与检查记录）
 
+    // 初始化共享运行态并把纯文本纠偏源包成 Message 供应商、装配默认 ToolExecutor
     AgentLoopState(ModelClient client, ToolRegistry tools, PermissionGate permissionGate, ApprovalBroker approvals,
         AgentLoop.Config config, Cancellation cancellation, Supplier<String> pendingInput, TraceRecorder traceRecorder) {
+        // 先校验全部必填底座依赖，避免跑到一半才炸空指针
         Checks.isNotNull(pendingInput, "中途纠偏输入源不能为空");
         Checks.isNotNull(traceRecorder, "工具追踪记录器不能为空");
         this.client = Checks.isNotNull(client, "模型客户端不能为空");
@@ -130,6 +132,8 @@ class AgentLoopState {
         ApprovalBroker checkedApprovals = Checks.isNotNull(approvals, "审批代理不能为空");
         this.config = Checks.isNotNull(config, "循环配置不能为空");
         this.cancellation = Checks.isNotNull(cancellation, "取消信号不能为空");
+
+        // 统一把外部纯文本插话适配成 Message，再构造本轮专属的工具执行器
         this.pendingInput = () -> {
             String text = pendingInput.get();
             return text == null || text.isBlank() ? null : Message.user(text.strip());
@@ -137,29 +141,34 @@ class AgentLoopState {
         this.toolExecutor = new ToolExecutor(this.tools, this.permissionGate, checkedApprovals, traceRecorder, hooks);
     }
 
+    // 绑定工作流守卫并同步下发到工具执行器
     void configureWorkflowGuard(WorkflowGuard guard) {
         WorkflowGuard effective = guard == null ? WorkflowGuard.disabled() : guard;
         this.workflowGuard = effective;
         this.toolExecutor.withWorkflowGuard(effective);
     }
 
+    // 配置写前/当前文本读取器，供完成门算 diff 和 lint 基线对比
     void configureQualityTexts(Function<String, String> originalText, Function<String, String> currentText) {
         this.originalFileText = Checks.isNotNull(originalText, "写前文件读取器不能为空");
         this.currentFileText = Checks.isNotNull(currentText, "当前文件读取器不能为空");
         this.lintGate.setOriginalText(this.originalFileText);
     }
 
+    // 设定质量检查工作区目录，并透传给工具执行器
     void configureQualityWorkspace(Path workspace) {
         this.qualityWorkspace = workspace;
         this.toolExecutor.withLint(this.lintGate, workspace);
     }
 
+    // 装配 lint 收尾门并回填写前文本源与工作区
     void configureLintGate(LintGate gate) {
         this.lintGate = gate == null ? LintGate.disabled() : gate;
         this.lintGate.setOriginalText(this.originalFileText);
         this.toolExecutor.withLint(this.lintGate, this.qualityWorkspace);
     }
 
+    // 挂载工具调用日志，并在末尾注册 read_tool_output 方便模型回查溢写长输出
     void configureToolJournal(String runId, ToolCallJournal journal) {
         this.toolExecutor.withJournal(runId, journal);
         if (journal != null) {
@@ -168,6 +177,7 @@ class AgentLoopState {
         }
     }
 
+    // 配置长输出落盘目录；若还没挂过 read_tool_output 就补注册一个
     void configureSpilloverDir(Path dir) {
         this.toolExecutor.withSpilloverDir(dir);
         if (dir != null && this.tools.find(ToolNames.READ_TOOL_OUTPUT).isEmpty()) {
@@ -175,12 +185,14 @@ class AgentLoopState {
         }
     }
 
+    // 绑定钩子集合；只读会话自动套上只读限制再交给工具执行器
     void configureHooks(Hooks hooks) {
         Hooks base = hooks == null ? Hooks.none() : hooks;
         this.hooks = this.readOnlySession ? base.withReadOnly(true) : base;
         this.toolExecutor.withHooks(this.hooks);
     }
 
+    // 设置单测与 E2E 收敛守卫，如果完成门已建好则立刻热更新进去
     void configureConvergenceGuards(ConvergenceGuard unitGuard, ConvergenceGuard e2eGuard) {
         this.configuredUnitConvergenceGuard = unitGuard;
         this.configuredE2eConvergenceGuard = e2eGuard;
@@ -190,6 +202,7 @@ class AgentLoopState {
         }
     }
 
+    // 切换只读会话标记并同步收紧已挂钩子的写权限
     void configureReadOnlySession(boolean readOnly) {
         this.readOnlySession = readOnly;
         if (this.hooks != null) {
@@ -198,6 +211,7 @@ class AgentLoopState {
         }
     }
 
+    // 开启或关闭 Boost 强对抗模式；开启时顺手从工具表里捞出假设记录工具
     void configureBoostMode(boolean enabled) {
         this.boostMode = enabled;
         this.hypotheses =
@@ -209,6 +223,7 @@ class AgentLoopState {
      * 每轮主循环启动时重置所有瞬态计数器与阻断状态
      */
     void resetRunState() {
+        // 先清零钩子阻断、对抗复核、反例、直接改码和去重空转等本轮瞬态标记
         stopHookBlocks = 0;
         adversarialChallengeRounds = 0;
         counterexample = null;
@@ -216,6 +231,8 @@ class AgentLoopState {
         adversarialChanges = Map.of();
         editedCodeDirectly = false;
         idleDedupRounds = 0;
+
+        // 再把验证追踪器、连败熔断器、沙箱拒绝缓存和外部阻塞状态一并归零
         verificationLoopTracker.reset();
         failureCircuitBreaker.reset();
         toolExecutor.resetSandboxDenials();
@@ -256,6 +273,7 @@ class AgentLoopState {
         return config.completionChecks() || isGoalActive();
     }
 
+    // 收尾被打回时切回编码态，并把控制权升级回规划模型定位根因
     void reopenForFix(String reason) {
         workflowGuard.returnToImplementingForFix();
         if (phaseRouter != null) {
@@ -305,12 +323,15 @@ class AgentLoopState {
      * 构造单次请求的只读消息快照，不修改底层历史列表，确保动态引导仅作用于本次调用
      */
     List<Message> requestMessages(List<Message> messages, String guidance) {
+        // 先拿一份触碰路径快照，再按当前模型族投影 system 提示词和动态路径规则
         List<String> touched;
         synchronized (touchedPaths) {
             touched = List.copyOf(touchedPaths);
         }
         messages = projectSystemMessage(messages);
         String rules = scopedRules.apply(touched);
+
+        // 如果引导、阶段提示和路径规则全为空就直接返回，避免无谓拷贝拼接
         String activeHint = phaseHint.activeContent();
         boolean hasHint = LoopMessageSupport.hasText(activeHint);
         boolean hasRules = LoopMessageSupport.hasText(rules);
@@ -320,6 +341,7 @@ class AgentLoopState {
             hasGuidance ? guidance : "", hasHint ? activeHint : "", hasRules ? "[路径规则]\n" + rules.strip() : ""));
     }
 
+    // 按当前模型家族动态补丁首条 system 提示词，只在文案真的变化时才复制消息列表
     private List<Message> projectSystemMessage(List<Message> messages) {
         ModelProfile profile = client.profile();
         if (profile == null || messages.isEmpty() || !"system".equals(messages.getFirst().role())) return messages;
@@ -331,6 +353,7 @@ class AgentLoopState {
         return copy;
     }
 
+    // 记录本轮读写触碰到的文件路径，后续用来按目录匹配 scopedRules
     void recordTouchedPaths(List<String> changedPaths, ToolCall call) {
         synchronized (touchedPaths) {
             touchedPaths.addAll(changedPaths);
@@ -341,12 +364,14 @@ class AgentLoopState {
         }
     }
 
+    // 线程安全拍一份本轮触碰过的文件路径快照
     Set<String> observedPathsSnapshot() {
         synchronized (touchedPaths) {
             return Set.copyOf(touchedPaths);
         }
     }
 
+    // 把浏览器工具产出的页面健康指标过滤后灌进完成门（过滤掉非检查类的普通导航动作）
     void recordBrowserRuntimeHealth(BrowserTool.BrowserRuntimeHealth health) {
         if (health == null) {
             return;
@@ -360,6 +385,7 @@ class AgentLoopState {
             health.layoutPass());
     }
 
+    // 直接写入浏览器控制台、页面异常、失败请求和布局结果到当前完成门
     void recordBrowserRuntimeHealth(int consoleErrors, int pageErrors, int failedRequests, Boolean layoutPassed) {
         CompletionGate gate = this.completionGate;
         if (gate != null) {
@@ -393,6 +419,7 @@ class AgentLoopState {
         }
     }
 
+    // 汇总当前计划的已完成数、未完成步骤与阻塞步骤
     PlanSummary currentPlanSummary() {
         List<PlanItem> plan = planSnapshot();
         int done = (int)plan.stream().filter(PlanItem::done).count();
@@ -412,6 +439,7 @@ class AgentLoopState {
         return tail.stream().filter(msg -> !rejectedDrafts.contains(msg)).toList();
     }
 
+    // 静默兜底落盘，避免持久化偶发故障把主循环打崩
     void safeCheckpoint(Consumer<List<Message>> checkpoint, List<Message> messages) {
         try {
             checkpoint.accept(conversation(messages));
@@ -420,6 +448,7 @@ class AgentLoopState {
         }
     }
 
+    // 统一转发生命周期钩子调用，非交互模式跳过取消拦截
     Hooks.Result fireLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
         Consumer<SessionEvent> events, boolean nonInteractive) {
         Consumer<SessionEvent> sink = events == null ? ignored -> {
@@ -428,6 +457,7 @@ class AgentLoopState {
         return toolExecutor.runLifecycleHook(event, target, payload, sink, guard, nonInteractive);
     }
 
+    // 循环退出时上报 SessionEnd 钩子（携带终态码、改动与检查清单），异常仅记警告不影响返回
     void fireSessionEndHook(LoopContext context, AgentLoop.Result outcome) {
         if (hooks == null || !hooks.hasHooks(Hooks.Event.SESSION_END)) {
             return;

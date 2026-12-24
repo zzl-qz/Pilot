@@ -51,6 +51,8 @@ public final class Texts {
         if (max < 0) {
             return false;
         }
+
+        // 先靠首字符（大小写两种）快速过滤位置，再做 regionMatches，避免整串 toLowerCase 分配新内存
         char first = lowerNeedle.charAt(0);
         char firstUpper = Character.toUpperCase(first);
         for (int i = 0; i <= max; i++) {
@@ -98,6 +100,8 @@ public final class Texts {
         if (bytes == null || bytes.length == 0) {
             return "";
         }
+
+        // 先认 UTF-8 / UTF-16BE / UTF-16LE 三种 BOM 头并顺手剥掉 BOM 字节
         if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) {
             return new String(bytes, 3, bytes.length - 3, StandardCharsets.UTF_8);
         }
@@ -107,6 +111,8 @@ public final class Texts {
         if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE) {
             return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE);
         }
+
+        // 无 BOM 时按 严格 UTF-8 -> 严格 GB18030 -> 永不失败的 ISO-8859-1 依次兜底，兼容国内老项目中文源码
         String utf8 = tryDecodeStrict(bytes, StandardCharsets.UTF_8);
         if (utf8 != null) {
             return utf8;
@@ -115,6 +121,9 @@ public final class Texts {
         return gb != null ? gb : new String(bytes, StandardCharsets.ISO_8859_1);
     }
 
+    /**
+     * 按严格模式解码字节：遇到非法或不可映射字节直接返回 null，让上层换下一种编码试
+     */
     private static String tryDecodeStrict(byte[] bytes, Charset charset) {
         try {
             return charset.newDecoder()
@@ -134,6 +143,8 @@ public final class Texts {
         if (text == null || text.isBlank()) {
             return List.of();
         }
+
+        // 逐字符扫描：引号内保留空白原样收集，引号外遇到空白才切出当前词元
         List<String> words = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char quote = 0;
@@ -157,10 +168,15 @@ public final class Texts {
             }
             flushWord(words, current);
         }
+
+        // 把尾巴里残留的最后一个词刷进列表
         flushWord(words, current);
         return words;
     }
 
+    /**
+     * 当前缓冲非空时提交成一个词元并清空缓冲
+     */
     private static void flushWord(List<String> words, StringBuilder current) {
         if (current.isEmpty()) return;
         words.add(current.toString());

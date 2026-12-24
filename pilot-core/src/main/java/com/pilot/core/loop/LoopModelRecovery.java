@@ -55,6 +55,7 @@ class LoopModelRecovery {
     @Getter
     private boolean textToolFallback; // 端点不支持原生工具调用时的文本协议降级开关
 
+    // 构造恢复协作者，默认用 Thread::sleep 执行退避等待（单测可注入假停顿）
     LoopModelRecovery(ModelClient client, ToolRegistry tools, LoopContextFitter fitter, LoopModelCaller.Host host,
         AgentLoop.Pause retryPause) {
         this.client = client;
@@ -97,6 +98,7 @@ class LoopModelRecovery {
         return monoClock.getAsLong();
     }
 
+    // 消费待处理的用户插话并清掉过时的临时引导，返回 true 表示插话已并入历史需重装请求
     boolean applySteering(List<Message> messages, Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance,
         LoopModelCallState state) {
         if (!host.applySteering(messages, events, host.pollPendingInput())) {
@@ -167,6 +169,7 @@ class LoopModelRecovery {
         return client.profile() != null && client.profile().supportsTextToolFallback();
     }
 
+    // 处理可重试故障或切备用模型：不可重试直接切备/抛错，可重试则算退避、发事件并分段等待
     private LoopModelCaller.ModelTurn handleRetryableOrFailover(RuntimeException error, ModelFailureKind kind,
         List<Message> messages, Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance,
         LoopModelCallState state) {
@@ -178,6 +181,8 @@ class LoopModelRecovery {
             }
             throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用失败：" + Texts.oneLine(reason, 300));
         }
+
+        // 已经重过一次还挂就优先切备用预设；否则检测休眠跳变并向重试预算申请下一次等待时长
         if (state.getAttempt() >= 1 && tryFailover(error, events)) {
             state.setAttempt(0);
             return null;
@@ -195,6 +200,8 @@ class LoopModelRecovery {
             throw kind == ModelFailureKind.NETWORK
                 ? new ExecutionPolicy.Stop(RunFailureCode.MODEL_NETWORK, stop.getMessage()) : stop;
         }
+
+        // 首次超时重试顺手把单次超时倍率放宽到 1.5x，随后发重试事件、清草稿并分段等待冷却
         state.setAttempt(decision.attempt());
         if (!state.isTimeoutRelaxed() && isTimeoutFailure(error)) {
             state.setTimeoutRelaxed(true);
@@ -212,8 +219,10 @@ class LoopModelRecovery {
         return null;
     }
 
+    // 服务端报上下文超窗时的两轮自救：先清临时引导，再依次常规瘦身与 70% 强压，彻底压不动才停机
     private LoopModelCaller.ModelTurn handleContextOverflow(List<Message> messages, Consumer<SessionEvent> events,
         RuntimeGuidance runtimeGuidance, LoopModelCallState state) {
+        // 先撤掉所有临时提醒和阶段提示，最多允许连续收缩重试 2 次
         int overflowRetries = state.incrementOverflowRetries();
         boolean droppedGuidance =
             hasText(state.getRetainedGuidance()) || hasText(runtimeGuidance.render(null)) || host.hasPhaseHint();
@@ -225,6 +234,8 @@ class LoopModelRecovery {
                 new AgentLoop.Result("模型服务端连续拒绝了超长输入。已多次收缩历史，仍然放不下。请缩小输入或拆分任务后继续。",
                     RunFailureCode.CONTEXT_TOO_LARGE.name(), host.conversation(messages)));
         }
+
+        // 先试常规预算适配，没缩下去就触发服务端超窗 70% 强压；既没删引导也没缩历史说明压无可压
         int beforeChars = ContextCompactor.totalChars(messages);
         fitter.fitHistoryToInputBudget(messages, events, null);
         boolean shrunk = ContextCompactor.totalChars(messages) < beforeChars;
@@ -240,10 +251,13 @@ class LoopModelRecovery {
         return null;
     }
 
+    // 服务端拒收图片时的自救：不支持视觉输入直接切纯文本模式，坏图则首轮精准删单图、次轮清全部图
     private LoopModelCaller.ModelTurn handleInvalidImage(RuntimeException error, List<Message> messages,
         Consumer<SessionEvent> events, LoopModelCallState state) {
         int invalidImageRetries = state.incrementInvalidImageRetries();
         String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+
+        // 明确报不支持图片输入时直接打开纯文本降级开关并剥离所有图片
         if (ModelFailureSignals.unsupportedImageInput(400, reason)) {
             textOnlyModelFallback = true;
             if (invalidImageRetries > MAX_INVALID_IMAGE_RETRIES || !fitter.stripAllImagesForTextOnlyModel(messages)) {
@@ -254,6 +268,8 @@ class LoopModelRecovery {
                 new RunContinued(invalidImageRetries, MAX_INVALID_IMAGE_RETRIES, "当前模型不支持图片输入，已自动降级为纯文本模式并继续"));
             return null;
         }
+
+        // 否则按单张坏图解码失败处理：第 1 次按报错下标精准剔除，第 2 次直接剥全图兜底
         boolean stripAll = invalidImageRetries >= MAX_INVALID_IMAGE_RETRIES;
         if (invalidImageRetries > MAX_INVALID_IMAGE_RETRIES
             || !fitter.stripRejectedImagesForServerError(messages, reason, stripAll)) {
@@ -264,10 +280,13 @@ class LoopModelRecovery {
         return null;
     }
 
+    // 工具参数 JSON 非法时的纠偏：通用模型连错两次改走文本工具协议，否则附带报错摘要提醒模型重发
     private void handleMalformedToolCall(RuntimeException error, Consumer<SessionEvent> events,
         RuntimeGuidance runtimeGuidance, LoopModelCallState state) {
         int malformedRetries = state.incrementMalformedToolRetries();
         host.blockAssembler().onRetryOrAbort(events);
+
+        // 支持文本降级的端点连续 2 次吐坏 JSON，直接切文本工具协议绕开原生函数调用 bug
         if (supportsTextToolFallback() && !textToolFallback && malformedRetries >= 2
             && !tools.definitions().isEmpty()) {
             textToolFallback = true;
@@ -282,6 +301,7 @@ class LoopModelRecovery {
         events.accept(new RunContinued(malformedRetries, MAX_MALFORMED_TOOL_RETRIES, "工具调用参数 JSON 非法，已提示模型重发"));
     }
 
+    // 尝试切换到备用模型预设；切换成功后清零重试预算、断连计数和旧端点的协议降级开关
     private boolean tryFailover(Throwable failure, Consumer<SessionEvent> events) {
         String switched = client.failover(failure);
         if (!hasText(switched)) {
@@ -296,13 +316,17 @@ class LoopModelRecovery {
         return true;
     }
 
+    // 向重试预算申请下一次等待决策：先过连续断连快熔断检查，休眠刚醒时至少留 2 秒给网卡重连
     private RetryBudget.Decision nextRetryDecision(RuntimeException error, String reason, boolean wokeFromSleep) {
+        // 正常网络下连续断连达标立刻熔断；休眠刚唤醒导致的旧连接断开不计入断连熔断
         if (!wokeFromSleep) {
             connectionFailures = ModelRetryPolicy.connectionLost(reason) ? connectionFailures + 1 : 0;
             Checks.isTrue(connectionFailures < ModelRetryPolicy.CONNECTION_BREAKER_FAILURES,
                 () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "同一端点连续 " + connectionFailures
                     + " 次连接级失败（handshake / EOF / connection reset），已停止重试；进度和对话已保存，可继续执行。"));
         }
+
+        // 查出退避档位和服务端 Retry-After，休眠唤醒保底等 2 秒避免网卡刚起就撞墙
         RetryBudget.Tier tier = ModelRetryPolicy.tierOf(error);
         long hintMs = ModelRetryPolicy.retryAfterMs(error);
         if (wokeFromSleep) {
@@ -314,6 +338,7 @@ class LoopModelRecovery {
         return decision;
     }
 
+    // 对比墙钟与单调钟增量（或与预期 sleep 时长的偏差），超过 15 秒即判定机器刚从休眠唤醒
     private long detectSleepWakeup(long[] clockMark, long expectedMs) {
         long nowWall = wallClock.getAsLong();
         long nowMono = monoClock.getAsLong();
@@ -321,6 +346,8 @@ class LoopModelRecovery {
         long monoDelta = Math.max(0L, (nowMono - clockMark[1]) / NANOS_PER_MS);
         clockMark[0] = nowWall;
         clockMark[1] = nowMono;
+
+        // 优先用墙钟减单调钟抓系统挂起；部分平台单调钟休眠期间也走表，再用 expectedMs 兜底
         long clockSkew = wallDelta - monoDelta;
         if (clockSkew >= SLEEP_JUMP_THRESHOLD_MS) {
             return clockSkew;
@@ -331,6 +358,7 @@ class LoopModelRecovery {
         return 0L;
     }
 
+    // 若检测到休眠唤醒，顺延重试预算起算时间并清零断连计数，防合盖一觉睡醒直接判定超时
     private boolean compensateWakeupIfDetected(long[] clockMark, long expectedMs, Consumer<SessionEvent> events) {
         long sleptMs = detectSleepWakeup(clockMark, expectedMs);
         if (sleptMs <= 0L) {
@@ -342,6 +370,7 @@ class LoopModelRecovery {
         return true;
     }
 
+    // 按 250ms 分片执行退避等待，期间随时响应取消、用户插话和休眠唤醒
     private boolean pause(long delayMs, long[] clockMark, Consumer<SessionEvent> events, boolean cooldown,
         BooleanSupplier steering) {
         long waited = 0;
@@ -369,6 +398,7 @@ class LoopModelRecovery {
         return !host.cancelled();
     }
 
+    // 沿异常链检查是否属于 HTTP/Socket 超时或包含超时关键字
     private static boolean isTimeoutFailure(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) return true;

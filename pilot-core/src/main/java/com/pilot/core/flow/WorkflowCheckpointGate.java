@@ -37,6 +37,9 @@ class WorkflowCheckpointGate {
         this.writeAttemptedInTurn = true;
     }
 
+    /**
+     * 重置入口分类态计数（用户中途转向重新分流时调用）
+     */
     void resetClassifyingState() {
         this.classifyNudges = 0;
         this.writeAttemptedInTurn = false;
@@ -49,12 +52,16 @@ class WorkflowCheckpointGate {
         if (!activeImplementing || changedPaths == null || changedPaths.isEmpty()) {
             return;
         }
+
+        // 只统计真正需要编译/测试验证的源码文件，且统一用正斜杠去重
         boolean added = false;
         for (String path : changedPaths) {
             if (path != null && !path.isBlank() && VerificationCheck.touchesVerifiableCode(List.of(path))) {
                 added |= editedFilesSinceCheckpoint.add(path.strip().replace('\\', '/'));
             }
         }
+
+        // 攒够阈值个不同源码文件就立起检查点旗标，提醒中途跑一次构建
         if (added && editedFilesSinceCheckpoint.size() >= WorkflowGuard.MID_CODING_CHECKPOINT_FILES) {
             checkpointDue = true;
         }
@@ -92,18 +99,24 @@ class WorkflowCheckpointGate {
         if (!checkpointDue) {
             return false;
         }
+
+        // 不管最终放不放行，先消费掉本次到期标记并清空累计文件，免得每步都被同一个标记重复触发
         long now = clockMillis.getAsLong();
         checkpointDue = false;
         editedFilesSinceCheckpoint.clear();
 
+        // 模型刚主动跑过构建或测试就别插队重跑了，省时间也少打扰
         if (verificationAvoidanceMillis > 0L && lastVerificationMillis != Long.MIN_VALUE
                 && now - lastVerificationMillis < verificationAvoidanceMillis) {
             return false;
         }
+
+        // 距上次自动检查点还没过冷却期同样避让
         if (cooldownMillis > 0L && lastCheckpointMillis != Long.MIN_VALUE
                 && now - lastCheckpointMillis < cooldownMillis) {
             return false;
         }
+
         lastCheckpointMillis = now;
         return true;
     }
@@ -115,10 +128,13 @@ class WorkflowCheckpointGate {
         if (!state.isEnabled()) {
             return GateAction.allow();
         }
+
+        // 按当前所处阶段决定直接放行、继续催促还是硬停
         return switch (state.getPhase()) {
             case CLASSIFYING -> handleClassifyingCompletion(state, changedFiles, finalText);
             case PLAN_DECLINED -> new GateAction(GateActionType.HALT_BLOCKED, "计划未获批准，已停止实施", "");
             case PLANNING, AWAITING_PLAN_APPROVAL -> {
+                // 计划卡点最多催 MAX_STAGE_NUDGES 次，再不提交审批就直接硬停，防死循环
                 if (planNudges < MAX_STAGE_NUDGES) {
                     planNudges++;
                     yield WorkflowToolRules.planPendingNudge(state.getCategory());
@@ -147,13 +163,19 @@ class WorkflowCheckpointGate {
         return new GateAction(GateActionType.NUDGE, reason, checklist.formatMarkdown());
     }
 
+    /**
+     * 处理停在 CLASSIFYING 阶段就想结束的情况：纯问答顺滑放行，否则按预算催模型先做分类
+     */
     private GateAction handleClassifyingCompletion(WorkflowPhaseController state, Set<String> changedFiles,
                                                    String finalText) {
+        // 整轮既没尝试写也没改文件、又给出了文本答复且不像明确点名改单文件，就自动归为纯问答放行
         boolean noWrites = !writeAttemptedInTurn && (changedFiles == null || changedFiles.isEmpty());
         if (noWrites && finalText != null && !finalText.isBlank() && !state.hasEligibleSingleEditTarget()) {
             state.markAutoReadOnlyQa();
             return GateAction.allow();
         }
+
+        // 否则按预算催促先调 classify_request，超过上限直接硬停防止空转
         if (classifyNudges < MAX_STAGE_NUDGES) {
             classifyNudges++;
             return WorkflowToolRules.classifyPendingNudge();

@@ -103,6 +103,7 @@ class AgentLoopOutcomeRecorder {
         if (outcomes.isEmpty()) {
             return;
         }
+        // 只要这一批里有一条拿到了新结果，就把空转计数清零
         boolean idle = outcomes.stream().allMatch(outcome -> {
             String result = outcome.result();
             return result != null && (result.startsWith("文件未变化") || result.startsWith("与上次相同，未再执行"));
@@ -111,6 +112,8 @@ class AgentLoopOutcomeRecorder {
             state.setIdleDedupRounds(0);
             return;
         }
+
+        // 连续空转到熔断线直接停机；还没到熔断线但在提醒线时先塞一句催办，催它换方向
         int idleRounds = state.incrementIdleDedupRounds();
         Checks.isTrue(idleRounds < AgentLoop.IDLE_OBSERVATION_ABORT_AT,
             () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
@@ -121,6 +124,9 @@ class AgentLoopOutcomeRecorder {
         }
     }
 
+    /**
+     * 把实际执行完的工具结果沉淀到完成门、阶段路由器、工作流和计划进度里
+     */
     private void recordExecutedToolEvidence(ToolCall call, ToolExecutor.Outcome outcome, Set<String> changedFiles,
         CompletionGate completionGate, WorkflowGuard workflowGuard) {
         completionGate.recordTarget(call);
@@ -154,6 +160,9 @@ class AgentLoopOutcomeRecorder {
         syncPlanProgress(call, outcome, workflowGuard);
     }
 
+    /**
+     * 通知阶段模型路由器工具成败；如果计划刚获用户批准，立刻从规划模型切到执行模型
+     */
     private void notifyPhaseRouter(ToolCall call, ToolExecutor.Outcome outcome, WorkflowGuard workflowGuard) {
         if (state.getPhaseRouter() == null) return;
         state.getPhaseRouter().onToolOutcome(call.name(), ToolResults.isError(outcome.result()),
@@ -164,6 +173,9 @@ class AgentLoopOutcomeRecorder {
         }
     }
 
+    /**
+     * 一旦改动了需要编译测试的源码，作废之前跑过的测试记录，防止拿旧绿灯蒙混过关
+     */
     private void invalidateVerificationOnCodeEdit(ToolCall call, ToolExecutor.Outcome outcome,
         CompletionGate completionGate, WorkflowGuard workflowGuard) {
         if (outcome.changedPaths().isEmpty() || !VerificationCheck.touchesVerifiableCode(outcome.changedPaths())) {
@@ -177,6 +189,9 @@ class AgentLoopOutcomeRecorder {
         state.getIndependentVerificationGate().onCodeChanged();
     }
 
+    /**
+     * 每次 update_plan 成功后把最新已完成步数同步给工作流，用于触发中途检查点
+     */
     private void syncPlanProgress(ToolCall call, ToolExecutor.Outcome outcome, WorkflowGuard workflowGuard) {
         if (!ToolNames.UPDATE_PLAN.equals(call.name()) || ToolResults.isError(outcome.result())) return;
         List<PlanItem> latestPlan = state.planSnapshot();
@@ -186,6 +201,9 @@ class AgentLoopOutcomeRecorder {
         workflowGuard.syncPlanProgress(latestPlan);
     }
 
+    /**
+     * 把工具执行结果喂给假设追踪器：文件一变旧观察就失效，真实跑出的命令输出才算有效证据
+     */
     private void observeHypotheses(ToolCall call, ToolExecutor.Outcome outcome) {
         RecordHypothesisTool hypotheses = state.getHypotheses();
         if (hypotheses == null) {
@@ -205,7 +223,11 @@ class AgentLoopOutcomeRecorder {
         }
     }
 
+    /**
+     * 把 run_e2e_spec 的通过/失败状态同步进完成门，失败时提炼稳定签名用于防原地死磕
+     */
     private void recordE2eSpecGateOutcome(ToolExecutor.Outcome outcome, CompletionGate completionGate) {
+        // 先判这一轮 E2E 是纯通过、失败，还是没跑出有效结论
         boolean passed = outcome.checks().stream()
             .anyMatch(check -> VerificationCheck.passingKind(check) == VerificationCheck.Kind.TEST);
         boolean failed =
@@ -215,6 +237,8 @@ class AgentLoopOutcomeRecorder {
             return;
         }
         if (!failed) return;
+
+        // 失败时优先复用已有摘要和签名，缺省则从输出里抽核心报错行现算一个
         String raw = outcome.result() == null ? "" : outcome.result().strip();
         String digest = !outcome.failureDigest().isBlank() ? outcome.failureDigest() : Texts.oneLine(raw, 400);
         String sig =
@@ -222,6 +246,9 @@ class AgentLoopOutcomeRecorder {
         completionGate.recordE2eOutcome(false, digest, sig);
     }
 
+    /**
+     * 从 E2E 原始输出中剥掉毫秒耗时波动，算出稳定的失败指纹方便判断是不是同一个错
+     */
     private static String deriveE2eFailureSignature(String raw) {
         if (raw == null || raw.isBlank()) {
             return "e2e:failed";
@@ -234,6 +261,9 @@ class AgentLoopOutcomeRecorder {
         return "e2e:" + Sha256.hex(basis).substring(0, 12);
     }
 
+    /**
+     * 防止浏览器连续打开白屏/空页面反复原地刷新：连续 3 次 0 可交互元素直接熔断
+     */
     private void stopIfBrowserHasNothingToClick(String result) {
         if (result == null || !result.contains("可交互元素:")) {
             return;

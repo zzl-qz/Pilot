@@ -168,9 +168,13 @@ public class AgentLoop {
             Thread::sleep);
     }
 
+    /**
+     * 核心装配构造器：按依赖顺序拼出状态容器、上下文裁剪、模型调用、门禁链和主循环引擎
+     */
     AgentLoop(ModelClient client, ToolRegistry tools, PermissionGate permissionGate, ApprovalBroker approvals,
         Config config, Cancellation cancellation, Supplier<String> pendingInput, TraceRecorder traceRecorder,
         Pause retryPause) {
+        // 先搭起共享状态容器和上下文裁剪器，并把账本摘要与压缩快照接进去
         this.state = new AgentLoopState(client, tools, permissionGate, approvals, config, cancellation, pendingInput,
             traceRecorder);
         this.contextFitter = new LoopContextFitter(state.getClient(), state.getTools(), state.getConfig(),
@@ -179,9 +183,13 @@ public class AgentLoop {
         this.contextFitter
             .setCompactionFactsSupplier(() -> LedgerModelProjector.renderCompactSummary(state.getRunLedger()));
         this.contextFitter.setStateSnapshotSupplier(state::captureCompactionStateSnapshot);
+
+        // 再把上下文支撑与模型调用器接起来，模型重试和取消检查都走 host 回调
         AgentLoopContextSupport contextSupport = new AgentLoopContextSupport(state, contextFitter);
         this.modelCaller = new LoopModelCaller(state.getClient(), state.getTools(), contextFitter,
             contextSupport.createModelCallerHost(), retryPause);
+
+        // 最后串好工具执行、结果记账、独立验证、对抗复核和完成门，交由主引擎驱动
         AgentLoopOutcomeRecorder outcomeRecorder = new AgentLoopOutcomeRecorder(state);
         AgentLoopToolCoordinator toolCoordinator =
             new AgentLoopToolCoordinator(state, contextSupport, outcomeRecorder);
@@ -451,6 +459,7 @@ public class AgentLoop {
         return run(userInput, attachments, List.of(), history, events, checkpoint);
     }
 
+    // 启动新一轮带用户输入的对话主循环
     public Result run(String userInput, List<Attachment> attachments, List<Integer> imagePositions,
         List<Message> history, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
         return runner.run(userInput, attachments, imagePositions, history, events, checkpoint);
@@ -460,6 +469,7 @@ public class AgentLoop {
         return resume(history, events, checkpoint, null);
     }
 
+    // 续跑上一轮中断或未完成的任务（不新增用户输入，点“继续”走这里）
     public Result resume(List<Message> history, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint,
         String goal) {
         return runner.resume(history, events, checkpoint, goal);

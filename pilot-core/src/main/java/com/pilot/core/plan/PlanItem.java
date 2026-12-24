@@ -18,6 +18,9 @@ public record PlanItem(String step, String status, String note, String verificat
 
     private static final Set<String> STATUSES = Set.of(PENDING, IN_PROGRESS, COMPLETED, BLOCKED, SKIPPED);
 
+    /**
+     * 规范化字段并校验状态合法性：blocked/skipped 必须在 note 里写清原因，不能静默跳过
+     */
     public PlanItem {
         step = Checks.isNotBlank(step, "step 不能为空");
         status = Copies.trimmedOr(status, PENDING);

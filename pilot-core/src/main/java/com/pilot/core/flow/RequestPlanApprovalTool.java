@@ -43,25 +43,39 @@ public class RequestPlanApprovalTool extends BoundTool.ReadOnly<RequestPlanAppro
         this.currentPlan = currentPlan == null ? List::of : currentPlan;
     }
 
+    /**
+     * 组装计划步骤、同步给界面计划面板，再交给工作流守卫走审批流
+     */
     @Override
     public String execute(Args args) {
+        // 先把入参或历史计划转成标准 PlanItem，格式不对直接打回
         List<PlanItem> items = resolvePlan(args);
         if (items == null) {
             return "ERROR: 计划步骤格式无效，请检查 step 与 verification 字段。";
         }
+
+        // 本次新传了步骤列表时顺手同步给 UI 面板，让用户看到最新分解
         if (args.plan() != null && !args.plan().isEmpty() && planSink != null) {
             planSink.update(items, "提交编码前计划等待用户审批");
         }
+
+        // 提交给工作流守卫落盘 plan.md 并挂起等待审批
         PlanSubmissionResult result =
                 guard.submitPlanForApproval(new PlanSubmission(args.summary(), args.testStrategy(), items));
         return result.message();
     }
 
+    /**
+     * 解析本次提交的步骤清单：没传就复用之前 update_plan 存好的清单，传了就逐条转成 PENDING 项
+     */
     private List<PlanItem> resolvePlan(Args args) {
+        // 省略 plan 字段时兜底取会话里已有的计划列表，避免模型重复搬运
         if (args.plan() == null || args.plan().isEmpty()) {
             List<PlanItem> existing = currentPlan.get();
             return existing == null ? List.of() : existing;
         }
+
+        // 把每条参数封装成不可变 PlanItem，任意一条缺必填内容就返回 null 让外层报错
         List<PlanItem> built = new ArrayList<>(args.plan().size());
         for (StepArg step : args.plan()) {
             try {

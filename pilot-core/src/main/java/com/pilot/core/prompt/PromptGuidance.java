@@ -69,10 +69,14 @@ final class PromptGuidance {
         if (profile == null) {
             return "";
         }
+
+        // 官方 DeepSeek 端点直接认，不管背后模型名怎么起
         String provider = Copies.trimmed(profile.provider()).toLowerCase(Locale.ROOT);
         if (ModelProfile.PROVIDER_DEEPSEEK.equals(provider)) {
             return ModelProfile.PROVIDER_DEEPSEEK;
         }
+
+        // 剥掉中转网关自带的前缀（如 openrouter/deepseek-chat -> deepseek-chat），再按模型名前缀归族
         String model = Copies.trimmed(profile.model()).toLowerCase(Locale.ROOT);
         int slash = model.lastIndexOf('/');
         String base = slash >= 0 ? model.substring(slash + 1) : model;
@@ -92,16 +96,24 @@ final class PromptGuidance {
         if (base.startsWith("glm")) {
             return ModelProfile.PROVIDER_GLM;
         }
+
+        // 模型名看不出来时，Anthropic 兼容协议按 Claude 族兜底，其余沿用原 provider
         if (ModelProfile.PROVIDER_ANTHROPIC_COMPATIBLE.equals(provider)) {
             return ModelProfile.PROVIDER_ANTHROPIC;
         }
         return provider;
     }
 
+    /**
+     * 判断当前模型所属家族是否配置了专属尾部薄补丁
+     */
     static boolean hasModelGuidance(ModelProfile profile) {
         return profile != null && MODEL_GUIDANCE_FAMILIES.contains(normalizedModelFamily(profile));
     }
 
+    /**
+     * 按注册顺序找第一条同时匹配模型家族与本轮暴露工具集的尾部补丁模板名
+     */
     static String resolveModelGuidanceSection(ModelProfile profile, Set<String> toolNames) {
         for (ModelGuidanceRule rule : MODEL_GUIDANCE_RULES) {
             if (rule.matches(profile, toolNames)) {
@@ -142,7 +154,11 @@ final class PromptGuidance {
         return availableTools == null ? includeWhenUnfiltered : availableTools.contains(name);
     }
 
+    /**
+     * 汇总本轮实际开放的只读文件/搜索工具，拼出“读与搜”一行指引
+     */
     private static void appendReadGuidance(List<String> lines, Set<String> tools) {
+        // 只把当前真的启用的读/搜工具列出来，避免提示词里教模型调一个不存在的工具
         List<String> readTools = new ArrayList<>(3);
         if (hasTool(tools, ToolNames.READ_FILE, true)) {
             readTools.add("`read_file`");
@@ -158,6 +174,9 @@ final class PromptGuidance {
         }
     }
 
+    /**
+     * 按本轮开启的编辑工具组合（纯 apply_patch 或 edit_file/create_file 组合）拼出“改与写”指引
+     */
     private static void appendEditGuidance(List<String> lines, Set<String> tools) {
         boolean hasEdit = hasTool(tools, ToolNames.EDIT_FILE, true);
         boolean hasCreate = hasTool(tools, ToolNames.CREATE_FILE, true);
@@ -165,10 +184,14 @@ final class PromptGuidance {
         if (!hasEdit && !hasCreate && !hasPatch) {
             return;
         }
+
+        // OpenAI 风格只暴露 apply_patch 时直接给专属补丁用法，不再提 edit_file
         if (hasPatch && !hasEdit && !hasCreate) {
             lines.add("- **改与写**：统一用 `apply_patch` 完成文件增删改（关联改动合为单次原子补丁，每 hunk 带 2–3 行唯一上下文，无需再启用其他编辑工具）。");
             return;
         }
+
+        // 其余模式按实际开放的工具逐项拼接
         List<String> clauses = new ArrayList<>(3);
         if (hasEdit) {
             clauses.add("已有文件用 `edit_file`（单文件多处合为 `edit_file(edits=[...])`，跨文件用 `files=[...]` 或并行发出"
@@ -183,6 +206,9 @@ final class PromptGuidance {
         lines.add("- **改与写**：" + String.join("，", clauses) + "。");
     }
 
+    /**
+     * 按需追加本地服务、命令执行与代码诊断工具的一行用法说明
+     */
     private static void appendCommandGuidance(List<String> lines, Set<String> tools) {
         if (hasTool(tools, ToolNames.MANAGE_SERVICE, true)) {
             lines.add("- **本地服务**：用 `manage_service(action=\"detect\")` / `start` 起停探活，勿用裸 `run_command` 挂服务。");
@@ -196,6 +222,9 @@ final class PromptGuidance {
         }
     }
 
+    /**
+     * 按需追加澄清提问、计划更新、工具扩展与计划审批等控制流工具的指引
+     */
     private static void appendControlGuidance(List<String> lines, Set<String> tools) {
         if (hasTool(tools, ToolNames.ASK_USER, true)) {
             lines.add("- **澄清**：实质需求分歧时先读代码再用 `ask_user` 给 2–3 选项（首项 `(Recommended)`）。");

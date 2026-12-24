@@ -161,6 +161,9 @@ class AgentLoopCompletionEvaluator {
         return finished;
     }
 
+    /**
+     * 跑通用完成门检查（验证、lint、语法、diff 与独立代码审查）；上下文吃紧时降级只守硬门禁
+     */
     private CompletionGate.Nudge evaluateCompletionNudge(String content, PlanSummary planSummary, LoopContext context) {
         List<Message> messages = context.messages();
         IndependentCodeReviewer reviewer = state.getIndependentCodeReviewer();
@@ -183,6 +186,9 @@ class AgentLoopCompletionEvaluator {
         return nudge;
     }
 
+    /**
+     * 依次过最后四道收尾门：对抗复核 -> 执行策略终审 -> 取消与最后插话对表 -> Stop 钩子
+     */
     private PostGateDecision runPostCompletionGates(String content, String reasoning, String summary, int step,
         LoopContext context, Message draft) {
         PostGateDecision adversarial = adversarialGate.runAdversarialGate(content, reasoning, step, context, draft);
@@ -208,11 +214,16 @@ class AgentLoopCompletionEvaluator {
         return PostGateDecision.CONTINUE;
     }
 
+    /**
+     * 请外挂的 ExecutionPolicy 对照目标做最终复核；发现还有漏项就撤回草稿把漏项喂回模型
+     */
     private PostGateDecision runExecutionPolicyReview(LoopContext context, Message draft) {
         ExecutionPolicy executionPolicy = state.getExecutionPolicy();
         if (executionPolicy == null) {
             return PostGateDecision.PASS;
         }
+
+        // 策略复核本身可能触发额外调用，先看期间用户有没有点取消
         String remaining =
             executionPolicy.review(List.copyOf(context.messages()), context.changedFiles(), context.checks());
         if (state.getCancellation().cancelled()) {
@@ -222,6 +233,8 @@ class AgentLoopCompletionEvaluator {
         if (remaining == null) {
             return PostGateDecision.PASS;
         }
+
+        // 还有未完成项：打回编码阶段、撤回草稿并把剩余清单塞进运行引导继续跑
         state.getWorkflowGuard().returnToImplementingForFix();
         contextSupport.rejectDraftForContinuation(context, draft, true);
         context.runtimeGuidance().add(remaining);
@@ -230,15 +243,22 @@ class AgentLoopCompletionEvaluator {
         return PostGateDecision.CONTINUE;
     }
 
+    /**
+     * 触发用户配置的 STOP 生命周期钩子；最多允许打回 2 次，避免坏钩子把循环无限卡死
+     */
     private PostGateDecision runStopHookGate(String summary, LoopContext context, Message draft) {
         if (!state.getHooks().hasHooks(Hooks.Event.STOP) || state.getStopHookBlocks() >= 2) {
             return PostGateDecision.PASS;
         }
+
+        // 跑 STOP 钩子并把本轮摘要与改动文件传过去，没拦截就放行
         Hooks.Result stopHook = state.fireLifecycleHook(Hooks.Event.STOP, "stop",
             Map.of("summary", summary, "changed_files", List.copyOf(context.changedFiles())), context.events(), false);
         if (!stopHook.blocked()) {
             return PostGateDecision.PASS;
         }
+
+        // 钩子要求补做收尾：计数加一、撤回草稿，把钩子输出原样转给模型处理
         state.getWorkflowGuard().returnToImplementingForFix();
         contextSupport.rejectDraftForContinuation(context, draft, true);
         state.incrementStopHookBlocks();
@@ -249,12 +269,17 @@ class AgentLoopCompletionEvaluator {
         return PostGateDecision.CONTINUE;
     }
 
+    /**
+     * 验证前先过工作流阶段门禁：还在澄清或计划未批准时不能直接当已完成交卷
+     */
     private WorkflowGateOutcome handleWorkflowGateBeforeVerify(String content, String reasoning,
         PlanSummary planSummary, LoopContext context, Message draft) {
         WorkflowGuard workflowGuard = state.getWorkflowGuard();
         if (!workflowGuard.enabled()) {
             return WorkflowGateOutcome.PASS;
         }
+
+        // 询问工作流当前阶段是否允许交卷：放行则往下走，催办则撤回草稿继续下一轮
         WorkflowGuard.GateAction action =
             workflowGuard.checkCompletionBeforeVerify(context.changedFiles(), planSummary.plan(), content);
         if (action.type() == WorkflowGuard.GateActionType.ALLOW) {
@@ -267,6 +292,8 @@ class AgentLoopCompletionEvaluator {
             state.safeCheckpoint(context.checkpoint(), context.messages());
             return WorkflowGateOutcome.CONTINUE;
         }
+
+        // 澄清态直接以 NEED_INPUT 停下来等用户答复，不往正文里塞警告
         List<String> changed = List.copyOf(context.changedFiles());
         List<String> checksOut = List.copyOf(context.checks());
         if (action.type() == WorkflowGuard.GateActionType.HALT_CLARIFYING) {
@@ -276,6 +303,8 @@ class AgentLoopCompletionEvaluator {
             return WorkflowGateOutcome.stop(new AgentLoop.Result(content, RunFailureCode.NEED_INPUT.name(),
                 state.conversation(context.messages()), changed, checksOut, planSummary.plan()));
         }
+
+        // 其他阻断态（例如跳过计划审批强行结束）把阻断原因拼到正文末尾后以 BLOCKED 停机
         String blockedText = content.isBlank() ? action.reason() : content + "\n\n> [!WARNING]\n> " + action.reason();
         context.messages().set(context.messages().size() - 1, Message.assistant(blockedText, List.of(), reasoning));
         contextSupport.emitFinalTextBlock(blockedText, reasoning, context.events());
@@ -285,6 +314,9 @@ class AgentLoopCompletionEvaluator {
             state.conversation(context.messages()), changed, checksOut, planSummary.plan()));
     }
 
+    /**
+     * 把本轮改过又还原回原样的路径从 changedFiles 里踢出去，免得后面白跑一圈测试
+     */
     private void pruneRestoredPaths(LoopContext context) {
         // 仅依据写前快照剔除本轮确认已还原的路径；续跑继承修改无法由本轮基线证伪，保守保留
         try {
@@ -299,6 +331,9 @@ class AgentLoopCompletionEvaluator {
         }
     }
 
+    /**
+     * 判断上下文是否已经撑爆：先做一次裁剪压缩再复查，仍爆才允许跳过非阻断催办
+     */
     private boolean shouldSkipNudgeUnderPressure(LoopContext context) {
         List<Message> messages = context.messages();
         if (!CompletionPressure.tooFull(messages, state.getTools().definitions(), contextFitter.contextLimit(),
@@ -310,6 +345,9 @@ class AgentLoopCompletionEvaluator {
             state.getClient().capacity());
     }
 
+    /**
+     * 源码改动让旧验证失效时，代模型自动补跑一次策略指定的定向复验命令再交回下一轮
+     */
     private AgentLoop.Result reverifyCandidate(ToolCall reverification, LoopContext context) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
@@ -317,8 +355,12 @@ class AgentLoopCompletionEvaluator {
         Set<String> changedFiles = context.changedFiles();
         List<String> checks = context.checks();
         ExecutionPolicy executionPolicy = state.getExecutionPolicy();
+
+        // 往历史里补一条带 tool_calls 的合成助手消息，保证后面追加 tool 结果时消息配对合法
         messages.add(Message.assistant("当前源码变化使先前验证失效，自动复跑定向检查。", List.of(reverification)));
         events.accept(new RunContinued(1, 1, "当前源码变化，自动复跑先前成功的定向检查"));
+
+        // 走执行策略放行检查后实际跑命令，被策略拒绝就记为 skipped
         ToolStartGuard startGuard = new ToolStartGuard(state.getCancellation(), state.getPendingInput());
         ToolExecutor.Outcome outcome;
         if (!executionPolicy.permits(reverification)) {
@@ -328,6 +370,8 @@ class AgentLoopCompletionEvaluator {
             executionPolicy.beforeTool(reverification);
             outcome = state.getToolExecutor().execute(reverification, events, startGuard);
         }
+
+        // 记账、刷出工具图片、合并期间用户插话并落盘；如果被取消就立刻停机
         outcomeRecorder.recordToolOutcome(reverification, outcome, changedFiles, checks, messages);
         outcomeRecorder.flushToolImages(messages);
         if (startGuard.correction() != null && startGuard.correction().hasInput()) {
@@ -340,6 +384,9 @@ class AgentLoopCompletionEvaluator {
         return null;
     }
 
+    /**
+     * 组装本轮草稿对应的 RunFinisher 收尾器，把撤回回调和落盘回调绑定好
+     */
     private RunFinisher finisher(LoopContext context, Message draft) {
         RunFinisher.Policy policy = new RunFinisher.Policy(state.getLintGate()::releaseSummary,
             state.getLintGate()::stopsOnFailure, state.getConfig()::completionChecks, state::isGoalActive);

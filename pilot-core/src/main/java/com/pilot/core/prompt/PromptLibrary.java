@@ -95,15 +95,20 @@ public class PromptLibrary {
      * 仅对当前路由请求副本在尾部追加静态薄指引，历史与其他家族保持原系统提示以保护 KV 前缀缓存
      */
     public String withModelGuidance(String systemPrompt, ModelProfile profile, List<ToolDefinition> definitions) {
+        // 没配专属补丁、系统提示为空或无可用工具时原样返回
         if (!PromptGuidance.hasModelGuidance(profile) || systemPrompt == null
                 || systemPrompt.isBlank() || definitions == null || definitions.isEmpty()) {
             return systemPrompt;
         }
+
+        // 按模型家族和本轮实际暴露的工具名匹配对应尾部补丁模板
         Set<String> names = definitions.stream().map(ToolDefinition::name).collect(Collectors.toSet());
         String section = PromptGuidance.resolveModelGuidanceSection(profile, names);
         if (section == null) {
             return systemPrompt;
         }
+
+        // 幂等拼接：尾部已经带过同一段补丁就不再重复贴一遍
         String guidance = render(section, Map.of()).strip();
         return guidance.isEmpty() || systemPrompt.endsWith(guidance)
                 ? systemPrompt
@@ -114,20 +119,24 @@ public class PromptLibrary {
      * 按注册表顺序渲染各系统段落，供请求构建与上下文分项统计共用同一份渲染结果
      */
     public List<Source> systemParts(Map<String, String> variables, Set<String> availableTools) {
+        // 先按 order 排好序，再补出本轮实际工具对应的动态 toolGuidance 变量
         List<SystemSection> ordered = SYSTEM_SECTIONS.stream()
                 .sorted(Comparator.comparingInt(SystemSection::getOrder))
                 .toList();
         Map<String, String> resolvedVars = PromptGuidance.withDynamicToolGuidance(variables, availableTools);
         List<Source> sections = new ArrayList<>(ordered.size());
 
+        // 逐段过滤依赖工具并做变量插值，顺便打上上下文统计用的来源分类标签
         for (SystemSection section : ordered) {
             String sectionName = section.getName();
+            // system/operations 只要有 run_command 或 manage_service 任一工具就注入，两个都没开才跳过
             if ("system/operations".equals(sectionName) && availableTools != null
                     && !availableTools.contains(ToolNames.RUN_COMMAND)
                     && !availableTools.contains(ToolNames.MANAGE_SERVICE)) {
                 continue;
             }
             Parsed parsed = PromptTemplateLoader.parseFrontmatter(sectionName, get(sectionName));
+            // 代码里声明的 requiresTools 优先于模板头部 frontmatter
             Set<String> requires = !section.getRequiresTools().isEmpty()
                     ? section.getRequiresTools()
                     : parsed.getRequires();
@@ -182,12 +191,18 @@ public class PromptLibrary {
         return PromptTemplateLoader.parseFrontmatter(name, template);
     }
 
+    /**
+     * 拼出当前运行系统的平台描述（操作系统 + CPU 架构）
+     */
     private static String platform() {
         String os = System.getProperty("os.name", "unknown").strip();
         String arch = System.getProperty("os.arch", "").strip();
         return arch.isEmpty() ? os : os + " / " + arch;
     }
 
+    /**
+     * 从工作区路径提取目录名供提示词展示，避免把整段本机绝对路径硬塞进系统提示词
+     */
     private static String workspaceName(String workspace) {
         if (workspace == null || workspace.isBlank()) {
             return "当前工作区";

@@ -32,8 +32,12 @@ public class ClassifyRequestTool extends BoundTool.ReadOnly<ClassifyRequestTool.
         this.guard = Checks.isNotNull(guard, "guard 不能为空");
     }
 
+    /**
+     * 把模型传来的分类字符串解析成枚举，再交给守卫落地状态切换
+     */
     @Override
     public String execute(Args args) {
+        // 先校验类别名是否合法，拼错的话直接打回提示列表，不碰守卫状态
         RequestCategory parsed;
         try {
             parsed = RequestCategory.parse(args.category());
@@ -41,6 +45,8 @@ public class ClassifyRequestTool extends BoundTool.ReadOnly<ClassifyRequestTool.
             return "ERROR: 非法任务类别 " + args.category()
                     + "；必须是 PURE_QA / RESEARCH / NEEDS_CLARIFICATION / SIMPLE_EDIT / COMPLEX_CODING";
         }
+
+        // 解析通过后把分类依据和待澄清问题一起登记进状态机
         return guard.recordClassification(parsed, args.reason(), args.needsCodeChanges(),
                 args.clarificationQuestions());
     }

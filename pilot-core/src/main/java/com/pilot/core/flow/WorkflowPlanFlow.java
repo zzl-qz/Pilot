@@ -56,6 +56,9 @@ class WorkflowPlanFlow {
     private volatile String approvalFeedback = ""; // 用户审批反馈意见
     private volatile List<PlanItem> approvedPlan = List.of(); // 已获批计划步骤快照
 
+    /**
+     * 构造计划审批协作者；外部没传审批处理器时默认一律拒批，防止静默越权放行
+     */
     WorkflowPlanFlow(PlanApprovalHandler approvalHandler, BiConsumer<String, String> planArtifactPublisher) {
         this.approvalHandler = approvalHandler == null
                 ? (summary, markdown, plan) -> PlanApprovalDecision.reject("未配置计划审批处理器")
@@ -133,10 +136,12 @@ class WorkflowPlanFlow {
      */
     PlanSubmissionResult applyPlanDecision(WorkflowPhaseController state, PendingPlan staged,
                                            PlanApprovalDecision decision) {
+        // 防重入：等待期间若已变成实施态，直接返回已批准提示
         if (state.getPhase() == Phase.IMPLEMENTING) {
             return new PlanSubmissionResult(true, true, "当前计划已获批准并处于编码实施阶段。", persistedPlanPath);
         }
 
+        // 审批通过：清掉单文件限制，记录审批快照并把 plan.md 和 state.json 一起落盘再解锁实施态
         if (decision != null && decision.approved()) {
             state.clearSingleEditTarget();
             this.approvedSummary = staged.getSummary();
@@ -152,6 +157,7 @@ class WorkflowPlanFlow {
             return WorkflowToolRules.planDecisionResult(true, false, "", persistedPlanPath);
         }
 
+        // 审批未通过：带修改意见且非取消的退回 PLANNING 重改，彻底拒绝或取消的进 PLAN_DECLINED 停掉实施
         String feedback = decision == null ? "" : safeStrip(decision.feedback());
         boolean revise = decision != null && !decision.cancelled() && !feedback.isEmpty();
         PlanDocument rejectedDoc = new PlanDocument(state.getSessionId(), state.getGoal(), state.getCategory(),
@@ -214,13 +220,18 @@ class WorkflowPlanFlow {
                 persistedPlanPath, Instant.now().toString()));
     }
 
+    /**
+     * 只读 /plan 模式提交计划：只校验、落盘并发布计划视图，不解锁写权限
+     */
     private PlanSubmissionResult submitPlanOnly(WorkflowPhaseController state, PlanSubmission submission) {
+        // 先校验步骤清单非空且每步都写了验证方式
         List<PlanItem> items = submission == null || submission.plan() == null ? List.of() : submission.plan();
         String validationError = WorkflowToolRules.validatePlanItems(items);
         if (validationError != null) {
             return new PlanSubmissionResult(false, false, validationError, "");
         }
 
+        // 渲染落盘并推给界面计划面板，让用户在界面里看清方案再决定是否执行
         String summary = safeStrip(submission.summary());
         String testStrategy = safeStrip(submission.testStrategy());
         PlanDocument planDoc = new PlanDocument(state.getSessionId(), state.getGoal(), state.getCategory(),
@@ -231,6 +242,9 @@ class WorkflowPlanFlow {
         return WorkflowToolRules.planOnlyResult(persistedPlanPath);
     }
 
+    /**
+     * 把渲染好的计划 Markdown 推送给界面制品面板（未配置发布器时跳过）
+     */
     private void publishArtifact(String planMarkdown) {
         if (planArtifactPublisher != null) {
             planArtifactPublisher.accept("implementation_plan", planMarkdown);

@@ -11,10 +11,10 @@ final class CompletionGateTextRules {
 
     static final int RECONCILE_GOAL_MAX_CHARS = 1_200; // 核对提示回灌原始目标的字符上限
 
-    private static final int MULTI_REQ_GOAL_MIN_LENGTH = 180;
-    private static final int EXPLICIT_MULTI_ITEM_MIN_LENGTH = 260;
-    private static final int EXPLICIT_MULTI_ITEM_MIN_BULLETS = 3;
-    private static final int EXPLICIT_MULTI_ITEM_MIN_BREAKS = 2;
+    private static final int MULTI_REQ_GOAL_MIN_LENGTH = 180; // 达到该长度即视为偏复杂的多诉求目标
+    private static final int EXPLICIT_MULTI_ITEM_MIN_LENGTH = 260; // 长段落配合多处断句也算显式多条款
+    private static final int EXPLICIT_MULTI_ITEM_MIN_BULLETS = 3; // 显式多条款最少无序列表项数
+    private static final int EXPLICIT_MULTI_ITEM_MIN_BREAKS = 2; // 长段落最少换行/分号断点数
 
     /** 识别带编号条款（如 1. / 2) / 一、）用于低成本判断多诉求任务 */
     private static final Pattern NUMBERED_CLAUSE_MARKER =
@@ -39,14 +39,17 @@ final class CompletionGateTextRules {
         Pattern.compile("(?i)(?:(?:修复|改动|修改|实现|任务|本轮|功能|代码|测试|验证)(?:仍|还|尚)?(?:未|没有|未能)(?:完成|修复|修改|实现|落地|通过)"
             + "|(?:当前|目前|暂时)?(?:还|尚)没有(?:修改|改动|开始|运行|执行)" + "|(?:不能|无法|暂不能|暂无法)交付"
             + "|\\b(?:not\\s+yet\\s+(?:fixed|implemented|modified|completed|done)|cannot\\s+deliver|unable\\s+to\\s+deliver|fix\\s+is\\s+incomplete|work\\s+is\\s+incomplete|left\\s+unimplemented)\\b)");
+    /** 识别模型明确声明停手或阻塞的词句，避免它合理止损时还被误推继续 */
     private static final Pattern EXPLICIT_STOP_OR_BLOCK =
         Pattern.compile("(?i)(?:无法继续|不能继续|已阻塞|存在阻塞|外部阻塞|已停止|停止继续|不再继续|暂不修改|没有继续|没有完成修复|未完成修复|放弃修改"
             + "|\\b(?:cannot proceed|unable to proceed|blocked by|stopping here)\\b)");
+    /** 识别模型在正文里陈述的外部环境阻塞（缺凭据/网络/权限/沙箱限制等） */
     private static final Pattern EXTERNAL_ENV_BLOCKER_CLAIM =
         Pattern.compile("(?i)(?:缺少(?:外部)?(?:证书|凭据|密钥|token|权限|环境|账号|密码)|没有(?:网络|外网|浏览器|权限|凭据|账号)|无(?:网络|外网|浏览器|权限)"
             + "|外部(?:证书|凭据|依赖|服务|账号|权限)|权限(?:不足|受限|拒绝)|沙箱(?:限制|拒绝)|需要(?:人工|外部)(?:环境|介入|授权|凭据)"
             + "|\\b(?:missing\\s+(?:credentials?|certificates?|tokens?|api\\s+keys?|permissions?)"
             + "|no\\s+(?:network|internet|access|permission)|external\\s+(?:dependency|blocker|service|credentials?)|sandbox\\s+restriction)\\b)");
+    /** 识别模型向用户反问或请确认的文案，防止把正常澄清提问当成“半途偷懒” */
     private static final Pattern USER_CONFIRMATION_PROMPT = Pattern.compile(
         "(?i)(?:[?？]\\s*$|请确认|请告诉我|请提供|是否继续|请选择|需要你确认|请问|能否告知|请补充|please confirm|would you like|please clarify|could you clarify|please provide)");
 
@@ -62,10 +65,14 @@ final class CompletionGateTextRules {
             return false;
         }
         String text = goal.strip();
+
+        // 1. 至少出现 2 个显式编号（如 1. / 2.、一、 / 二、）即命中
         var numbered = EXPLICIT_NUMBERED_CLAUSE.matcher(text);
         if (numbered.find() && numbered.find()) {
             return true;
         }
+
+        // 2. 至少 3 行无序列表，或者长文本里包含 >=2 处分句断点也算显式多条款
         if (countBulletLines(text) >= EXPLICIT_MULTI_ITEM_MIN_BULLETS) {
             return true;
         }
@@ -73,6 +80,7 @@ final class CompletionGateTextRules {
             && countClauseBreaks(text) >= EXPLICIT_MULTI_ITEM_MIN_BREAKS;
     }
 
+    /** 比 hasExplicitMultiItemGoal 更宽松：长度、分号、并列连接词或 2 条列表即视为多诉求目标 */
     static boolean hasMultiRequirementGoal(String goal) {
         if (goal == null || goal.isBlank()) {
             return false;
@@ -80,11 +88,15 @@ final class CompletionGateTextRules {
         if (hasExplicitMultiItemGoal(goal)) {
             return true;
         }
+
+        // 长文本、中英文分句分号或“同时/并且/另外”这类并列词都说明不止一件事
         String text = goal.strip();
         if (text.length() >= MULTI_REQ_GOAL_MIN_LENGTH || text.indexOf('；') >= 0
             || CLAUSE_SEMICOLON.matcher(text).find() || MULTI_CLAUSE_CONNECTOR.matcher(text).find()) {
             return true;
         }
+
+        // 兜底检查 2 个编号条款或 2 行无序列表
         var numbered = NUMBERED_CLAUSE_MARKER.matcher(text);
         if (numbered.find() && numbered.find()) {
             return true;
@@ -92,6 +104,7 @@ final class CompletionGateTextRules {
         return countBulletLines(text) >= 2;
     }
 
+    /** 判断回复是不是“嘴上说接下来继续、实际没调工具”，排除正常向用户确认与明确声明阻塞的情况 */
     static boolean looksLikeDeferredContinuation(String text) {
         if (text == null || text.isBlank()) {
             return false;
@@ -110,6 +123,7 @@ final class CompletionGateTextRules {
         return looksLikeDeferredContinuation(text) || looksLikeUnfinishedStatus(text);
     }
 
+    /** 判断回复是否明确自称“尚未完成/不能交付”（排除向用户发问） */
     static boolean looksLikeUnfinishedStatus(String text) {
         if (text == null || text.isBlank()) {
             return false;
@@ -127,6 +141,7 @@ final class CompletionGateTextRules {
             && (EXTERNAL_ENV_BLOCKER_CLAIM.matcher(text).find() || RuntimeGuidance.isExternalBlockerText(text));
     }
 
+    /** 截断超长文本并附带中文截断标记 */
     static String capText(String text, int maxChars) {
         if (text.length() <= maxChars) {
             return text;
@@ -138,6 +153,7 @@ final class CompletionGateTextRules {
         return values.stream().map(value -> "- " + value).collect(Collectors.joining("\n"));
     }
 
+    /** 统计以 - / * / • / · 开头的无序列表行数 */
     private static int countBulletLines(String text) {
         int bulletLines = 0;
         for (String line : text.lines().toList()) {
@@ -150,6 +166,7 @@ final class CompletionGateTextRules {
         return bulletLines;
     }
 
+    /** 统计文本中的有效换行断句数与分号数之和，用于估算长目标的条款密度 */
     private static int countClauseBreaks(String text) {
         int nonBlankLines = 0;
         int semicolons = 0;
@@ -162,6 +179,7 @@ final class CompletionGateTextRules {
         return Math.max(0, nonBlankLines - 1) + semicolons;
     }
 
+    /** 统计单行里的中文分号以及作为自然语言断句的英文分号（后接空白或行尾） */
     private static int countLineSemicolons(String trimmed) {
         int count = 0;
         int len = trimmed.length();

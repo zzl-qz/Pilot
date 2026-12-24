@@ -44,6 +44,7 @@ class ContextPinsState {
     private final Map<String, ToolCall> callsById = new HashMap<>(); // callId -> 工具调用记录
     private final Map<String, Integer> repeatFailureCounts = new HashMap<>(); // 同目标连续失败计数
 
+    // 固定上限集合：装满后丢弃新来的，适合保留最早激活的技能和环境限制
     static void addBoundedSet(String value, LinkedHashSet<String> target, int maxSize) {
         if (value == null || value.isBlank()) {
             return;
@@ -54,10 +55,13 @@ class ContextPinsState {
         target.add(value);
     }
 
+    // 滑动窗口集合：重复元素移到队尾刷新新鲜度，满载时挤掉最老的一条
     static void addSlidingSet(LinkedHashSet<String> target, String value, int maxSize) {
         if (value == null || value.isBlank()) {
             return;
         }
+
+        // 先删再加确保顺序更新到最新，超容量时从头部逐个踢掉最旧记录
         target.remove(value);
         while (target.size() >= maxSize) {
             Iterator<String> iterator = target.iterator();
@@ -70,10 +74,13 @@ class ContextPinsState {
         target.add(value);
     }
 
+    // 滑动窗口 Map：同 key 覆盖并移到队尾，满载时淘汰最久没更新的键
     static void putBoundedMap(LinkedHashMap<String, String> target, String key, String value, int maxSize) {
         if (key == null || key.isEmpty() || value == null || value.isBlank()) {
             return;
         }
+
+        // 先移除旧槽位，腾出容量后再写到末尾，保持按更新时间排序
         target.remove(key);
         while (target.size() >= maxSize) {
             Iterator<String> iterator = target.keySet().iterator();
@@ -94,6 +101,8 @@ class ContextPinsState {
         if (single.length() <= maxChars) {
             return single;
         }
+
+        // 按 6:4 比例切头尾（默认长度走固定常量），头部截断点避开双字代理对
         int headLen = maxChars == MAX_COMMAND_CHARS ? COMMAND_HEAD_CHARS : maxChars * 6 / 10;
         int tailLen = maxChars == MAX_COMMAND_CHARS ? COMMAND_TAIL_CHARS : Math.max(12, maxChars - headLen - 3);
         int headEnd = Math.min(single.length(), headLen);
@@ -101,6 +110,8 @@ class ContextPinsState {
             headEnd--;
         }
         String head = single.substring(0, headEnd).stripTrailing();
+
+        // 尾部尽量对齐到空格后的完整参数起始位置，避免把参数名劈成半截
         int tailStart = Math.max(head.length(), single.length() - tailLen);
         int space = single.indexOf(' ', tailStart);
         int cutTail = space > 0 && space + 1 < single.length() ? space + 1 : tailStart;
@@ -111,14 +122,18 @@ class ContextPinsState {
         return head + " … " + tail;
     }
 
+    // 合并连续空白为单个空格并去首尾空格
     static String singleLine(String raw) {
         return raw == null ? "" : raw.replaceAll("\\s+", " ").strip();
     }
 
+    // 统一反斜杠和 "./" 前缀，让 "./foo/bar" 和 "foo\bar" 落到同一个死路键上方便自愈
     static String normalizeDeadEndTarget(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
         }
+
+        // 先压成单行并统一斜杠，再逐段剥掉每个参数开头的相对路径 "./"
         String single = singleLine(raw).replace('\\', '/');
         String[] parts = single.split(" ");
         for (int i = 0; i < parts.length; i++) {
@@ -131,6 +146,7 @@ class ContextPinsState {
         return String.join(" ", parts);
     }
 
+    // 生成大小写无关的规范化去重键
     static String normalizeKey(String raw) {
         return normalizeDeadEndTarget(raw).toLowerCase(Locale.ROOT);
     }

@@ -81,6 +81,7 @@ public class ContextCompactor {
         this(client, MIN_KEEP_GROUPS);
     }
 
+    /** 创建压缩器并指定最少保留的最近消息组数 */
     public ContextCompactor(ModelClient client, int minKeepGroups) {
         this.client = Checks.isNotNull(client, "模型客户端不能为空");
         Checks.isTrue(minKeepGroups >= 1, "最小保留消息组数必须大于等于 1");
@@ -132,6 +133,7 @@ public class ContextCompactor {
         return compact(messages, targetChars, targetTokens, null);
     }
 
+    /** 核心压缩入口：算出可折叠前缀，生成摘要并拼装确定性产物，净收益够格才原地替换 */
     public Outcome compact(List<Message> messages, int targetChars, int targetTokens, String focusInstruction) {
         int beforeChars = totalChars(messages);
         if (!wouldCompact(messages, targetChars, targetTokens)) {
@@ -185,10 +187,13 @@ public class ContextCompactor {
         return summarizeFrom(messages, fromIndex, null);
     }
 
+    /** 带关注焦点的定点折叠：确保切点不把一组工具调用劈成两半，再用模型或本地摘要替换尾部 */
     public Outcome summarizeFrom(List<Message> messages, int fromIndex, String focusInstruction) {
         if (messages == null || messages.isEmpty()) {
             return Outcome.none(0);
         }
+
+        // 跳过 system 提示词，并把切点往前回齐到所在消息组开头，防拆散 assistant+tool 成对消息
         int beforeChars = totalChars(messages);
         int minIndex = "system".equals(messages.get(0).role()) ? 1 : 0;
         int start = Math.max(minIndex, fromIndex);
@@ -207,6 +212,7 @@ public class ContextCompactor {
             return Outcome.none(beforeChars);
         }
 
+        // 先锁定上下文元数据和消息快照，再调摘要器；期间历史若被并发改掉就直接放弃写入
         int charBudget = Math.max(4_000, charLimit.getAsInt());
         String pins = captureLimitedPins(messages, start, end, charBudget);
         boolean local = ModelProfile.COMPACTION_LOCAL.equals(client.profile().compactionMode());
@@ -220,6 +226,7 @@ public class ContextCompactor {
             return Outcome.none(beforeChars);
         }
 
+        // 拼出完整交接消息；本地摘要若越压越长则放弃替换，免得白白把原文变模糊
         ContextCompactorArtifacts.PinnedAttachments pinned =
             ContextCompactorArtifacts.boundedAttachments(ContextCompactorArtifacts.attachments(messages, start, end));
         String enriched = enrichSummary(summary, messages, start, end, pins, pinned);
@@ -332,6 +339,7 @@ public class ContextCompactor {
         return ContextCompactorArtifacts.renderToolSnippet(content);
     }
 
+    // 采集被折叠区间的结构化上下文元数据，并按预算上限做裁剪防元数据喧宾夺主
     private String captureLimitedPins(List<Message> messages, int fingerprintStart, int end, int charBudget) {
         String fingerprint = ContextCompactorArtifacts.sourceFingerprint(messages.subList(fingerprintStart, end));
         String pins = ContextPins.capture(messages, end, fingerprint, toolLookup);
@@ -339,6 +347,7 @@ public class ContextCompactor {
         return pins.length() > pinLimit ? ContextPins.limit(pins, pinLimit) : pins;
     }
 
+    // 在模型/本地摘要后面依次拼上文件清单、用户技术线索、运行态快照和附件省略提示
     private String enrichSummary(String rawSummary, List<Message> messages, int from, int to, String pins,
         ContextCompactorArtifacts.PinnedAttachments pinned) {
         String summary = ContextCompactorArtifacts.boundedSummary(rawSummary);
@@ -352,6 +361,7 @@ public class ContextCompactor {
         return summary;
     }
 
+    // 从最新消息组往前回溯，算出尾部保留与前面折叠的分界组号
     private int compactionStartGroup(List<Message> messages, List<int[]> groups, int targetChars, int targetTokens) {
         int reserveChars = Math.min(MAX_KEEP_RESERVE_CHARS, Math.max(1, (int)(targetChars * KEEP_RATIO)));
         int reserveTokens = Math.min(MAX_KEEP_RESERVE_TOKENS, Math.max(1, (int)(targetTokens * KEEP_RATIO)));

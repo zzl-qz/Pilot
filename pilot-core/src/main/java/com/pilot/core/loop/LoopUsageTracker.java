@@ -44,6 +44,7 @@ class LoopUsageTracker {
         start(messages, limit, List.of());
     }
 
+    // 发请求前记一笔在途估算并立刻推给界面，让用户实时看到上下文进度条
     void start(List<Message> messages, int limit, List<ToolDefinition> tools) {
         pendingInput = RequestBudget.assessRequest(messages, tools, limit, capacity.get()).estimatedInputTokens();
         lastEstimatedInput = pendingInput;
@@ -53,6 +54,7 @@ class LoopUsageTracker {
         publish(false);
     }
 
+    // 收到模型响应后落账：端点给了实报 usage 就用实报校准，没给就按本地估算补账
     void finish(ModelResponse response) {
         requests++;
         inFlight = false;
@@ -75,6 +77,7 @@ class LoopUsageTracker {
         publish(allExact);
     }
 
+    // 请求失败或取消时清掉未落账的在途估算，避免把没计费的请求算进总消耗
     void abort() {
         if (!inFlight && pendingInput <= 0) {
             return;
@@ -89,6 +92,7 @@ class LoopUsageTracker {
         return lastEstimatedInput;
     }
 
+    // 端点没返回 outputTokens 时，按响应正文和工具调用名/参数粗估输出 token
     private long estimateOutput(ModelResponse response) {
         if (response == null) {
             return 0;
@@ -101,6 +105,7 @@ class LoopUsageTracker {
         return total;
     }
 
+    // 把累计用量叠加当前在途估算后推成 RunUsageUpdated 事件
     private void publish(boolean exact) {
         int visibleRequests = requests + (inFlight ? 1 : 0);
         long visibleInput = inputTokens + pendingInput;

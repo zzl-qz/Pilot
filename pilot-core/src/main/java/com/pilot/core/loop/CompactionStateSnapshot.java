@@ -36,6 +36,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
     private static final int MAX_FINGERPRINT_CHARS = 180; // 验证失败指纹上限
     private static final int MAX_RENDERED_CHARS = 2_400; // 渲染后整块最大字符数
 
+    // 匹配 pins 里验证条目的标准格式，例如 "STALE_FAIL [TEST] mvn test → AssertionError"
     private static final Pattern PIN_CHECK_PATTERN =
         Pattern.compile("^(?:(STALE)_)?(PASS|FAIL|INCOMPLETE)\\s+\\[([A-Z_]+)]\\s+(.+?)\\s+→\\s+(.+)$");
 
@@ -44,6 +45,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         this(objective, planPath, nonGoals, modifiedFiles, activeServices, latestVerification, List.of());
     }
 
+    // 紧凑构造器：把所有入参统一做单行清理、尖括号转义和条数封顶，保证快照始终安全有界
     public CompactionStateSnapshot {
         objective = sanitizeInline(objective, MAX_OBJECTIVE_CHARS);
         planPath = sanitizeInline(planPath, MAX_PLAN_PATH_CHARS);
@@ -57,12 +59,14 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
 
     /** 运行中受管服务快照（来自 ServiceHarness 实时状态） */
     public record ActiveService(String name, Long pid, Integer port, String url, String status) {
+        // 清洗字段并限长，避免服务名或 URL 带入换行或伪造 XML 标签
         public ActiveService {
             name = sanitizeInline(name, 64);
             url = sanitizeInline(url, 160);
             status = sanitizeInline(status, 24);
         }
 
+        /** 只筛出仍在运行或启动中的受管服务，已停掉的不再带进快照免得误导下一轮 */
         public static List<ActiveService> fromServiceInfos(List<ServiceHarness.ServiceInfo> infos) {
             if (infos == null || infos.isEmpty()) {
                 return List.of();
@@ -77,16 +81,19 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
             return List.copyOf(active);
         }
 
+        // READY / RUNNING / STARTING 视为活着的服务
         private static boolean isActive(ServiceHarness.ServiceStatus status) {
             return status == ServiceHarness.ServiceStatus.READY || status == ServiceHarness.ServiceStatus.RUNNING
                 || status == ServiceHarness.ServiceStatus.STARTING;
         }
 
+        // 拼成单行 key=value 展示，没值或非法（<=0）的字段直接跳过不占版面
         String formatLine() {
             StringBuilder line = new StringBuilder("- name=").append(name);
             if (!status.isBlank()) {
                 line.append(" status=").append(status);
             }
+            // pid/port 必须大于 0 才展示，防默认 0 值误导模型去连 0 号端口
             if (pid != null && pid > 0L) {
                 line.append(" pid=").append(pid);
             }
@@ -102,6 +109,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
 
     /** 最新验证命令与失败指纹 */
     public record VerificationSummary(String command, String status, String failureFingerprint) {
+        // 统一单行清洗和截断，防超长报错栈把快照撑爆
         public VerificationSummary {
             command = sanitizeInline(command, MAX_COMMAND_CHARS);
             status = sanitizeInline(status, 48);
@@ -112,6 +120,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
             return !command.isBlank() || !status.isBlank() || !failureFingerprint.isBlank();
         }
 
+        // 把 ContextPins 里的一条验证文本拆解回结构化摘要；格式不标准时原样塞进 command 保底
         static VerificationSummary fromPinCheck(String rawCheck) {
             if (rawCheck == null || rawCheck.isBlank()) {
                 return null;
@@ -120,12 +129,15 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
             if (!m.matches()) {
                 return new VerificationSummary(rawCheck.strip(), "", "");
             }
+
+            // 拆出过期标记、判定结果、检查类别、原始命令与结果尾部
             String stale = m.group(1);
             String verdict = m.group(2);
             String kind = m.group(3);
             String command = m.group(4).strip();
             String outcome = m.group(5).strip();
             String status = (stale != null ? "STALE_" : "") + verdict + " [" + kind + "]";
+            // 只有失败或未跑完时才记录失败指纹，通过的不用带冗余输出
             String fingerprint = "FAIL".equals(verdict) || "INCOMPLETE".equals(verdict) ? outcome : "";
             return new VerificationSummary(command, status, fingerprint);
         }
@@ -135,6 +147,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         return new CompactionStateSnapshot("", "", List.of(), List.of(), List.of(), null, List.of());
     }
 
+    /** 只要任意一项有实质内容就返回 true，全空时外面可以直接跳过渲染 */
     public boolean hasContent() {
         return !objective.isBlank() || !planPath.isBlank() || !nonGoals.isEmpty() || !modifiedFiles.isEmpty()
             || !activeServices.isEmpty() || latestVerification != null || !recentFailures.isEmpty();
@@ -145,8 +158,12 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         if (fallback == null || !fallback.hasContent()) {
             return this;
         }
+
+        // 目标和计划路径以当前实时值为准，为空才用回退值补齐
         String mergedObjective = !objective.isBlank() ? objective : fallback.objective;
         String mergedPlanPath = !planPath.isBlank() ? planPath : fallback.planPath;
+
+        // 约束、已改文件、最近失败做保序并集去重，实时项排在前面
         Set<String> mergedNonGoals = new LinkedHashSet<>(nonGoals);
         mergedNonGoals.addAll(fallback.nonGoals);
         Set<String> mergedFiles = new LinkedHashSet<>(modifiedFiles);
@@ -178,6 +195,8 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         if (!hasContent()) {
             return "";
         }
+
+        // 先写目标区：objective 必出，计划路径和非目标约束有值才输出
         StringBuilder out = new StringBuilder(START_TAG).append('\n');
         out.append("goal:\n");
         out.append("  objective: ").append(objective.isBlank() ? "none" : objective).append('\n');
@@ -190,10 +209,14 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
                 out.append("  - ").append(item).append('\n');
             }
         }
+
+        // 再依次追加已改文件、活跃服务、最新验证与最近失败
         appendModifiedFiles(out);
         appendActiveServices(out);
         appendVerification(out);
         appendRecentFailures(out);
+
+        // 超出整块预算时按整行安全裁尾，避免把某一行砍成半截或丢掉闭合标签
         if (out.length() + END_TAG.length() > MAX_RENDERED_CHARS) {
             int keep = Math.max(START_TAG.length() + 1, MAX_RENDERED_CHARS - END_TAG.length() - 24);
             out.setLength(keep);
@@ -207,6 +230,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         return out.toString();
     }
 
+    // 按字段粒度合并主备验证摘要，主摘要缺哪个字段才用备摘要补位
     private static VerificationSummary mergeVerification(VerificationSummary primary, VerificationSummary fallback) {
         if (primary == null) {
             return fallback;
@@ -221,6 +245,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         return new VerificationSummary(cmd, status, fingerprint);
     }
 
+    // 渲染已改文件段，为空显式写 none 让模型知道目前还没动过文件
     private void appendModifiedFiles(StringBuilder out) {
         if (modifiedFiles.isEmpty()) {
             out.append("modified_files: none\n");
@@ -232,6 +257,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         }
     }
 
+    // 渲染运行中受管服务段
     private void appendActiveServices(StringBuilder out) {
         if (activeServices.isEmpty()) {
             out.append("active_services: none\n");
@@ -243,11 +269,14 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         }
     }
 
+    // 渲染最新验证结果，三个子字段各自有内容才输出
     private void appendVerification(StringBuilder out) {
         if (latestVerification == null) {
             out.append("latest_verification: none\n");
             return;
         }
+
+        // 逐个输出命令、状态和失败指纹，空白项省略保持紧凑
         out.append("latest_verification:\n");
         if (!latestVerification.command().isBlank()) {
             out.append("  command: ").append(latestVerification.command()).append('\n');
@@ -260,6 +289,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         }
     }
 
+    // 渲染最近工具失败列表（没有失败就不占版面）
     private void appendRecentFailures(StringBuilder out) {
         if (recentFailures.isEmpty()) {
             return;
@@ -270,10 +300,13 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         }
     }
 
+    // 清洗、去重并截断字符串列表，防止某项爆长或条数过多撑爆快照
     private static List<String> boundStrings(List<String> values, int maxCount, int maxChars) {
         if (values == null || values.isEmpty()) {
             return List.of();
         }
+
+        // 用 LinkedHashSet 保序去重，凑够上限立即收手
         Set<String> clean = new LinkedHashSet<>();
         for (String value : values) {
             String safe = sanitizeInline(value, maxChars);
@@ -287,10 +320,13 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         return clean.isEmpty() ? List.of() : List.copyOf(clean);
     }
 
+    // 校验并去重文件路径列表，顺便转义尖括号防标签注入
     private static List<String> boundPaths(List<String> values, int maxCount) {
         if (values == null || values.isEmpty()) {
             return List.of();
         }
+
+        // 只放行通过路径合法性检查的条目，避免把异常提示误记成文件
         Set<String> clean = new LinkedHashSet<>();
         for (String value : values) {
             if (value == null) {
@@ -307,6 +343,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         return clean.isEmpty() ? List.of() : List.copyOf(clean);
     }
 
+    // 压成单行、限长并转义尖括号，保证不会破坏外层 XML 边界
     private static String sanitizeInline(String raw, int maxChars) {
         if (raw == null || raw.isBlank()) {
             return "";
@@ -314,6 +351,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         return escapeAngles(Texts.oneLine(raw, maxChars));
     }
 
+    // 转义尖括号，防止内容里夹带 </state_snapshot> 提前截断解析
     private static String escapeAngles(String text) {
         return text.replace("<", "&lt;").replace(">", "&gt;");
     }

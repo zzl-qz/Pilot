@@ -137,6 +137,9 @@ class PromptTemplateLoader {
         return dir;
     }
 
+    /**
+     * 解析 frontmatter 里的 requires 列表（兼容带方括号与裸逗号分隔两种写法）
+     */
     private static List<String> toolList(String value) {
         String list = value.strip();
         Checks.isTrue(list.startsWith("[") == list.endsWith("]"), "frontmatter requires 列表括号不成对：" + value);
@@ -153,12 +156,18 @@ class PromptTemplateLoader {
         return variables == null || variables.isEmpty() ? "（空）" : String.join(", ", variables.keySet());
     }
 
+    /**
+     * 防路径穿越：模板名不能为空，也不允许带 .. 或以斜杠开头
+     */
     private static void requireValidName(String name) {
         Checks.isNotBlank(name, "提示词名字不能为空");
         Checks.isTrue(!name.contains("..") && !name.startsWith("/") && !name.startsWith("\\"),
                 "非法的提示词名字：" + name);
     }
 
+    /**
+     * 从打包后的 classpath prompts/ 目录读取模板全文，缺资源直接抛错暴露打包问题
+     */
     private String readClasspath(String name) {
         String resource = CLASSPATH_ROOT + name + SUFFIX;
         try (InputStream in = PromptLibrary.class.getClassLoader().getResourceAsStream(resource)) {
@@ -170,6 +179,9 @@ class PromptTemplateLoader {
         }
     }
 
+    /**
+     * 读取外部覆盖目录里的 UTF-8 提示词文件
+     */
     private static String readFile(Path file) {
         try {
             return Files.readString(file, StandardCharsets.UTF_8);

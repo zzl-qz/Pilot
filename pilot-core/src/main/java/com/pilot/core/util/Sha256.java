@@ -27,6 +27,9 @@ public final class Sha256 {
         return HexFormat.of().formatHex(newDigest().digest(bytes));
     }
 
+    /**
+     * 流式计算单个文件的 SHA-256 小写十六进制摘要，大文件不占整块堆内存
+     */
     public static String hex(Path file, OpenOption... options) throws IOException {
         MessageDigest hash = newDigest();
         update(hash, file, options);
@@ -46,6 +49,9 @@ public final class Sha256 {
         return HexFormat.of().formatHex(hash.digest());
     }
 
+    /**
+     * 创建新的 SHA-256 摘要实例（JDK 标准必带算法，把受检异常转成运行时异常简化调用）
+     */
     public static MessageDigest newDigest() {
         try {
             return MessageDigest.getInstance("SHA-256");

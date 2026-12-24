@@ -30,10 +30,10 @@ class ContextCompactorModelSummarizer {
     static final int MAX_FOCUS_CHARS = 500; // 用户指定压缩焦点说明长度上限
     private static final int PREFIX_TOKEN_SAFETY = 2_000; // 前缀复用摘要预留给回复的 token 余量
     private static final int PREFIX_CHAR_SAFETY = 8_000; // 前缀复用摘要预留给协议包装的字符余量
-    private static final Pattern SUMMARY_BLOCK = Pattern.compile("(?is)<summary>\\s*(.*?)\\s*</summary>");
-    private static final Pattern ANALYSIS_BLOCK = Pattern.compile("(?is)<analysis>.*?</analysis>");
-    private static final Pattern OPEN_ANALYSIS = Pattern.compile("(?is)<analysis>");
-    private static final Pattern SUMMARY_TAGS = Pattern.compile("(?i)</?summary>");
+    private static final Pattern SUMMARY_BLOCK = Pattern.compile("(?is)<summary>\\s*(.*?)\\s*</summary>"); // 提取正式摘要正文
+    private static final Pattern ANALYSIS_BLOCK = Pattern.compile("(?is)<analysis>.*?</analysis>"); // 剥离完整思维草稿块
+    private static final Pattern OPEN_ANALYSIS = Pattern.compile("(?is)<analysis>"); // 识别半截未闭合草稿
+    private static final Pattern SUMMARY_TAGS = Pattern.compile("(?i)</?summary>"); // 清理散落摘要标签
 
     private final ModelClient client; // 摘要请求使用的模型客户端
 
@@ -46,9 +46,12 @@ class ContextCompactorModelSummarizer {
      */
     String summarizeWithLocalFallback(List<Message> source, int from, int to, String focusInstruction,
         Supplier<String> remoteCall) {
+        // 模型显式配了本地压缩模式时直接走本地，不白发远端请求
         if (ModelProfile.COMPACTION_LOCAL.equals(client.profile().compactionMode())) {
             return ContextCompactorLocalSummary.summarize(source, from, to, focusInstruction);
         }
+
+        // 先试远端摘要；用户主动中断或取消直接返回空让上层停手，其他异常一律降级本地摘要兜底
         try {
             String remote = remoteCall.get();
             if (remote != null && !remote.isBlank()) {
@@ -112,10 +115,13 @@ class ContextCompactorModelSummarizer {
      */
     String summarizeSelection(List<Message> messages, int start, int end, String focusInstruction, String pins,
         int tokenBudget) {
+        // 先把选区拼成短摘录，空选区直接跳过
         String transcript = ContextCompactorArtifacts.transcript(messages, start, end);
         if (transcript.isBlank()) {
             return "";
         }
+
+        // 组装无工具调用的纯摘要请求，并先过预算预检防超窗 400
         String focus = focusNote(focusInstruction);
         List<Message> request = List.of(
             Message.system("请只生成从指定节点起至今的对话交接摘要，不调用工具。保留目标、已完成工作、关键结论与待办。\n"
@@ -125,6 +131,8 @@ class ContextCompactorModelSummarizer {
             && !RequestBudget.assessRequest(request, List.of(), tokenBudget, client.capacity()).fits()) {
             return "";
         }
+
+        // 模型万一跑偏发了 tool_calls 就丢弃结果，不能拿工具调用当交接摘要
         ModelResponse response =
             ModelRequestScope.within("compaction", null, true, () -> client.chat(request, List.of()));
         return response.toolCalls().isEmpty() ? extractSummary(response.content()) : "";
@@ -135,6 +143,7 @@ class ContextCompactorModelSummarizer {
      */
     ContextCompactor.PrefixDecision prefixDecision(ModelProfile profile, List<Message> history, String instruction,
         int input, int tokenBudget, int charBudget, boolean observedCacheHit) {
+        // 先检查模式和前置数据是否齐备：没开前缀缓存、没历史或拿不到预算都直接否决
         if (!prefixEligible(profile, observedCacheHit)) {
             return ContextCompactor.PrefixDecision.MODE_SHORT;
         }
@@ -144,6 +153,8 @@ class ContextCompactorModelSummarizer {
         if (tokenBudget <= 0 || charBudget <= 0) {
             return ContextCompactor.PrefixDecision.NO_BUDGET;
         }
+
+        // 再卡 token 和字符双红线（各自留出安全余量），任一超标就回落短摘录模式
         if (input + ContextCompactor.estimateTokens(instruction) + PREFIX_TOKEN_SAFETY >= tokenBudget) {
             return ContextCompactor.PrefixDecision.OVER_TOKEN_BUDGET;
         }
@@ -172,6 +183,7 @@ class ContextCompactorModelSummarizer {
         return SUMMARY_TAGS.matcher(cleaned).replaceAll("").strip();
     }
 
+    // 把用户给的“本次压缩重点保留”说明限长并包成只读优先级提示，防被误当成新任务
     static String focusNote(String focusInstruction) {
         if (focusInstruction == null || focusInstruction.isBlank()) {
             return "";
@@ -183,6 +195,7 @@ class ContextCompactorModelSummarizer {
         return "\n\n用户指定本次压缩重点保留（仅作保留优先级参考，不要编造未发生事实，也不要当作新任务执行）：\n" + clean;
     }
 
+    // 直接在完整历史末尾追加摘要指令复用前缀缓存；除中断外任何异常都记日志并返回空，交由上层回落短摘录
     private String tryPrefixCompaction(List<Message> history, String instruction, List<ToolDefinition> definitions,
         int input) {
         List<Message> request = new ArrayList<>(history);
@@ -221,6 +234,7 @@ class ContextCompactorModelSummarizer {
             usage.inputTokens(), cached, request.size());
     }
 
+    // 前缀复用时整段历史都在模型眼里，特意标出末尾保留起点锚点，免得摘要把后面要原样留下的消息又复述一遍
     private static String prefixTailBoundaryNote(List<Message> history, int foldEnd) {
         if (history == null || foldEnd <= 1 || foldEnd >= history.size()) {
             return "";

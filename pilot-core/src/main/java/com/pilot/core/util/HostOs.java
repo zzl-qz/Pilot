@@ -31,11 +31,17 @@ public final class HostOs {
         return lower(osName).startsWith("windows");
     }
 
+    /**
+     * 同时识别 macOS（Mac OS X）与 Darwin 命名
+     */
     public static boolean isMac(String osName) {
         String name = lower(osName);
         return name.contains("mac") || name.contains("darwin");
     }
 
+    /**
+     * 判断 os.name 是否属于 Linux 家族
+     */
     public static boolean isLinux(String osName) {
         return lower(osName).contains("linux");
     }

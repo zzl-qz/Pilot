@@ -33,6 +33,9 @@ final class ToolCallPaths {
         return target == null ? call.name() : call.name() + " " + target;
     }
 
+    /**
+     * 专门拼 move_file（源 -> 目标）和 apply_patch（从补丁头抽出文件清单）的短描述
+     */
     private static String describeMoveOrPatch(String toolName, Map<String, Object> args) {
         if (ToolNames.MOVE_FILE.equals(toolName)) {
             Object source = args.get("source");
@@ -52,8 +55,12 @@ final class ToolCallPaths {
     static void collectTouched(ToolCall call, Set<String> read, Set<String> modified, Function<String, Tool> lookup) {
         Map<String, Object> args = call.args();
         if (args == null) return;
+
+        // 优先信工具自己通过 readPaths/writtenPaths 声明的路径，最准
         Tool tool = lookup == null ? null : lookup.apply(call.name());
         if (collectDeclaredPaths(tool, args, read, modified)) return;
+
+        // 拿不到工具实例或没声明时，按常见文件类工具的参数名兜底抽取
         switch (call.name()) {
             case ToolNames.READ_FILE -> addTrackedPath(read, args.get("path"));
             case ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.DELETE_FILE ->
@@ -86,6 +93,9 @@ final class ToolCallPaths {
         }
     }
 
+    /**
+     * 从工具实例读取显式声明的读写路径；两者都空返回 false 让上层走兜底分支
+     */
     private static boolean collectDeclaredPaths(Tool tool, Map<String, Object> args, Set<String> read,
         Set<String> modified) {
         if (tool == null) return false;
@@ -97,6 +107,9 @@ final class ToolCallPaths {
         return true;
     }
 
+    /**
+     * 过滤掉非法路径形状（如含换行或空串），合法才记入追踪集合
+     */
     private static void addTrackedPath(Set<String> target, Object value) {
         if (!(value instanceof String path)) return;
         String trimmed = path.strip();

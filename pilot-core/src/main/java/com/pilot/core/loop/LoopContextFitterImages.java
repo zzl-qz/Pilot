@@ -41,6 +41,7 @@ final class LoopContextFitterImages {
         return stripAll ? stripAllImageMessages(messages) : stripLatestImageMessage(messages);
     }
 
+    // 清掉所有消息里的图片附件（二次重试依然报图片解码失败时的兜底）
     private static boolean stripAllImageMessages(List<Message> messages) {
         boolean stripped = false;
         for (int i = 1; i < messages.size(); i++) {
@@ -51,6 +52,7 @@ final class LoopContextFitterImages {
         return stripped;
     }
 
+    // 没从报错里解析出具体下标时，优先删掉最近一条带图消息（新传的图嫌疑最大）
     private static boolean stripLatestImageMessage(List<Message> messages) {
         for (int i = messages.size() - 1; i >= 1; i--) {
             if (!hasImageAttachments(messages.get(i))) continue;
@@ -75,6 +77,7 @@ final class LoopContextFitterImages {
         return stripped;
     }
 
+    // 从接口报错文案里抠出 messages[i].content[j] 序号，精准定位并移除坏图
     private static boolean stripByErrorHint(List<Message> messages, String errorMessage) {
         Matcher matcher = ERROR_MESSAGE_INDEX.matcher(errorMessage);
         if (!matcher.find()) return false;
@@ -105,9 +108,12 @@ final class LoopContextFitterImages {
     private static boolean stripImagePart(List<Message> messages, int index, int rejectedPart) {
         Message message = messages.get(index);
         List<Integer> positions = message.imagePositions();
+        // 没记录插图位置且有正文时，正文固定占 part 0，图片从 part 1 开始排
         int part = positions.isEmpty() && !message.content().isBlank() ? 1 : 0;
         int cursor = 0;
         int image = 0;
+
+        // 复原发请求时“文字段与图片段交替切片”的真实 part 编号，命中 rejectedPart 就只删那一张
         for (int i = 0; i < message.attachments().size(); i++) {
             Attachment attachment = message.attachments().get(i);
             if (!attachment.image()) continue;
@@ -126,6 +132,7 @@ final class LoopContextFitterImages {
         return false;
     }
 
+    // 删掉单张坏图附件及对应插入位置，并在正文末尾补上“未看到该图、勿猜测”的说明
     private static void removeRejectedImageAttachment(List<Message> messages, int index, Message message,
         int attachmentIndex, int imageIndex, Attachment attachment) {
         List<Attachment> remaining = new ArrayList<>(message.attachments());
@@ -141,6 +148,7 @@ final class LoopContextFitterImages {
         stripImagesAt(messages, index, "\n[图片因模型接口无法解码已移除：", false);
     }
 
+    // 移除整条消息的全部图片附件，保留非图附件，并在正文末尾附带图片名（可选附路径）提示
     private static void stripImagesAt(List<Message> messages, int index, String notePrefix, boolean includePath) {
         Message message = messages.get(index);
         String summary = message.attachments().stream().filter(Attachment::image)

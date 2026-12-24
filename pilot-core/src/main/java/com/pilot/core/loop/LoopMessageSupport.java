@@ -58,12 +58,15 @@ final class LoopMessageSupport {
         messages.add(Message.toolImages("以下图片由工具产出，对应上面的调用结果——" + String.join("；", sources), images));
     }
 
+    // 把本步工具执行结果按“失败 > 改文件 > 跑命令检查”写入运行账本，方便后续压缩和核对取证
     static void recordLedgerToolFact(RunLedger runLedger, ToolCall call, ToolExecutor.Outcome outcome) {
         if (call == null || outcome == null || ToolResults.isSkipped(outcome.result())) {
             return;
         }
         String callId = call.callId() == null || call.callId().isBlank() ? "call" : call.callId();
         String toolName = call.name() == null || call.name().isBlank() ? "tool" : call.name();
+
+        // 按严重度/信息量三选一记入账本：纯只读无检查的工具调用不写账本省空间
         ToolOutcome fact;
         if (ToolResults.isError(outcome.result())) {
             String snippet = outcome.result() == null ? "Tool failed" : outcome.result().strip();
@@ -94,6 +97,7 @@ final class LoopMessageSupport {
         return Map.copyOf(changes);
     }
 
+    // 读单个文件的改动前后全文；文件已删或读取抛异常时返回 null 跳过
     private static TextChange readQualityChange(String path, Function<String, String> originalFileText,
         Function<String, String> currentFileText) {
         try {
@@ -106,11 +110,13 @@ final class LoopMessageSupport {
         }
     }
 
+    // 判断是否为框架动态挂载的运行时任务上下文提示消息
     static boolean isRuntimeContext(Message message) {
         return ("user".equals(message.role()) || "system".equals(message.role()))
             && message.content().contains("[Runtime task context]");
     }
 
+    // 按对象引用精准移除单条消息（避免 equals 误删历史里内容巧合相同的旧消息）
     static void removeMessageByIdentity(List<Message> messages, Message target) {
         for (int i = messages.size() - 1; i >= 0; i--) {
             if (messages.get(i) == target) {
@@ -136,6 +142,7 @@ final class LoopMessageSupport {
             .strip();
     }
 
+    // 把本步所有工具调用按“工具名(规范化参数)”拼成签名，用于识别连续原地打转的重复调用
     static String signature(List<ToolCall> calls) {
         return calls.stream().map(call -> call.name() + "(" + ToolSupport.argumentSignature(call.args(), "null") + ")")
             .collect(Collectors.joining(";"));

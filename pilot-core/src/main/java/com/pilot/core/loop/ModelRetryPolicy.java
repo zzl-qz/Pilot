@@ -76,11 +76,14 @@ public final class ModelRetryPolicy {
      * 读取异常链中的 Retry-After 毫秒数（优先结构化字段，其次文本兜底解析）；无提示返回 -1
      */
     public static long retryAfterMs(RuntimeException error) {
+        // 先找上游 HTTP 客户端已经解析好的结构化 retryAfterMs
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof ModelClientException client && client.retryAfterMs() >= 0) {
                 return client.retryAfterMs();
             }
         }
+
+        // 拿不到结构化字段时，从异常文案里正则兜底捞 Retry-After 秒数并封顶防恶意超大值
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             String message = cause.getMessage();
             if (message == null || message.isBlank()) {
@@ -101,6 +104,7 @@ public final class ModelRetryPolicy {
         return classify(error, null);
     }
 
+    // 结合模型档位（profile）做故障分类，供同包恢复逻辑细判协议兼容与上下文超窗
     static ModelFailureKind classify(RuntimeException error, ModelProfile profile) {
         if (error == null) {
             return ModelFailureKind.PERMANENT;
@@ -113,15 +117,20 @@ public final class ModelRetryPolicy {
         return classifyUnstructured(error);
     }
 
+    // 从异常链提取 HTTP 状态码：优先取 ModelClientException 字段，其次从异常文案正则解析
     private static int statusCodeOf(RuntimeException error) {
         if (error == null) {
             return 0;
         }
+
+        // 优先取客户端异常携带的精确 HTTP 状态码
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof ModelClientException client && client.statusCode() > 0) {
                 return client.statusCode();
             }
         }
+
+        // 兜底扫异常消息里的 "HTTP 502" 之类字样
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             Matcher status = HTTP_STATUS.matcher(cause.getMessage() == null ? "" : cause.getMessage());
             if (status.find()) {
@@ -131,6 +140,7 @@ public final class ModelRetryPolicy {
         return 0;
     }
 
+    // 对非结构化异常做兜底归类：依次识别主动中断、账单欠费、HTTP 状态码与底层 IO 网络异常
     private static ModelFailureKind classifyUnstructured(RuntimeException error) {
         String message = error.getMessage() == null ? "" : error.getMessage();
         // 主动中断（取消或超时中断）不重试，避免用户停止后继续等待
@@ -151,6 +161,7 @@ public final class ModelRetryPolicy {
         return ModelFailureKind.PERMANENT;
     }
 
+    // 用带 HTTP 状态码的那一层具体错误文案去判定状态码归类，拿不到就用外层文案兜底
     private static ModelFailureKind classifyHttpStatus(RuntimeException error, int status, String fallbackMessage) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause.getMessage() != null && HTTP_STATUS.matcher(cause.getMessage()).find()) {

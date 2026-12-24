@@ -65,6 +65,9 @@ public final class HookReadOnlyValidator {
         return false;
     }
 
+    /**
+     * 检查 ripgrep 命令参数，封死能拉起外部预处理器或主机名命令的选项
+     */
     private static boolean isReadOnlyRipgrep(List<String> tokens) {
         // 拦截 ripgrep 可触发外部程序调用的 --pre / --pre-glob / --hostname-bin 选项
         for (int i = 1; i < tokens.size(); i++) {
@@ -81,14 +84,20 @@ public final class HookReadOnlyValidator {
         return true;
     }
 
+    /**
+     * 扫描命令行是否存在管道、重定向、命令替换、换行或未闭合引号等高危 shell 语法
+     */
     private static boolean containsUnsafeShellSyntax(String command) {
         char quote = 0;
         boolean escaped = false;
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
+            // 换行和 NUL 字节可能切出第二条命令，不管在不在引号里都直接拒掉
             if (isDisallowedControlChar(ch)) {
                 return true;
             }
+
+            // 处理反斜杠转义（单引号内反斜杠按字面算，不触发转义）
             if (escaped) {
                 escaped = false;
                 continue;
@@ -97,18 +106,23 @@ public final class HookReadOnlyValidator {
                 escaped = true;
                 continue;
             }
+
+            // 引号内部：闭合引号退出，双引号里还要防 `...` 和 $(...) 展开
             if (quote != 0 && ch == quote) {
                 quote = 0;
                 continue;
             }
             if (quote == '"' && (ch == '`' || ch == '$')) return true;
             if (quote != 0) continue;
+
+            // 引号外遇到单双引号进入引号态，遇到任何 shell 控制元字符直接判不安全
             if (ch == '\'' || ch == '"') {
                 quote = ch;
             } else if (isShellMetacharacter(ch)) {
                 return true;
             }
         }
+        // 末尾悬空转义或未闭合引号按不安全处理（fail-closed）
         return escaped || quote != 0;
     }
 
@@ -120,12 +134,17 @@ public final class HookReadOnlyValidator {
         return "><|&;`$(){}".indexOf(ch) >= 0;
     }
 
+    /**
+     * 按类 POSIX 引号与转义规则把单条命令行拆成参数数组；引号或转义未闭合时返回 null
+     */
     private static List<String> tokenize(String command) {
         List<String> tokens = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char quote = 0;
         boolean escaped = false;
         boolean hasToken = false;
+
+        // 逐字符切分，保留空引号参数（如 ""），遇到悬空转义或未闭合引号统一拒收
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
             if (escaped) {
@@ -138,6 +157,8 @@ public final class HookReadOnlyValidator {
                 escaped = true;
                 continue;
             }
+
+            // 引号状态机：成对闭合、内部原样收集
             if (quote != 0 && ch == quote) {
                 quote = 0;
                 hasToken = true;
@@ -153,6 +174,8 @@ public final class HookReadOnlyValidator {
                 hasToken = true;
                 continue;
             }
+
+            // 引号外按空白符切词
             if (Character.isWhitespace(ch)) {
                 hasToken = flushToken(tokens, current, hasToken);
                 continue;
@@ -160,6 +183,8 @@ public final class HookReadOnlyValidator {
             current.append(ch);
             hasToken = true;
         }
+
+        // 收尾校验：未闭合转义/引号返回 null，其余把最后一个词刷进列表
         if (escaped || quote != 0) {
             return null;
         }
@@ -167,6 +192,9 @@ public final class HookReadOnlyValidator {
         return tokens;
     }
 
+    /**
+     * 把当前累积的词条写入结果列表并清空缓冲
+     */
     private static boolean flushToken(List<String> tokens, StringBuilder current, boolean hasToken) {
         if (!hasToken) return false;
         tokens.add(current.toString());
@@ -174,7 +202,11 @@ public final class HookReadOnlyValidator {
         return false;
     }
 
+    /**
+     * 校验 git 命令是否纯只读：先过全局参数白名单，再拦掉能写文件或拉起外部程序的子命令参数
+     */
     private static boolean isReadOnlyGit(List<String> tokens) {
+        // 先越过安全的全局标志，定位真正的 git 子命令
         int subIndex = findGitSubcommandIndex(tokens);
         if (subIndex <= 0) {
             return false;
@@ -183,6 +215,8 @@ public final class HookReadOnlyValidator {
         if (!GIT_READ_ONLY_SUBCOMMANDS.contains(sub)) {
             return false;
         }
+
+        // 拦掉写盘（--output）或触发外部 diff/pager/textconv 程序的危险开关
         List<String> args = tokens.subList(subIndex + 1, tokens.size());
         for (String arg : args) {
             if (arg.equals("--no-index") || arg.equals("--output") || arg.startsWith("--output=") || arg.equals("-O")
@@ -191,6 +225,8 @@ public final class HookReadOnlyValidator {
                 return false;
             }
         }
+
+        // branch / tag / remote 既能查又能改，必须单独确认只是查询用法
         return switch (sub) {
             case "branch" -> isReadOnlyGitListing(args, GIT_BRANCH_READ_FLAGS);
             case "tag" -> isReadOnlyGitListing(args, GIT_TAG_READ_FLAGS);
@@ -200,6 +236,9 @@ public final class HookReadOnlyValidator {
         };
     }
 
+    /**
+     * 跳过安全的 git 全局参数找到子命令下标；一旦碰到 -c 等可注入外部命令的全局选项立即返回 -1
+     */
     private static int findGitSubcommandIndex(List<String> tokens) {
         // 严格白名单校验 git 全局选项，严防 -ccore.fsmonitor=... / -ccore.pager=... 等紧凑参数绕过
         int i = 1;
@@ -221,10 +260,15 @@ public final class HookReadOnlyValidator {
         return -1;
     }
 
+    /**
+     * 确认 git branch / git tag 只是列举查询，拦住不带列表标志就传位置参数（那会创建新分支或新标签）
+     */
     private static boolean isReadOnlyGitListing(List<String> args, Set<String> allowedReadFlags) {
         if (args.isEmpty()) {
             return true;
         }
+
+        // 逐个检查标志：只有显式带了 --list / --contains 等列表标志后，后面的非选项词才是过滤模式而非新建名
         boolean explicitList = false;
         for (String arg : args) {
             if (arg.equals("-l") || arg.equals("--list") || arg.equals("--contains") || arg.equals("--no-contains")
