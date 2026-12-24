@@ -293,14 +293,14 @@ class AgentRunPrepSessionTools {
         });
     }
 
-    private ToolRegistry reviewTools(String workspace, List<Path> extraRoots) {
+    ToolRegistry reviewTools(String workspace, List<Path> extraRoots) {
         AgentScope scope =
             AgentScope.readOnly(List.of(), List.of()).withTools(List.of("read_*", "list_*", "glob_*", "search_*",
                 CodeSymbolTool.NAME, ToolNames.RUN_COMMAND, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH), List.of());
         return toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots, true);
     }
 
-    private ToolRegistry buildSessionTools(String sessionId, String runId, String workspace, PlanSink planSink,
+    ToolRegistry buildSessionTools(String sessionId, String runId, String workspace, PlanSink planSink,
         List<Path> extraRoots, CoreToolExposure.EditMode editMode) {
         ToolRegistry tools = new ToolRegistry();
         Path resolvedWorkspace = toolFactory.resolve(workspace);

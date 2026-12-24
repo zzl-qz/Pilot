@@ -32,6 +32,7 @@ import com.pilot.core.plan.PlanSink;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.session.repository.PlanRepository;
+import com.pilot.core.tool.CoreToolExposure;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.command.ServiceHarness;
@@ -255,6 +256,18 @@ public class AgentRunPreparation extends AgentRunPrepWiring {
 
     List<Path> sessionWorkspaces(String sessionId, GitWorktrees activeWorktrees) {
         return coordination.sessionWorkspaces(sessionId, activeWorktrees);
+    }
+
+    // 兼容反射单测直接验证主会话与只读评审工具集
+    @SuppressWarnings("unused")
+    private ToolRegistry sessionTools(String sessionId, String runId, String workspace, PlanSink planSink,
+        List<Path> extraRoots, CoreToolExposure.EditMode editMode) {
+        return sessionTools.buildSessionTools(sessionId, runId, workspace, planSink, extraRoots, editMode);
+    }
+
+    @SuppressWarnings("unused")
+    private ToolRegistry reviewTools(String workspace, List<Path> extraRoots) {
+        return sessionTools.reviewTools(workspace, extraRoots);
     }
 
     /** 主模型路由覆盖参数：全局模型设置、单轮模型预设覆盖与规划/执行阶段切换监听。 */
