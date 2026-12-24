@@ -11,10 +11,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -495,5 +499,68 @@ class PromptLibraryTest {
         assertTrue(compact.contains("目标与非目标"), compact);
         assertTrue(compact.contains("失败指纹"), compact);
         assertTrue(compact.length() < 2_200, "压缩提示词应保持精炼高信噪比，实际长度：" + compact.length());
+    }
+
+    /** 递归校验 prompts 目录下每一份模板均可加载、frontmatter 合法且渲染后无残留占位符。 */
+    @Test
+    void allClasspathPromptTemplatesLoadAndRenderCleanly() throws IOException {
+        Path promptsRoot = locatePromptsDir();
+        PromptLibrary prompts = PromptLibrary.classpathOnly();
+        Pattern varPattern = Pattern.compile("\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*}}");
+
+        List<Path> templateFiles;
+        try (Stream<Path> walk = Files.walk(promptsRoot)) {
+            templateFiles = walk.filter(Files::isRegularFile)
+                .filter(path -> path.toString().endsWith(".md"))
+                .filter(path -> !"README.md".equals(path.getFileName().toString()))
+                .sorted()
+                .toList();
+        }
+        assertFalse(templateFiles.isEmpty(), "未在 " + promptsRoot + " 发现任何提示词模板");
+
+        // 逐份校验加载、frontmatter 解析、无孤立双花括号与样例渲染完整性
+        for (Path file : templateFiles) {
+            String rel = promptsRoot.relativize(file).toString().replace('\\', '/');
+            String name = rel.substring(0, rel.length() - ".md".length());
+
+            String raw = prompts.get(name);
+            assertFalse(raw.isBlank(), "模板内容不能为空：" + name);
+
+            PromptTemplateLoader.Parsed parsed = PromptTemplateLoader.parseFrontmatter(name, raw);
+            String body = parsed.getBody();
+            assertFalse(body.isBlank(), "剥离 frontmatter 后模板正文不能为空：" + name);
+
+            // 收集所有合法 {{var}} 并确认正文不存在孤立 {{ 或 }}
+            Map<String, String> sampleVars = new LinkedHashMap<>();
+            Matcher matcher = varPattern.matcher(body);
+            StringBuilder stripped = new StringBuilder();
+            while (matcher.find()) {
+                String key = matcher.group(1);
+                sampleVars.put(key, "sample_" + key);
+                matcher.appendReplacement(stripped, "VALUE");
+            }
+            matcher.appendTail(stripped);
+            String remainder = stripped.toString();
+            assertFalse(remainder.contains("{{"), "模板存在孤立或非法的 {{ 占位符：" + name);
+            assertFalse(remainder.contains("}}"), "模板存在孤立或非法的 }} 占位符：" + name);
+
+            String rendered = prompts.render(name, sampleVars);
+            assertFalse(rendered.isBlank(), "渲染结果不能为空：" + name);
+            assertFalse(rendered.contains("{{"), "渲染后仍残留 {{：" + name);
+            assertFalse(rendered.contains("}}"), "渲染后仍残留 }}：" + name);
+        }
+    }
+
+    /** 向上查找 pilot-core/src/main/resources/prompts 源码目录，兼容从仓库根或子模块运行测试。 */
+    private static Path locatePromptsDir() {
+        Path current = Path.of("").toAbsolutePath().normalize();
+        while (current != null) {
+            Path candidate = current.resolve("pilot-core/src/main/resources/prompts");
+            if (Files.isDirectory(candidate)) return candidate;
+            Path local = current.resolve("src/main/resources/prompts");
+            if (Files.isDirectory(local)) return local;
+            current = current.getParent();
+        }
+        throw new IllegalStateException("无法定位 pilot-core/src/main/resources/prompts 目录");
     }
 }
