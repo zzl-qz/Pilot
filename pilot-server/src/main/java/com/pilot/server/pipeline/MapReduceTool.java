@@ -13,13 +13,19 @@ import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.multi.SpawnAgentTool;
+import com.pilot.server.pipeline.AgenticMapReduceRunner.MapReduceReport;
+import com.pilot.server.pipeline.AgenticMapReduceRunner.MapReduceRequest;
+import com.pilot.server.pipeline.DeterministicSelectorEngine.Candidate;
+import com.pilot.server.pipeline.DeterministicSelectorEngine.SelectionResult;
 
 /**
- * {@code map_reduce}：确定性选择器持久化（.pilot/selectors/*.yaml）+ 分片并行 Map + Reducer 去重汇总工具。
+ * {@code map_reduce}：确定性选择器持久化（{@code .pilot/selectors/*.yaml}）+ 分片并行 Map + Reducer 去重汇总工具。
  */
 @ToolMeta(name = ToolNames.MAP_REDUCE, readOnly = true)
-public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
+public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
+
     public record Args(@Param(desc = "操作：list_selectors | save_selector | preview | run", enumValues = {
         "list_selectors", "save_selector", "preview", "run"}) String action,
         @Param(desc = "选择器名称（save_selector / preview / run 必填）", required = false) String selector_name,
@@ -39,13 +45,13 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         @Param(desc = "每个并行 Map 分片包含的候选数量（默认 6）", required = false) Integer shard_size){
     }
 
-    private final SelectorStore store;
-    private final DeterministicSelectorEngine selectorEngine;
-    private final AgenticMapReduceRunner runner;
-    private final Path workspace;
-    private final ModelClient workerModel;
-    private final BooleanSupplier cancelled;
-    private volatile SpawnAgentTool.UsageSink usageSink;
+    private final SelectorStore store; // 版本化选择器持久化仓库
+    private final DeterministicSelectorEngine selectorEngine; // 确定性选择器执行引擎
+    private final AgenticMapReduceRunner runner; // MapReduce 并行编排引擎
+    private final Path workspace; // 目标工作区路径
+    private final ModelClient workerModel; // 执行 Map 与 Reduce 的子模型客户端
+    private final BooleanSupplier cancelled; // 外部取消信号
+    private volatile SpawnAgentTool.UsageSink usageSink; // 子代理请求与 Token 用量回调
 
     public MapReduceTool(SelectorStore store, DeterministicSelectorEngine selectorEngine, AgenticMapReduceRunner runner,
         Path workspace, ModelClient workerModel, BooleanSupplier cancelled) {
@@ -55,9 +61,9 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
     public MapReduceTool(SelectorStore store, DeterministicSelectorEngine selectorEngine, AgenticMapReduceRunner runner,
         Path workspace, ModelClient workerModel, BooleanSupplier cancelled, SpawnAgentTool.UsageSink usageSink) {
         super(Args.class);
-        this.store = store;
-        this.selectorEngine = selectorEngine;
-        this.runner = runner;
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.selectorEngine = Checks.isNotNull(selectorEngine, "selectorEngine 不能为空");
+        this.runner = Checks.isNotNull(runner, "runner 不能为空");
         this.workspace = workspace;
         this.workerModel = workerModel;
         this.cancelled = cancelled == null ? () -> false : cancelled;
@@ -116,7 +122,7 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
 
     private String previewSelector(Args args) {
         SelectorDefinition def = resolveSelector(args);
-        DeterministicSelectorEngine.SelectionResult res = selectorEngine.select(workspace, def);
+        SelectionResult res = selectorEngine.select(workspace, def);
         StringBuilder out = new StringBuilder();
         out.append("## 选择器预览：`").append(res.selectorName()).append("` v").append(res.selectorVersion())
             .append("\n- 引擎：").append(res.engineUsed()).append(" | 扫描文件：").append(res.scannedFiles()).append(" | 命中候选：")
@@ -126,12 +132,12 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         }
         int shown = Math.min(20, res.candidates().size());
         for (int i = 0; i < shown; i++) {
-            var c = res.candidates().get(i);
-            out.append("- `").append(c.location()).append('`');
-            if (!c.symbol().isEmpty()) {
-                out.append(" [").append(c.nodeType()).append(' ').append(c.symbol()).append(']');
+            Candidate candidate = res.candidates().get(i);
+            out.append("- `").append(candidate.location()).append('`');
+            if (!candidate.symbol().isEmpty()) {
+                out.append(" [").append(candidate.nodeType()).append(' ').append(candidate.symbol()).append(']');
             }
-            out.append(" (sha=").append(c.contentSha256()).append(")\n");
+            out.append(" (sha=").append(candidate.contentSha256()).append(")\n");
         }
         if (res.candidates().size() > shown) {
             out.append("… 其余 ").append(res.candidates().size() - shown).append(" 条候选已省略。\n");
@@ -145,18 +151,16 @@ public final class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         SpawnAgentTool.UsageSink sink = usageSink == null ? SpawnAgentTool.UsageSink.none() : usageSink;
         ModelClient observedModel = workerModel == null ? null
             : MeteredModelClient.observeUsage(workerModel, sink::beforeRequest, sink::afterRequest);
-        AgenticMapReduceRunner.MapReduceReport report =
-            runner.execute(new AgenticMapReduceRunner.MapReduceRequest(workspace, def, args.map_prompt(),
-                args.reduce_prompt(), shardSize, observedModel, cancelled));
+        MapReduceReport report = runner.execute(new MapReduceRequest(workspace, def, args.map_prompt(),
+            args.reduce_prompt(), shardSize, observedModel, cancelled));
         return report.reducedReport();
     }
 
     private SelectorDefinition resolveSelector(Args args) {
-        if (args.selector_name() == null || args.selector_name().isBlank()) {
-            throw new IllegalArgumentException("必须提供 selector_name（可先调用 list_selectors 查看或 save_selector 创建）");
-        }
-        return store.find(workspace, args.selector_name())
-            .orElseThrow(() -> new IllegalArgumentException("未找到选择器：" + args.selector_name()));
+        String selectorName =
+            Checks.isNotBlank(args.selector_name(), "必须提供 selector_name（可先调用 list_selectors 查看或 save_selector 创建）");
+        return store.find(workspace, selectorName)
+            .orElseThrow(() -> new IllegalArgumentException("未找到选择器：" + selectorName));
     }
 
     private static String formatList(List<SelectorDefinition> list) {

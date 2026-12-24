@@ -20,7 +20,9 @@ import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.command.RunCommandTool;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.server.pipeline.PipelineRunner.CommandOutcome;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -28,10 +30,21 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 final class PipelineCommandExecutor {
-    static final int COMMAND_TIMEOUT_SECONDS = 180;
-    private static final long CANCEL_POLL_MILLIS = 150L;
 
-    private record HazardRule(Pattern pattern, String reason) {
+    static final int COMMAND_TIMEOUT_SECONDS = 180; // 默认单条命令执行超时（秒）
+    private static final long CANCEL_POLL_MILLIS = 150L; // 取消状态轮询间隔（毫秒）
+    private static final Set<String> SAFE_INSPECTION_HEADS = Set.of("git", "ls", "stat"); // 允许查询元信息的只读命令头
+
+    @Getter
+    private static class HazardRule {
+        private final Pattern pattern; // 高危命令匹配模式
+        private final String reason; // 拦截提示原因
+
+        private HazardRule(Pattern pattern, String reason) {
+            this.pattern = pattern;
+            this.reason = reason;
+        }
+
         private static HazardRule of(String regex, String reason) {
             return new HazardRule(Pattern.compile(regex), reason);
         }
@@ -70,7 +83,6 @@ final class PipelineCommandExecutor {
             "禁止自动化发布包（publish）"),
         HazardRule.of("(?i)(?:\\b(?:env|printenv)\\b|\\.env\\b|id_rsa|id_ed25519|\\.aws/credentials|\\.kube/config)"
             + "[^\\n]*\\b(?:curl|wget|nc|ncat|socat|scp|rsync|ssh)\\b", "检测到疑似外发环境变量或敏感密钥文件的网络命令"));
-    private static final Set<String> SAFE_INSPECTION_HEADS = Set.of("git", "ls", "stat");
 
     private PipelineCommandExecutor() {
     }
@@ -123,24 +135,24 @@ final class PipelineCommandExecutor {
         return null;
     }
 
-    static PipelineRunner.CommandOutcome runLocalCommand(Path workspace, String command, BooleanSupplier cancelled,
+    static CommandOutcome runLocalCommand(Path workspace, String command, BooleanSupplier cancelled,
         long timeoutSeconds, boolean skipPolicyCheck) {
         if (!skipPolicyCheck) {
             String rejection = validateCommand(workspace, command);
             if (rejection != null) {
-                return new PipelineRunner.CommandOutcome(126, "命令被安全策略拒绝：" + rejection);
+                return new CommandOutcome(126, "命令被安全策略拒绝：" + rejection);
             }
         }
         BooleanSupplier isCancelled = cancelled == null ? () -> Thread.currentThread().isInterrupted() : cancelled;
         if (isCancelled.getAsBoolean()) {
-            return new PipelineRunner.CommandOutcome(130, "命令执行已取消");
+            return new CommandOutcome(130, "命令执行已取消");
         }
         List<String> argv = ProcessSupport.shell(command);
         boolean validDir = workspace != null && Files.isDirectory(workspace);
         if (validDir) {
             OsSandbox.Launch launch = OsSandbox.wrap(argv, workspace, List.of(), OsSandbox.currentMode());
             if (launch.command().isEmpty()) {
-                return new PipelineRunner.CommandOutcome(126, "命令被沙箱策略拒绝：" + launch.label());
+                return new CommandOutcome(126, "命令被沙箱策略拒绝：" + launch.label());
             }
             argv = launch.command();
         }
@@ -158,8 +170,8 @@ final class PipelineCommandExecutor {
 
     private static String checkStaticCommandHazard(String command) {
         for (HazardRule rule : COMMAND_HAZARDS) {
-            if (rule.pattern().matcher(command).find()) {
-                return rule.reason();
+            if (rule.getPattern().matcher(command).find()) {
+                return rule.getReason();
             }
         }
         String[] parts = command.split("\\s+");
@@ -176,8 +188,8 @@ final class PipelineCommandExecutor {
         return null;
     }
 
-    private static PipelineRunner.CommandOutcome executeBoundedProcess(ProcessBuilder pb, String command,
-        BooleanSupplier isCancelled, long timeoutSeconds) {
+    private static CommandOutcome executeBoundedProcess(ProcessBuilder pb, String command, BooleanSupplier isCancelled,
+        long timeoutSeconds) {
         Process proc = null;
         PipelineOutputCapture output = new PipelineOutputCapture();
         Thread drainer = null;
@@ -198,11 +210,11 @@ final class PipelineCommandExecutor {
                 proc.waitFor(Math.min(CANCEL_POLL_MILLIS, remainingMs), TimeUnit.MILLISECONDS);
             }
             awaitDrainer(drainer, proc, 2_000);
-            return new PipelineRunner.CommandOutcome(proc.exitValue(), output.render());
+            return new CommandOutcome(proc.exitValue(), output.render());
         } catch (IOException e) {
-            return new PipelineRunner.CommandOutcome(1, "启动命令失败：" + e.getMessage());
+            return new CommandOutcome(1, "启动命令失败：" + e.getMessage());
         } catch (InterruptedException e) {
-            PipelineRunner.CommandOutcome aborted = abortProcess(proc, drainer, output, 130, "命令执行被中断");
+            CommandOutcome aborted = abortProcess(proc, drainer, output, 130, "命令执行被中断");
             Thread.currentThread().interrupt();
             return aborted;
         }
@@ -220,13 +232,12 @@ final class PipelineCommandExecutor {
         }
     }
 
-    private static PipelineRunner.CommandOutcome abortProcess(Process proc, Thread drainer,
-        PipelineOutputCapture output, int code, String note) {
+    private static CommandOutcome abortProcess(Process proc, Thread drainer, PipelineOutputCapture output, int code,
+        String note) {
         ProcessSupport.terminate(proc);
         awaitDrainer(drainer, proc, 500);
         String captured = output.render();
-        return new PipelineRunner.CommandOutcome(code,
-            captured.isBlank() ? note : captured.stripTrailing() + "\n" + note);
+        return new CommandOutcome(code, captured.isBlank() ? note : captured.stripTrailing() + "\n" + note);
     }
 
     private static void awaitDrainer(Thread drainer, Process proc, long millis) {

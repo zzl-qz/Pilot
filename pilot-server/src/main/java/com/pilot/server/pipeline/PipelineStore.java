@@ -30,20 +30,21 @@ import com.pilot.server.store.PilotDataDir;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 流水线目录与 YAML 持久化服务：按「项目 `.pilot/pipelines/` > 用户 `<dataDir>/pipelines/` > 内置模板」顺序加载。
- *
- * <p>安全边界：内置流水线（{@code builtin}）受保护，不受信任的工作区 `.pilot/pipelines/*.yaml` 不得静默覆盖同名内置模板。
+ * 流水线目录与 YAML 持久化服务：按「项目 {@code .pilot/pipelines/} > 用户 {@code <dataDir>/pipelines/} > 内置模板」顺序加载，
+ * 并保护内置模板不被工作区同名配置静默覆盖。
  */
 @Service
 @Slf4j
 public class PipelineStore {
-    private static final Set<String> BUILTIN_NAMES =
-        builtins().stream().map(PipelineDefinition::name).collect(Collectors.toUnmodifiableSet());
 
-    private final Path userRoot;
+    private static final Set<String> BUILTIN_NAMES =
+        builtins().stream().map(PipelineDefinition::name).collect(Collectors.toUnmodifiableSet()); // 受保护的内置流水线名称集合
+
+    private final Path userRoot; // 用户级流水线持久化根目录
 
     public PipelineStore(PilotDataDir dataDir) {
-        this.userRoot = dataDir.file("pipelines").toAbsolutePath().normalize();
+        PilotDataDir checked = Checks.isNotNull(dataDir, "dataDir 不能为空");
+        this.userRoot = checked.file("pipelines").toAbsolutePath().normalize();
     }
 
     public List<PipelineDefinition> list(Path workspace) {
@@ -66,20 +67,20 @@ public class PipelineStore {
         return list(workspace).stream().filter(item -> item.name().equals(key)).findFirst();
     }
 
-    /** 将自定义流水线保存为 YAML，支持跨任务与团队复用。项目级不允许覆盖内置模板名称。 */
+    /** 将自定义流水线保存为 YAML，支持跨任务与团队复用；项目级不允许覆盖内置模板名称。 */
     public PipelineDefinition save(Path workspace, String rawScope, PipelineDefinition definition) {
-        Checks.isNotNull(definition, () -> new IllegalArgumentException("流水线定义不能为空"));
+        Checks.isNotNull(definition, "流水线定义不能为空");
         String scope = "user".equalsIgnoreCase(rawScope) ? "user" : "project";
         if ("project".equals(scope) && isBuiltinName(definition.name())) {
             throw new IllegalArgumentException("项目级流水线不允许覆盖内置流水线名称 `" + definition.name() + "`，请使用非内置自定义名称");
         }
         Path root = "user".equals(scope) ? userRoot : projectRoot(workspace);
-        Checks.isNotNull(root, () -> new IllegalArgumentException("保存项目级流水线需要有效的工作区路径"));
+        Checks.isNotNull(root, "保存项目级流水线需要有效的工作区路径");
         PipelineDefinition normalized = new PipelineDefinition(definition.name(), definition.description(), scope,
             definition.steps(), definition.requireApproval());
         try {
             Path target = root.resolve(normalized.name() + ".yaml").normalize();
-            Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("非法流水线文件名"));
+            Checks.isTrue(target.startsWith(root), "非法流水线文件名");
             FileTrees.writeAtomic(target, toYaml(normalized));
             return normalized;
         } catch (IOException e) {
@@ -88,9 +89,8 @@ public class PipelineStore {
     }
 
     public boolean delete(Path workspace, String rawScope, String rawName) {
-        String name = Checks.isNotBlank(rawName, () -> new IllegalArgumentException("流水线名称不能为空")).strip()
-            .toLowerCase(Locale.ROOT);
-        Checks.isTrue(name.matches("[a-z0-9][a-z0-9_-]{0,63}"), () -> new IllegalArgumentException("非法流水线名称"));
+        String name = Checks.isNotBlank(rawName, "流水线名称不能为空").toLowerCase(Locale.ROOT);
+        Checks.isTrue(name.matches("[a-z0-9][a-z0-9_-]{0,63}"), "非法流水线名称");
         Path root = "user".equalsIgnoreCase(rawScope) ? userRoot : projectRoot(workspace);
         if (root == null) {
             return false;
@@ -162,7 +162,6 @@ public class PipelineStore {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private static PipelineDefinition parseYaml(Yaml yaml, String text, String fallbackName, String source) {
         Object loaded = yaml.load(text);
         if (!(loaded instanceof Map<?, ?> rawMap)) {

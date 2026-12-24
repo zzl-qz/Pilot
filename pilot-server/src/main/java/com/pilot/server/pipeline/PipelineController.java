@@ -16,18 +16,22 @@ import org.springframework.web.bind.annotation.RestController;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 可复用多 Agent 审查与先测后修流水线管理接口（项目 `.pilot/pipelines/` + 用户目录 + 内置模板）。
+ * 可复用多 Agent 审查与先测后修流水线管理接口（项目 {@code .pilot/pipelines/} + 用户目录 + 内置模板）。
  */
 @RestController
 @RequestMapping("/api/pipelines")
-@RequiredArgsConstructor
 public class PipelineController {
-    private final PipelineStore store;
-    private final WorkspaceToolFactory workspaces;
-    private final PipelineRunner runner;
+
+    private final PipelineStore store; // 流水线定义持久化服务
+    private final WorkspaceToolFactory workspaces; // 工作区路径解析器（单测查询快照时允许为空）
+    private final PipelineRunner runner; // 流水线运行态快照查询入口（可为空）
+
+    public PipelineController(PipelineStore store, WorkspaceToolFactory workspaces, PipelineRunner runner) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.workspaces = workspaces;
+        this.runner = runner;
+    }
 
     public record SaveRequest(String name, String description, String scope, String workspace,
         List<PipelineDefinition.Step> steps, Boolean requireApproval) {
@@ -63,7 +67,7 @@ public class PipelineController {
 
     @PostMapping
     public PipelineDefinition save(@RequestBody SaveRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(request, "请求体不能为空");
         Path root = request.workspace() == null || request.workspace().isBlank() ? null
             : workspaces.resolve(request.workspace());
         return store.save(root, request.scope(), new PipelineDefinition(request.name(), request.description(),

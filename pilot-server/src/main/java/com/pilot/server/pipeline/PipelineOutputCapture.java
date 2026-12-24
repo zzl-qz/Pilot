@@ -4,16 +4,19 @@ import java.io.ByteArrayOutputStream;
 
 import com.pilot.core.exec.ProcessSupport;
 
-/** 流水线本地命令的有界头尾环形捕获缓冲：避免大输出管道死锁与 OOM，同时保留开头与结尾错误栈。 */
-final class PipelineOutputCapture {
-    private static final int HEAD_OUTPUT_BYTES = 64 * 1024;
-    private static final int TAIL_OUTPUT_BYTES = 128 * 1024;
+/**
+ * 流水线本地命令的有界头尾环形捕获缓冲：避免大输出管道死锁与 OOM，同时保留开头与结尾错误栈。
+ */
+class PipelineOutputCapture {
 
-    private final ByteArrayOutputStream headBytes = new ByteArrayOutputStream(8_192);
-    private final byte[] ring = new byte[TAIL_OUTPUT_BYTES];
-    private int ringCursor;
-    private int ringFilled;
-    private long skipped;
+    private static final int HEAD_OUTPUT_BYTES = 64 * 1024; // 开头完整保留字节上限
+    private static final int TAIL_OUTPUT_BYTES = 128 * 1024; // 尾部环形保留字节上限
+
+    private final ByteArrayOutputStream headBytes = new ByteArrayOutputStream(8_192); // 开头输出缓存
+    private final byte[] ring = new byte[TAIL_OUTPUT_BYTES]; // 尾部环形字节缓冲
+    private int ringCursor; // 环形写入游标
+    private int ringFilled; // 环形已填充有效字节数
+    private long skipped; // 中间被覆盖省略的字节总数
 
     synchronized void write(byte[] buf, int count) {
         int pos = 0;

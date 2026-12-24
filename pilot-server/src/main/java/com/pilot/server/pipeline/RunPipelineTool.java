@@ -13,12 +13,17 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.pipeline.PipelineRunner.ExecutionRequest;
+import com.pilot.server.pipeline.PipelineRunner.PipelineReport;
+import com.pilot.server.pipeline.PipelineRunner.SubagentDispatcher;
 
 /**
  * {@code run_pipeline}：列出、执行或保存可复用的多 Agent 审查与先测后修流水线。
  */
 @ToolMeta(name = ToolNames.RUN_PIPELINE)
-public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
+public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
+
     public record Args(@Param(desc = "操作：list（列出可用流水线）、run（执行流水线）、save（保存可复用 YAML 流水线）") String action,
         @Param(desc = "流水线名称（如 per-file-review / test-then-fix / full-delivery 或自定义名称）", required = false) String name,
         @Param(desc = "run 时可选：指定目标文件列表；留空则自动检查当前工作区改动文件", required = false) List<String> files,
@@ -30,20 +35,20 @@ public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
             Map<String, Object>> steps) {
     }
 
-    private final PipelineStore store;
-    private final PipelineRunner runner;
-    private final String sessionId;
-    private final String runId;
-    private final Path workspace;
-    private final PipelineRunner.SubagentDispatcher dispatcher;
-    private ApprovalBroker approvals;
-    private Consumer<SessionEvent> events;
+    private final PipelineStore store; // 流水线目录与 YAML 持久化服务
+    private final PipelineRunner runner; // 流水线执行引擎
+    private final String sessionId; // 当前所属会话 ID
+    private final String runId; // 当前所属主运行 ID
+    private final Path workspace; // 目标工作区路径
+    private final SubagentDispatcher dispatcher; // 子代理步骤派发回调
+    private ApprovalBroker approvals; // 可选审批通道
+    private Consumer<SessionEvent> events; // 可选实时事件回调
 
     public RunPipelineTool(PipelineStore store, PipelineRunner runner, String sessionId, String runId, Path workspace,
-        PipelineRunner.SubagentDispatcher dispatcher) {
+        SubagentDispatcher dispatcher) {
         super(Args.class);
-        this.store = store;
-        this.runner = runner;
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.runner = Checks.isNotNull(runner, "runner 不能为空");
         this.sessionId = sessionId;
         this.runId = runId;
         this.workspace = workspace;
@@ -100,8 +105,8 @@ public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         if (definition == null) {
             return "ERROR: 未找到流水线 `" + args.name() + "`，请先用 action=\"list\" 查看或用 action=\"save\" 创建";
         }
-        PipelineRunner.PipelineReport report = runner.execute(new PipelineRunner.ExecutionRequest(definition, sessionId,
-            runId, workspace, args.files(), args.command(), args.max_retries(), dispatcher), approvals, events);
+        PipelineReport report = runner.execute(new ExecutionRequest(definition, sessionId, runId, workspace,
+            args.files(), args.command(), args.max_retries(), dispatcher), approvals, events);
         return report.summary();
     }
 

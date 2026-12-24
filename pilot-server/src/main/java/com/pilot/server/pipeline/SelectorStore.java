@@ -33,10 +33,12 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 public class SelectorStore {
-    private final Path userRoot;
+
+    private final Path userRoot; // 用户级选择器持久化根目录
 
     public SelectorStore(PilotDataDir dataDir) {
-        this.userRoot = dataDir.file("selectors").toAbsolutePath().normalize();
+        PilotDataDir checked = Checks.isNotNull(dataDir, "dataDir 不能为空");
+        this.userRoot = checked.file("selectors").toAbsolutePath().normalize();
     }
 
     public List<SelectorDefinition> list(Path workspace) {
@@ -60,7 +62,7 @@ public class SelectorStore {
     }
 
     public SelectorDefinition save(Path workspace, String scope, SelectorDefinition definition) {
-        Checks.isNotNull(definition, () -> new IllegalArgumentException("选择器定义不能为空"));
+        Checks.isNotNull(definition, "选择器定义不能为空");
         String slug = sanitizeName(definition.name());
         boolean projectScope = !"user".equalsIgnoreCase(scope);
         Path dir = resolveTargetDir(workspace, projectScope);
@@ -70,7 +72,7 @@ public class SelectorStore {
             projectScope ? "project" : "user");
         try {
             Path target = dir.resolve(slug + ".yaml").normalize();
-            Checks.isTrue(target.startsWith(dir), () -> new IllegalArgumentException("非法选择器文件名：" + slug));
+            Checks.isTrue(target.startsWith(dir), "非法选择器文件名：" + slug);
             FileTrees.writeAtomic(target, toYaml(normalized));
             return normalized;
         } catch (IOException e) {
@@ -83,8 +85,7 @@ public class SelectorStore {
         Path dir = resolveTargetDir(workspace, !"user".equalsIgnoreCase(scope));
         Path yamlTarget = dir.resolve(slug + ".yaml").normalize();
         Path ymlTarget = dir.resolve(slug + ".yml").normalize();
-        Checks.isTrue(yamlTarget.startsWith(dir) && ymlTarget.startsWith(dir),
-            () -> new IllegalArgumentException("非法选择器文件名：" + slug));
+        Checks.isTrue(yamlTarget.startsWith(dir) && ymlTarget.startsWith(dir), "非法选择器文件名：" + slug);
         try {
             boolean removedYaml = Files.deleteIfExists(yamlTarget);
             boolean removedYml = Files.deleteIfExists(ymlTarget);
@@ -96,28 +97,26 @@ public class SelectorStore {
 
     private Path resolveTargetDir(Path workspace, boolean projectScope) {
         if (projectScope) {
-            Checks.isTrue(workspace != null && Files.isDirectory(workspace),
-                () -> new IllegalArgumentException("保存到项目级选择器需要有效工作区目录"));
+            Checks.isTrue(workspace != null && Files.isDirectory(workspace), "保存到项目级选择器需要有效工作区目录");
             return workspace.resolve(".pilot").resolve("selectors").toAbsolutePath().normalize();
         }
         return userRoot;
     }
 
     private static String sanitizeName(String raw) {
-        String clean =
-            Checks.isNotBlank(raw, () -> new IllegalArgumentException("选择器名称不能为空")).strip().toLowerCase(Locale.ROOT);
-        Checks.isTrue(clean.matches("[a-z0-9][a-z0-9_-]{0,63}"),
-            () -> new IllegalArgumentException("选择器名称只允许小写字母、数字、连字符和下划线：" + raw));
+        String clean = Checks.isNotBlank(raw, "选择器名称不能为空").toLowerCase(Locale.ROOT);
+        Checks.isTrue(clean.matches("[a-z0-9][a-z0-9_-]{0,63}"), "选择器名称只允许小写字母、数字、连字符和下划线：" + raw);
         return clean;
     }
 
     private static List<SelectorDefinition> builtins() {
-        return List.of(new SelectorDefinition("security-sink-audit", "1.0", "扫描命令执行、动态求值、反序列化与原始 SQL 拼接等高危安全汇点。",
-            SelectorDefinition.KIND_REGEX, "",
-            List.of("**/*.java", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.mjs", "**/*.py", "**/*.go"),
-            List.of("**/test/**", "**/*Test.*", "**/*.test.*"),
-            "(Runtime\\.getRuntime\\(\\)\\.exec|ProcessBuilder|eval\\(|new Function\\(|ObjectInputStream|execSync\\(|innerHTML\\s*=|SELECT\\s+.+\\+\\s*[a-zA-Z_])",
-            "", 3, 200, "builtin"),
+        return List.of(
+            new SelectorDefinition("security-sink-audit", "1.0", "扫描命令执行、动态求值、反序列化与原始 SQL 拼接等高危安全汇点。",
+                SelectorDefinition.KIND_REGEX, "",
+                List.of("**/*.java", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.mjs", "**/*.py", "**/*.go"),
+                List.of("**/test/**", "**/*Test.*", "**/*.test.*"),
+                "(Runtime\\.getRuntime\\(\\)\\.exec|ProcessBuilder|eval\\(|new Function\\(|ObjectInputStream|execSync\\(|innerHTML\\s*=|SELECT\\s+.+\\+\\s*[a-zA-Z_])",
+                "", 3, 200, "builtin"),
             new SelectorDefinition("error-swallow-audit", "1.0", "定位可能吞掉异常或缺少错误处理的 catch/except 结构化代码块。",
                 SelectorDefinition.KIND_REGEX, "", List.of("**/*.java", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.py"),
                 List.of("**/test/**", "**/*Test.*", "**/*.test.*"),
