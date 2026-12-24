@@ -30,18 +30,18 @@ public class VoiceLimits {
     }
 
     VoiceLimits(MultipartConfigElement multipart, int maxSeconds) {
-        long maxBytes = DEFAULT_MAX_BYTES;
-        if (multipart != null) {
-            long file = multipart.getMaxFileSize();
-            long request = multipart.getMaxRequestSize();
-            maxBytes = file >= 0 ? file : DEFAULT_MAX_BYTES;
-            if (request >= 0) {
-                maxBytes = Math.min(maxBytes, request - MULTIPART_OVERHEAD);
-            }
-        }
+        long maxBytes = resolveMaxBytes(multipart);
         Checks.isTrue(maxBytes >= 1 && maxBytes <= Integer.MAX_VALUE - MULTIPART_OVERHEAD && maxSeconds >= 1,
             "录音上传限额和录音时长必须为正数，且 multipart 请求需预留 1024 字节");
         this.budget = new Budget((int)maxBytes, maxSeconds);
+    }
+
+    private static long resolveMaxBytes(MultipartConfigElement multipart) {
+        if (multipart == null) return DEFAULT_MAX_BYTES;
+        long file = multipart.getMaxFileSize();
+        long request = multipart.getMaxRequestSize();
+        long maxBytes = file >= 0 ? file : DEFAULT_MAX_BYTES;
+        return request >= 0 ? Math.min(maxBytes, request - MULTIPART_OVERHEAD) : maxBytes;
     }
 
     public Budget budget() {

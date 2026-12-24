@@ -59,68 +59,62 @@ class SubagentServiceWorktrees {
     /** 为新派生子代理准备写隔离工作区：优先创建独立 Worktree，不可用时按规则降级并申请共享写锁。 */
     WorkspaceAllocation allocateForSpawn(RunContext ctx, String mode, String initialIsolation, String agentId,
         List<String> ownedPaths) {
-        String isolation = initialIsolation;
-        Path worktreePath = null;
-        String worktreeBranch = "";
-        String downgradeNote = "";
-        if ("write".equals(mode) && "worktree".equals(isolation)) {
-            Path base = toolFactory.resolve(ctx.workspace());
-            if (worktrees == null || !worktrees.isGitRepository(base)) {
-                isolation = "none";
-                downgradeNote = "当前目录不是 Git 仓库，已自动降级为主工作区安全写入模式（受快照与路径范围保护）。";
-            } else {
-                try {
-                    GitWorktrees.Created created =
-                        worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
-                    worktreePath = Path.of(created.path());
-                    worktreeBranch = created.worktreeBranch();
-                } catch (RuntimeException failure) {
-                    String reason = failure.getMessage() == null ? "无法创建独立 Worktree" : failure.getMessage();
-                    if (isRecoverableNonWorktreeError(reason)) {
-                        isolation = "none";
-                        downgradeNote = "当前仓库暂无法创建 Worktree（" + reason + "），已自动降级为主工作区安全写入模式。";
-                    } else {
-                        return WorkspaceAllocation.error(reason + "。未修改父工作区。");
-                    }
-                }
-            }
+        if (!"write".equals(mode) || !"worktree".equals(initialIsolation)) {
+            return finishWriteAllocation(ctx, mode, initialIsolation, agentId, ownedPaths, null, "", "");
         }
-        return finishWriteAllocation(ctx, mode, isolation, agentId, ownedPaths, worktreePath, worktreeBranch,
-            downgradeNote);
+        Path base = toolFactory.resolve(ctx.workspace());
+        if (worktrees == null || !worktrees.isGitRepository(base)) {
+            return finishWriteAllocation(ctx, mode, "none", agentId, ownedPaths, null, "",
+                "当前目录不是 Git 仓库，已自动降级为主工作区安全写入模式（受快照与路径范围保护）。");
+        }
+        return createSpawnWorktree(ctx, mode, agentId, ownedPaths, base);
+    }
+
+    private WorkspaceAllocation createSpawnWorktree(RunContext ctx, String mode, String agentId,
+        List<String> ownedPaths, Path base) {
+        try {
+            GitWorktrees.Created created = worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+            return finishWriteAllocation(ctx, mode, "worktree", agentId, ownedPaths, Path.of(created.path()),
+                created.worktreeBranch(), "");
+        } catch (RuntimeException failure) {
+            String reason = failure.getMessage() == null ? "无法创建独立 Worktree" : failure.getMessage();
+            if (!isRecoverableNonWorktreeError(reason)) return WorkspaceAllocation.error(reason + "。未修改父工作区。");
+            return finishWriteAllocation(ctx, mode, "none", agentId, ownedPaths, null, "",
+                "当前仓库暂无法创建 Worktree（" + reason + "），已自动降级为主工作区安全写入模式。");
+        }
     }
 
     /** 为续跑子代理复用或重建 Worktree；非隔离写模式重新获取主工作区共享写锁。 */
     WorkspaceAllocation allocateForResume(RunContext ctx, SubagentRecord existing, String agentId) {
-        Path worktreePath = null;
-        String worktreeBranch = existing.worktreeBranch();
-        String effectiveIsolation = existing.isolation();
-        String downgradeNote = "";
-        if ("write".equals(existing.mode()) && "worktree".equals(effectiveIsolation)) {
-            if (!existing.worktreePath().isEmpty() && Files.isDirectory(Path.of(existing.worktreePath()))) {
-                worktreePath = Path.of(existing.worktreePath());
-            } else {
-                Path base = toolFactory.resolve(ctx.workspace());
-                if (worktrees == null || !worktrees.isGitRepository(base)) {
-                    effectiveIsolation = "none";
-                    worktreeBranch = "";
-                    downgradeNote = "当前目录不是 Git 仓库，续跑已自动降级为主工作区安全写入模式。";
-                } else {
-                    try {
-                        GitWorktrees.Created created =
-                            worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
-                        worktreePath = Path.of(created.path());
-                        worktreeBranch = created.worktreeBranch();
-                        if (sessions != null && !existing.childSessionId().isEmpty()) {
-                            sessions.moveToWorkspace(existing.childSessionId(), worktreePath.toString());
-                        }
-                    } catch (RuntimeException failure) {
-                        return WorkspaceAllocation.error("无法重建 Worktree：" + failure.getMessage());
-                    }
-                }
-            }
+        if (!"write".equals(existing.mode()) || !"worktree".equals(existing.isolation())) {
+            return finishWriteAllocation(ctx, existing.mode(), existing.isolation(), agentId, existing.ownedPaths(),
+                null, existing.worktreeBranch(), "");
         }
-        return finishWriteAllocation(ctx, existing.mode(), effectiveIsolation, agentId, existing.ownedPaths(),
-            worktreePath, worktreeBranch, downgradeNote);
+        if (!existing.worktreePath().isEmpty() && Files.isDirectory(Path.of(existing.worktreePath()))) {
+            return finishWriteAllocation(ctx, existing.mode(), existing.isolation(), agentId, existing.ownedPaths(),
+                Path.of(existing.worktreePath()), existing.worktreeBranch(), "");
+        }
+        Path base = toolFactory.resolve(ctx.workspace());
+        if (worktrees == null || !worktrees.isGitRepository(base)) {
+            return finishWriteAllocation(ctx, existing.mode(), "none", agentId, existing.ownedPaths(), null, "",
+                "当前目录不是 Git 仓库，续跑已自动降级为主工作区安全写入模式。");
+        }
+        return recreateResumeWorktree(ctx, existing, agentId, base);
+    }
+
+    private WorkspaceAllocation recreateResumeWorktree(RunContext ctx, SubagentRecord existing, String agentId,
+        Path base) {
+        try {
+            GitWorktrees.Created created = worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+            Path worktreePath = Path.of(created.path());
+            if (sessions != null && !existing.childSessionId().isEmpty()) {
+                sessions.moveToWorkspace(existing.childSessionId(), worktreePath.toString());
+            }
+            return finishWriteAllocation(ctx, existing.mode(), existing.isolation(), agentId, existing.ownedPaths(),
+                worktreePath, created.worktreeBranch(), "");
+        } catch (RuntimeException failure) {
+            return WorkspaceAllocation.error("无法重建 Worktree：" + failure.getMessage());
+        }
     }
 
     GitWorktrees.Preview loadPreview(SubagentRecord record, String agentId) {
@@ -149,27 +143,29 @@ class SubagentServiceWorktrees {
         }
         try {
             GitWorktrees.Preview preview = worktrees.preview(wt);
-            if (preview.files().isEmpty()) {
-                // Worktree 无任何文件改动时自动回收目录与临时分支，避免残留空分支
-                try {
-                    worktrees.remove(wt, true);
-                    if (sessions != null && !plan.childSessionId().isEmpty()) {
-                        sessions.moveToWorkspace(plan.childSessionId(), ctx.workspace());
-                    }
-                } catch (RuntimeException cleanupError) {
-                    log.debug("自动清理空 Worktree {} 失败：{}", wt, cleanupError.getMessage());
-                    return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), List.of(),
-                        "\n\n[Worktree] 未产生文件改动，自动清理失败，请检查 " + wt + "。");
-                }
-                return new WorktreeFinalization("", "", List.of(),
-                    "\n\n[Worktree] 本次未产生文件改动，已自动清理临时分支 " + plan.worktreeBranch() + "。");
-            }
+            if (preview.files().isEmpty()) return cleanupEmptyWorktree(ctx, plan, wt);
             return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), preview.files(),
                 worktreeReport(runSession, plan.initialRecord(), preview));
         } catch (RuntimeException e) {
             log.warn("检查子代理 Worktree {} 变更失败：{}", wt, e.getMessage());
             return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), toolChanged,
                 "\n\n[Worktree] 无法核实当前差异，文件清单仅来自工具记录。独立检出保留在 " + wt + "。");
+        }
+    }
+
+    private WorktreeFinalization cleanupEmptyWorktree(RunContext ctx, ExecutionPlan plan, Path wt) {
+        // Worktree 无任何文件改动时自动回收目录与临时分支，避免残留空分支
+        try {
+            worktrees.remove(wt, true);
+            if (sessions != null && !plan.childSessionId().isEmpty()) {
+                sessions.moveToWorkspace(plan.childSessionId(), ctx.workspace());
+            }
+            return new WorktreeFinalization("", "", List.of(),
+                "\n\n[Worktree] 本次未产生文件改动，已自动清理临时分支 " + plan.worktreeBranch() + "。");
+        } catch (RuntimeException cleanupError) {
+            log.debug("自动清理空 Worktree {} 失败：{}", wt, cleanupError.getMessage());
+            return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), List.of(),
+                "\n\n[Worktree] 未产生文件改动，自动清理失败，请检查 " + wt + "。");
         }
     }
 
@@ -183,14 +179,12 @@ class SubagentServiceWorktrees {
         note.append("changed_files: ").append(preview.files()).append('\n');
         note.append(
             "status: preserved_for_review（独立工作区改动尚未合入。审阅后调用 merge_agent_worktree 并传入 expected_revision，合入后在主工作区重新验证。）\n");
-        if (preview.diff() != null && !preview.diff().isBlank()) {
-            String diff = preview.diff().strip();
-            if (diff.length() > MAX_WORKTREE_PREVIEW_CHARS) {
-                diff = diff.substring(0, MAX_WORKTREE_PREVIEW_CHARS) + "\n…（Diff 预览已截断）";
-            }
-            note.append("diff_preview:\n").append(diff).append('\n');
+        if (preview.diff() == null || preview.diff().isBlank()) return note.append("</worktree>").toString();
+        String diff = preview.diff().strip();
+        if (diff.length() > MAX_WORKTREE_PREVIEW_CHARS) {
+            diff = diff.substring(0, MAX_WORKTREE_PREVIEW_CHARS) + "\n…（Diff 预览已截断）";
         }
-        return note.append("</worktree>").toString();
+        return note.append("diff_preview:\n").append(diff).append("\n</worktree>").toString();
     }
 
     /** 关闭子代理时按选择丢弃或自动清理空 Worktree，返回面向调用方的中文说明。 */
@@ -261,14 +255,17 @@ class SubagentServiceWorktrees {
             () -> new IllegalStateException("父任务已取消，未合入子代理改动"));
         GitWorktrees.Handoff handed = worktrees.handoff(wt,
             new GitWorktrees.HandoffOptions(preview.revision(), parentRunId, true, allowConflicts, true, deleteBranch));
-        if (handed.cleaned()) {
-            if (sessions != null && !record.childSessionId().isEmpty()) {
-                sessions.moveToWorkspace(record.childSessionId(), handed.base());
-            }
-            store.save(record.withWorktreeCleared(handed.base(), "[已三方合入主工作区] " + handed.note()));
-        }
+        recordMergedWorktree(record, handed);
         return new MergeResult(agentId, handed.base(), handed.files(), handed.note(), handed.threeWay(),
             handed.conflictedFiles(), handed.worktreeBranch(), handed.cleaned(), preview.files());
+    }
+
+    private void recordMergedWorktree(SubagentRecord record, GitWorktrees.Handoff handed) {
+        if (!handed.cleaned()) return;
+        if (sessions != null && !record.childSessionId().isEmpty()) {
+            sessions.moveToWorkspace(record.childSessionId(), handed.base());
+        }
+        store.save(record.withWorktreeCleared(handed.base(), "[已三方合入主工作区] " + handed.note()));
     }
 
     /** 丢弃子代理独立 Worktree 与临时分支，返回清理后的持久化记录。 */
@@ -288,17 +285,13 @@ class SubagentServiceWorktrees {
 
     private WorkspaceAllocation finishWriteAllocation(RunContext ctx, String mode, String isolation, String agentId,
         List<String> ownedPaths, Path worktreePath, String worktreeBranch, String downgradeNote) {
-        boolean sharedWriterAcquired = false;
-        if ("write".equals(mode) && "none".equals(isolation)) {
-            String lockRoot = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
-            String conflict = registry.acquireSharedWriter(lockRoot, agentId, ownedPaths);
-            if (conflict != null) {
-                return WorkspaceAllocation.error(conflict);
-            }
-            sharedWriterAcquired = true;
+        if (!"write".equals(mode) || !"none".equals(isolation)) {
+            return new WorkspaceAllocation(isolation, worktreePath, worktreeBranch, downgradeNote, false, null);
         }
-        return new WorkspaceAllocation(isolation, worktreePath, worktreeBranch, downgradeNote, sharedWriterAcquired,
-            null);
+        String lockRoot = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
+        String conflict = registry.acquireSharedWriter(lockRoot, agentId, ownedPaths);
+        if (conflict != null) return WorkspaceAllocation.error(conflict);
+        return new WorkspaceAllocation(isolation, worktreePath, worktreeBranch, downgradeNote, true, null);
     }
 
     private void checkMergeTargets(SubagentRecord record, GitWorktrees.Preview preview, RunContext ctx) {
@@ -316,13 +309,16 @@ class SubagentServiceWorktrees {
                 Checks.isTrue(target.startsWith(parent) && scope.allowsWritePath(file),
                     () -> new IllegalStateException("改动超出子代理负责范围，未合入任何文件：" + file));
             }
-            if (ctx != null && ctx.writeGuard() != null) {
-                for (String file : preview.files()) {
-                    ctx.writeGuard().checkWrite(base.resolve(file).normalize());
-                }
-            }
+            verifyWriteGuard(ctx, base, preview.files());
         } catch (IOException | WorkspaceViolationException e) {
             throw new IllegalStateException("无法确认主工作区写入范围，未合入改动：" + e.getMessage(), e);
+        }
+    }
+
+    private static void verifyWriteGuard(RunContext ctx, Path base, List<String> files) {
+        if (ctx == null || ctx.writeGuard() == null) return;
+        for (String file : files) {
+            ctx.writeGuard().checkWrite(base.resolve(file).normalize());
         }
     }
 

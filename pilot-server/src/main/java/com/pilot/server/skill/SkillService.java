@@ -98,16 +98,24 @@ public class SkillService {
                 addRoot(roots, seen, compatDir, SkillSource.USER);
             }
         }
-        if (pluginBundles != null) {
-            for (PluginBundle bundle : pluginBundles.activeBundles(workspace)) {
-                SkillSource source =
-                    PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope()) ? SkillSource.PROJECT : SkillSource.USER;
-                for (Path dir : bundle.components().skillDirs()) {
-                    addRoot(roots, seen, dir, source);
-                }
-            }
-        }
+        addPluginBundleRoots(workspace, roots, seen);
         return SkillCatalog.scan(roots, Boolean.TRUE.equals(properties.builtin()));
+    }
+
+    private void addPluginBundleRoots(String workspace, List<SkillCatalog.Root> roots, Set<Path> seen) {
+        if (pluginBundles == null) return;
+        for (PluginBundle bundle : pluginBundles.activeBundles(workspace)) {
+            SkillSource source =
+                PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope()) ? SkillSource.PROJECT : SkillSource.USER;
+            addBundleSkillDirs(roots, seen, bundle, source);
+        }
+    }
+
+    private static void addBundleSkillDirs(List<SkillCatalog.Root> roots, Set<Path> seen, PluginBundle bundle,
+        SkillSource source) {
+        for (Path dir : bundle.components().skillDirs()) {
+            addRoot(roots, seen, dir, source);
+        }
     }
 
     /** 按工作区返回已启用技能目录（过滤已禁用技能，供运行装配、use_skill 与快捷指令使用）。 */
@@ -222,19 +230,20 @@ public class SkillService {
             if (!Files.isSymbolicLink(target) && !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
                 continue;
             }
-            try {
-                if (Files.isSymbolicLink(target)) {
-                    Files.delete(target);
-                } else {
-                    FileTrees.delete(target);
-                }
-            } catch (IOException e) {
-                throw new UncheckedIOException("卸载技能失败：" + normalizedName, e);
-            }
+            deleteSkillTarget(target, normalizedName);
             preferences.remove(normalizedName);
             return true;
         }
         return false;
+    }
+
+    private static void deleteSkillTarget(Path target, String normalizedName) {
+        try {
+            if (Files.isSymbolicLink(target)) Files.delete(target);
+            else FileTrees.delete(target);
+        } catch (IOException e) {
+            throw new UncheckedIOException("卸载技能失败：" + normalizedName, e);
+        }
     }
 
     /** 渲染系统提示词目录段：仅常驻技能展开单行摘要，其余按需技能压缩为检索提示行。 */
@@ -348,22 +357,25 @@ public class SkillService {
             new StringBuilder("\n\n本技能附属资源（可用 use_skill(name=\"").append(name).append("\", file=\"...\") 按需读取）：\n");
         int included = 0;
         for (String file : files) {
-            if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
-                Path resolved = safeResolveScriptPath(catalog, skill, file);
-                if (resolved == null) {
-                    continue;
-                }
-                section.append("- ").append(file).append("（脚本路径：").append(resolved).append("）\n");
-                included++;
-                continue;
-            }
-            if (!catalog.isSafeFileEntry(skill, file)) {
-                continue;
-            }
-            section.append("- ").append(file).append('\n');
-            included++;
+            if (appendResourceLine(section, catalog, skill, file)) included++;
         }
         return included == 0 ? "" : section.toString();
+    }
+
+    private static boolean appendResourceLine(StringBuilder section, SkillCatalog catalog, Skill skill, String file) {
+        if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
+            return appendScriptResource(section, catalog, skill, file);
+        }
+        if (!catalog.isSafeFileEntry(skill, file)) return false;
+        section.append("- ").append(file).append('\n');
+        return true;
+    }
+
+    private static boolean appendScriptResource(StringBuilder section, SkillCatalog catalog, Skill skill, String file) {
+        Path resolved = safeResolveScriptPath(catalog, skill, file);
+        if (resolved == null) return false;
+        section.append("- ").append(file).append("（脚本路径：").append(resolved).append("）\n");
+        return true;
     }
 
     private static Path safeResolveScriptPath(SkillCatalog catalog, Skill skill, String file) {

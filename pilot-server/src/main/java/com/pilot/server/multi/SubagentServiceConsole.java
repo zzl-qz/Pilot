@@ -76,19 +76,7 @@ class SubagentServiceConsole {
         List<LiveAgent> activeTargets = new ArrayList<>();
         List<String> unknownIds = new ArrayList<>();
         for (String id : targetIds) {
-            LiveAgent live = registry.findLive(id);
-            if (live != null && ctx.parentSessionId().equals(live.parentSessionId)) {
-                tracked.put(id, live);
-                if (!live.completion.isDone()) {
-                    activeTargets.add(live);
-                }
-                continue;
-            }
-            Optional<SubagentRecord> stored =
-                store.find(id).filter(record -> ctx.parentSessionId().equals(record.parentSessionId()));
-            if (stored.isEmpty()) {
-                unknownIds.add(id);
-            }
+            classifyWaitTarget(ctx, id, tracked, activeTargets, unknownIds);
         }
         if (!unknownIds.isEmpty() && unknownIds.size() == targetIds.size()) {
             return ToolResult.text("ERROR: 未找到以下子代理：" + String.join("、", unknownIds)
@@ -151,21 +139,35 @@ class SubagentServiceConsole {
             record.updatedAt(), record.finishedAt(), record.ownedPaths(), pending, pending.size(), step);
     }
 
-    private List<String> collectWaitTargetIds(RunContext ctx, List<String> requestedIds) {
-        List<String> targetIds = new ArrayList<>();
-        if (requestedIds != null && !requestedIds.isEmpty()) {
-            for (String raw : requestedIds) {
-                String id = SubagentSupport.text(raw);
-                if (!id.isEmpty() && !targetIds.contains(id)) {
-                    targetIds.add(id);
-                }
-            }
-            return targetIds;
+    private void classifyWaitTarget(RunContext ctx, String id, Map<String, LiveAgent> tracked,
+        List<LiveAgent> activeTargets, List<String> unknownIds) {
+        LiveAgent live = registry.findLive(id);
+        if (live != null && ctx.parentSessionId().equals(live.parentSessionId)) {
+            tracked.put(id, live);
+            if (!live.completion.isDone()) activeTargets.add(live);
+            return;
         }
+        Optional<SubagentRecord> stored =
+            store.find(id).filter(record -> ctx.parentSessionId().equals(record.parentSessionId()));
+        if (stored.isEmpty()) unknownIds.add(id);
+    }
+
+    private List<String> collectWaitTargetIds(RunContext ctx, List<String> requestedIds) {
+        if (requestedIds != null && !requestedIds.isEmpty()) return dedupeRequestedIds(requestedIds);
+        List<String> targetIds = new ArrayList<>();
         for (LiveAgent live : registry.liveAgents()) {
             if (ctx.parentSessionId().equals(live.parentSessionId) && !live.completion.isDone()) {
                 targetIds.add(live.agentId);
             }
+        }
+        return targetIds;
+    }
+
+    private static List<String> dedupeRequestedIds(List<String> requestedIds) {
+        List<String> targetIds = new ArrayList<>();
+        for (String raw : requestedIds) {
+            String id = SubagentSupport.text(raw);
+            if (!id.isEmpty() && !targetIds.contains(id)) targetIds.add(id);
         }
         return targetIds;
     }
@@ -232,19 +234,8 @@ class SubagentServiceConsole {
                     .append("（仍在运行）\n- 状态：running（等待超时或提前返回，可稍后再次 wait_agents 或 close_agent）\n\n");
                 continue;
             }
-            if (live != null && live.completion.isDone()) {
-                SubagentOutcome outcome = live.completion.getNow(null);
-                if (outcome != null) {
-                    allChanged.addAll(outcome.toolResult().changedPaths());
-                    if (canForwardChecks(ctx, live.parentRunId, outcome.status())) {
-                        allChecks.addAll(outcome.toolResult().checks());
-                    }
-                    appendAgentIndexLine(indexSummary, id, store.find(id).orElse(null), outcome.status(),
-                        runSession.reviewedRevisions.get(id));
-                    report.append("### ").append(id).append("（").append(outcome.status()).append("）\n")
-                        .append(outcome.toolResult().text()).append("\n\n");
-                    continue;
-                }
+            if (appendCompletedLiveEntry(ctx, runSession, id, live, indexSummary, report, allChanged, allChecks)) {
+                continue;
             }
             appendStoredWaitEntry(ctx, runSession, id, indexSummary, report, allChanged, allChecks);
         }
@@ -263,30 +254,29 @@ class SubagentServiceConsole {
             List.copyOf(allChecks));
     }
 
+    private boolean appendCompletedLiveEntry(RunContext ctx, RunSession runSession, String id, LiveAgent live,
+        StringBuilder indexSummary, StringBuilder report, LinkedHashSet<String> allChanged,
+        LinkedHashSet<String> allChecks) {
+        if (live == null || !live.completion.isDone()) return false;
+        SubagentOutcome outcome = live.completion.getNow(null);
+        if (outcome == null) return false;
+        allChanged.addAll(outcome.toolResult().changedPaths());
+        if (canForwardChecks(ctx, live.parentRunId, outcome.status())) allChecks.addAll(outcome.toolResult().checks());
+        appendAgentIndexLine(indexSummary, id, store.find(id).orElse(null), outcome.status(),
+            runSession.reviewedRevisions.get(id));
+        report.append("### ").append(id).append("（").append(outcome.status()).append("）\n")
+            .append(outcome.toolResult().text()).append("\n\n");
+        return true;
+    }
+
     private void appendStoredWaitEntry(RunContext ctx, RunSession runSession, String id, StringBuilder indexSummary,
         StringBuilder report, LinkedHashSet<String> allChanged, LinkedHashSet<String> allChecks) {
         SubagentRecord record = store.find(id).orElse(null);
-        if (record == null) {
-            return;
-        }
-        boolean isolated = "worktree".equals(record.isolation()) || !record.worktreePath().isEmpty();
-        if (!isolated) {
-            allChanged.addAll(record.changedFiles());
-            if (canForwardChecks(ctx, record.parentRunId(), record.status())) {
-                allChecks.addAll(record.checks());
-            }
-        }
+        if (record == null) return;
+        collectStoredArtifacts(ctx, record, allChanged, allChecks);
         report.append("### ").append(id).append("（").append(record.status()).append("）\n")
             .append(record.summary().isBlank() ? "（无文本摘要）" : record.summary());
-        if (!record.worktreeBranch().isEmpty()) {
-            GitWorktrees.Preview preview = worktrees.loadPreview(record, id);
-            if (preview == null) {
-                report.append("\nworktree_branch: ").append(record.worktreeBranch())
-                    .append("\n无法核实当前差异，请检查独立工作区后重新预览。");
-            } else {
-                report.append(worktreeReport(runSession, record, preview));
-            }
-        }
+        appendStoredWorktreeSection(runSession, record, id, report);
         if (!"done".equals(record.status()) && !"running".equals(record.status())
             && !record.summary().contains("<subagent_recovery>")) {
             String progress = formatCompletedProgress(List.of(), 0, record.changedFiles(), record.checks());
@@ -297,6 +287,26 @@ class SubagentServiceConsole {
         }
         appendAgentIndexLine(indexSummary, id, record, record.status(), runSession.reviewedRevisions.get(id));
         report.append("\n\n");
+    }
+
+    private void collectStoredArtifacts(RunContext ctx, SubagentRecord record, LinkedHashSet<String> allChanged,
+        LinkedHashSet<String> allChecks) {
+        boolean isolated = "worktree".equals(record.isolation()) || !record.worktreePath().isEmpty();
+        if (isolated) return;
+        allChanged.addAll(record.changedFiles());
+        if (canForwardChecks(ctx, record.parentRunId(), record.status())) allChecks.addAll(record.checks());
+    }
+
+    private void appendStoredWorktreeSection(RunSession runSession, SubagentRecord record, String id,
+        StringBuilder report) {
+        if (record.worktreeBranch().isEmpty()) return;
+        GitWorktrees.Preview preview = worktrees.loadPreview(record, id);
+        if (preview == null) {
+            report.append("\nworktree_branch: ").append(record.worktreeBranch())
+                .append("\n无法核实当前差异，请检查独立工作区后重新预览。");
+            return;
+        }
+        report.append(worktreeReport(runSession, record, preview));
     }
 
     private List<Message> loadDetailMessages(SubagentRecord record, boolean full) {

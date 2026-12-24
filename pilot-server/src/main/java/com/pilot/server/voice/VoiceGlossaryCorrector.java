@@ -103,12 +103,9 @@ final class VoiceGlossaryCorrector {
         for (String item : VoiceContextBuilder.normalizeTerms(rawTerms)) {
             expanded.add(item);
             Matcher ext = KNOWN_EXT.matcher(item);
-            if (ext.find()) {
-                String stem = item.substring(0, ext.start());
-                if (stem.length() >= MIN_TERM_LENGTH) {
-                    expanded.add(stem);
-                }
-            }
+            if (!ext.find()) continue;
+            String stem = item.substring(0, ext.start());
+            if (stem.length() >= MIN_TERM_LENGTH) expanded.add(stem);
         }
         return List.copyOf(expanded);
     }
@@ -173,16 +170,16 @@ final class VoiceGlossaryCorrector {
     private static List<String> splitIdentifierParts(String segment) {
         List<String> parts = new ArrayList<>();
         for (String chunk : IDENTIFIER_SEPARATORS.split(segment)) {
-            if (chunk.isEmpty()) {
-                continue;
-            }
-            for (String hump : CAMEL_SPLIT.split(chunk)) {
-                if (!hump.isEmpty()) {
-                    parts.add(hump);
-                }
-            }
+            if (chunk.isEmpty()) continue;
+            appendCamelParts(chunk, parts);
         }
         return parts;
+    }
+
+    private static void appendCamelParts(String chunk, List<String> parts) {
+        for (String hump : CAMEL_SPLIT.split(chunk)) {
+            if (!hump.isEmpty()) parts.add(hump);
+        }
     }
 
     private static boolean hasMixedCase(String text) {

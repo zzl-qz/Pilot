@@ -90,13 +90,13 @@ public class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Arg
                 out.append("下一步：请在主工作区运行必要的编译/联调回归测试，确认全部通过后再交付用户。");
                 return new ToolResult(out.toString(), merged.mergedFiles(), List.of());
             }
-            if (!merged.conflictedFiles().isEmpty()) {
-                out.append("- 冲突文件：").append(String.join("、", merged.conflictedFiles())).append('\n');
-                out.append("- 备份状态：因存在未解冲突，已安全保留 Worktree 目录与分支 ").append(merged.worktreeBranch()).append("。\n");
-                out.append("下一步：请逐一 read_file 这些冲突文件，结合双边意图用 edit_file 消解全部冲突标记并跑通验证测试，完成后调用 close_agent(agent_id=\"")
-                    .append(agentId).append("\", discard_worktree=true) 清理备份分支。");
+            if (merged.conflictedFiles().isEmpty()) {
                 return new ToolResult(out.toString(), merged.mergedFiles(), List.of());
             }
+            out.append("- 冲突文件：").append(String.join("、", merged.conflictedFiles())).append('\n');
+            out.append("- 备份状态：因存在未解冲突，已安全保留 Worktree 目录与分支 ").append(merged.worktreeBranch()).append("。\n");
+            out.append("下一步：请逐一 read_file 这些冲突文件，结合双边意图用 edit_file 消解全部冲突标记并跑通验证测试，完成后调用 close_agent(agent_id=\"")
+                .append(agentId).append("\", discard_worktree=true) 清理备份分支。");
             return new ToolResult(out.toString(), merged.mergedFiles(), List.of());
         } catch (NoSuchElementException e) {
             return ToolResult.text("ERROR: " + e.getMessage());

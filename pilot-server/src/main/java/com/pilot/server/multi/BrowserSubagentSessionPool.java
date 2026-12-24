@@ -82,13 +82,10 @@ class BrowserSubagentSessionPool {
         BrowserSubagentSessionPool pool;
         synchronized (SESSION_POOLS) {
             pool = SESSION_POOLS.get(sessionId);
-            if (pool == null) {
-                pool = new BrowserSubagentSessionPool();
-                SESSION_POOLS.put(sessionId, pool);
-                if (SESSION_POOLS.size() > MAX_CACHED_SESSIONS) {
-                    evicted = evictEldestSessionLocked();
-                }
-            }
+            if (pool != null) return pool;
+            pool = new BrowserSubagentSessionPool();
+            SESSION_POOLS.put(sessionId, pool);
+            if (SESSION_POOLS.size() > MAX_CACHED_SESSIONS) evicted = evictEldestSessionLocked();
         }
         closeAll(evicted);
         return pool;
@@ -125,12 +122,9 @@ class BrowserSubagentSessionPool {
         contexts.put(id, context);
         while (order.size() > MAX_RETAINED_CONTEXTS) {
             String oldestId = order.pollFirst();
-            if (oldestId != null && !oldestId.equals(id)) {
-                SubagentContext removed = contexts.remove(oldestId);
-                if (removed != null) {
-                    evicted.add(removed);
-                }
-            }
+            if (oldestId == null || oldestId.equals(id)) continue;
+            SubagentContext removed = contexts.remove(oldestId);
+            if (removed != null) evicted.add(removed);
         }
         return evicted;
     }

@@ -74,15 +74,12 @@ public final class WorkspaceFingerprint {
 
     private static int resolveEffectiveJavaMajor(Path workspace, IntFunction<Optional<Path>> jdkFinder,
         String envJavaHome) {
-        if (workspace != null) {
-            OptionalInt required = ProjectToolchainResolver.detectRequiredJavaMajor(workspace);
-            if (required.isPresent()) {
-                int target = required.getAsInt();
-                if (matchesJavaHome(envJavaHome, target)
-                    || (jdkFinder != null && jdkFinder.apply(target).isPresent())) {
-                    return target;
-                }
-            }
+        if (workspace == null) return Runtime.version().feature();
+        OptionalInt required = ProjectToolchainResolver.detectRequiredJavaMajor(workspace);
+        if (required.isEmpty()) return Runtime.version().feature();
+        int target = required.getAsInt();
+        if (matchesJavaHome(envJavaHome, target) || (jdkFinder != null && jdkFinder.apply(target).isPresent())) {
+            return target;
         }
         return Runtime.version().feature();
     }

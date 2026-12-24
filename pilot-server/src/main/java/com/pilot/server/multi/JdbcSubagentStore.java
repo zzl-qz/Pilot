@@ -71,14 +71,21 @@ public class JdbcSubagentStore {
     public JdbcSubagentStore(SqliteStore store, ObjectMapper mapper) {
         this.store = store;
         this.mapper = mapper == null ? Jsons.mapper() : mapper;
-        if (this.store != null) {
-            this.store.inTransaction(connection -> {
-                try (Statement statement = connection.createStatement()) {
-                    for (String ddl : SCHEMA) {
-                        statement.execute(ddl);
-                    }
-                }
-            }, "初始化子代理表失败");
+        initSchema();
+    }
+
+    private void initSchema() {
+        if (this.store == null) return;
+        this.store.inTransaction(connection -> {
+            try (Statement statement = connection.createStatement()) {
+                executeSchemaDdl(statement);
+            }
+        }, "初始化子代理表失败");
+    }
+
+    private static void executeSchemaDdl(Statement statement) throws SQLException {
+        for (String ddl : SCHEMA) {
+            statement.execute(ddl);
         }
     }
 

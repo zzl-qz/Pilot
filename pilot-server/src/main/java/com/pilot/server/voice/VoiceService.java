@@ -159,14 +159,12 @@ public class VoiceService {
             "语音端点应为不含凭据、查询参数的 HTTP/HTTPS 地址");
         String rawPath = uri.getRawPath();
         String path = rawPath == null ? "" : TRAILING_SLASHES.matcher(rawPath).replaceAll("");
-        if (!path.endsWith("/audio/transcriptions") && !path.endsWith("/inference")) {
-            path = CHAT_ENDPOINT_SUFFIX.matcher(path).replaceFirst("");
-            if (path.isEmpty()) {
-                path = "/v1";
-            }
-            path += "/audio/transcriptions";
+        if (path.endsWith("/audio/transcriptions") || path.endsWith("/inference")) {
+            return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path);
         }
-        return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path);
+        path = CHAT_ENDPOINT_SUFFIX.matcher(path).replaceFirst("");
+        if (path.isEmpty()) path = "/v1";
+        return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path + "/audio/transcriptions");
     }
 
     public String transcribe(byte[] audio, String contentType) {
@@ -196,25 +194,24 @@ public class VoiceService {
 
         // 3. auto（或回落后端的 browser 模式）：优先本地离线 Whisper，失败或未就绪时平滑回退云端
         LocalWhisperTranscriber.Availability localStatus = localTranscriber.availability();
-        if (localStatus.available()) {
-            try {
-                return transcribeViaLocal(audio, extension, safePrompt, terms);
-            } catch (VoiceException localFailure) {
-                VoiceCloudClient.Target cloudFallback = resolveCloudTargetOrNull();
-                if (canUseCloudEndpoint(cloudFallback)) {
-                    log.warn("本地离线 Whisper 转写失败，平滑回退云端转写端点 {}：{}", cloudFallback.getEndpoint(),
-                        localFailure.getMessage());
-                    return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
-                }
-                throw localFailure;
-            }
-        }
+        if (localStatus.available()) return transcribeLocalWithCloudFallback(audio, mime, extension, safePrompt, terms);
 
         VoiceCloudClient.Target cloudTarget = resolveCloudTargetOrNull();
-        if (canUseCloudEndpoint(cloudTarget)) {
+        if (canUseCloudEndpoint(cloudTarget)) return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
+        throw new VoiceException("未配置云端语音 API Key，且" + localStatus.reason() + "。" + localStatus.guidance());
+    }
+
+    private TranscriptionResult transcribeLocalWithCloudFallback(byte[] audio, String mime, String extension,
+        String safePrompt, List<String> terms) {
+        try {
+            return transcribeViaLocal(audio, extension, safePrompt, terms);
+        } catch (VoiceException localFailure) {
+            VoiceCloudClient.Target cloudFallback = resolveCloudTargetOrNull();
+            if (!canUseCloudEndpoint(cloudFallback)) throw localFailure;
+            log.warn("本地离线 Whisper 转写失败，平滑回退云端转写端点 {}：{}", cloudFallback.getEndpoint(),
+                localFailure.getMessage());
             return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
         }
-        throw new VoiceException("未配置云端语音 API Key，且" + localStatus.reason() + "。" + localStatus.guidance());
     }
 
     private TranscriptionResult transcribeViaLocal(byte[] audio, String extension, String safePrompt,

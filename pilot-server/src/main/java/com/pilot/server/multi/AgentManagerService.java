@@ -172,40 +172,39 @@ public class AgentManagerService {
 
     private boolean delegateApprovalResolution(String callId, SubagentTarget target, boolean approved, String reason) {
         SubagentService service = this.subagents;
-        if (service != null && target != null) {
-            try {
-                if (service.resolveApproval(target.getParentSessionId(), target.getAgentId(), callId, approved, reason)
-                    .resolved()) {
-                    return true;
-                }
-            } catch (NoSuchElementException notLive) {
-                log.debug("子代理审批项 {} 不在活跃列表，回落至 ApprovalBroker：{}", callId, notLive.getMessage());
+        if (service == null || target == null) return approvals.resolve(callId, approved, reason);
+        try {
+            if (service.resolveApproval(target.getParentSessionId(), target.getAgentId(), callId, approved, reason)
+                .resolved()) {
+                return true;
             }
+        } catch (NoSuchElementException notLive) {
+            log.debug("子代理审批项 {} 不在活跃列表，回落至 ApprovalBroker：{}", callId, notLive.getMessage());
         }
         return approvals.resolve(callId, approved, reason);
     }
 
     private SubagentTarget findSubagentTarget(String callId, PendingApproval brokerItem) {
         SubagentService service = this.subagents;
-        if (service == null) {
-            return null;
-        }
+        if (service == null) return null;
         // 优先检索 ApprovalBroker 提示的会话，再扫描其余活跃主会话
         String hint = brokerItem == null ? "" : Copies.trimmed(brokerItem.sessionId());
         List<String> sessionIds = new ArrayList<>();
-        if (!hint.isEmpty()) {
-            sessionIds.add(hint);
-        }
+        if (!hint.isEmpty()) sessionIds.add(hint);
         sessions.list().stream().filter(s -> !s.isSide() && !s.archived() && !s.id().equals(hint)).map(Session::id)
             .forEach(sessionIds::add);
         for (String sid : sessionIds) {
-            for (SubagentSummary sub : aggregator.listSubagentsSafely(service, sid)) {
-                PendingSubagentApproval match = sub.pendingApprovals().stream()
-                    .filter(item -> callId.equals(item.callId())).findFirst().orElse(null);
-                if (match != null) {
-                    return new SubagentTarget(sid, sub.agentId(), match);
-                }
-            }
+            SubagentTarget found = findTargetInSession(service, sid, callId);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private SubagentTarget findTargetInSession(SubagentService service, String sid, String callId) {
+        for (SubagentSummary sub : aggregator.listSubagentsSafely(service, sid)) {
+            PendingSubagentApproval match = sub.pendingApprovals().stream()
+                .filter(item -> callId.equals(item.callId())).findFirst().orElse(null);
+            if (match != null) return new SubagentTarget(sid, sub.agentId(), match);
         }
         return null;
     }

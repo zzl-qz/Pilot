@@ -57,15 +57,7 @@ final class WebSearchSettingsResolver {
 
     /** 从 SettingsStore 恢复联网搜索快照，缺失或非法项自动回退至默认配置 */
     static Snapshot restore(SettingsStore store, WebSearchProperties props) {
-        WebSearchProvider provider = props.searchProvider();
-        String storedProvider = store.find(KEY_PROVIDER).orElse("");
-        if (!storedProvider.isBlank()) {
-            try {
-                provider = WebSearchProvider.parse(storedProvider);
-            } catch (IllegalArgumentException e) {
-                log.warn("忽略无效的已保存搜索提供商 {}，回退为 {}", storedProvider, provider.id());
-            }
-        }
+        WebSearchProvider provider = restoreProvider(store, props.searchProvider());
 
         // 恢复通用密钥与各 API 提供商独立密钥
         String genericKey = store.find(KEY_API_KEY).orElse(props.apiKey()).strip();
@@ -135,20 +127,8 @@ final class WebSearchSettingsResolver {
                 endpoints.put(entry.getKey(), URI.create(entry.getValue()));
             }
         }
-        String genericEndpoint = base.apiEndpoint();
-        if (overrides.apiEndpoint() != null) {
-            String normalized = overrides.apiEndpoint().isBlank() ? ""
-                : WebSearchProperties.normalizeHttpEndpoint(overrides.apiEndpoint(), "apiEndpoint");
-            if (provider.requiresApiKey()) {
-                if (normalized.isEmpty()) {
-                    endpoints.remove(provider);
-                } else {
-                    endpoints.put(provider, URI.create(normalized));
-                }
-            } else {
-                genericEndpoint = normalized;
-            }
-        }
+        String genericEndpoint =
+            applyProbeEndpointOverride(overrides.apiEndpoint(), provider, base.apiEndpoint(), endpoints);
         String searxngEndpoint =
             overrides.searxngEndpoint() == null || overrides.searxngEndpoint().isBlank() ? base.searxngEndpoint()
                 : WebSearchProperties.normalizeHttpEndpoint(overrides.searxngEndpoint(), "searxngEndpoint");
@@ -328,6 +308,28 @@ final class WebSearchSettingsResolver {
         }
         String lower = host.strip().toLowerCase(Locale.ROOT);
         return "localhost".equals(lower) || "127.0.0.1".equals(lower) || "::1".equals(lower) || "[::1]".equals(lower);
+    }
+
+    private static WebSearchProvider restoreProvider(SettingsStore store, WebSearchProvider fallback) {
+        String stored = store.find(KEY_PROVIDER).orElse("");
+        if (stored.isBlank()) return fallback;
+        try {
+            return WebSearchProvider.parse(stored);
+        } catch (IllegalArgumentException e) {
+            log.warn("忽略无效的已保存搜索提供商 {}，回退为 {}", stored, fallback.id());
+            return fallback;
+        }
+    }
+
+    private static String applyProbeEndpointOverride(String rawEndpoint, WebSearchProvider provider,
+        String currentGenericEndpoint, Map<WebSearchProvider, URI> endpoints) {
+        if (rawEndpoint == null) return currentGenericEndpoint;
+        String normalized = rawEndpoint.isBlank() ? ""
+            : WebSearchProperties.normalizeHttpEndpoint(rawEndpoint, "apiEndpoint");
+        if (!provider.requiresApiKey()) return normalized;
+        if (normalized.isEmpty()) endpoints.remove(provider);
+        else endpoints.put(provider, URI.create(normalized));
+        return currentGenericEndpoint;
     }
 
     private static String restoreOptionalEndpoint(String raw, String fallback) {

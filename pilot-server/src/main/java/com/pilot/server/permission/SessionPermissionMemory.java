@@ -156,12 +156,11 @@ public class SessionPermissionMemory {
     private static NormalizedSpec normalize(String rawTool, String rawPattern) {
         String tool = Checks.isNotBlank(rawTool, "tool 不能为空");
         String pattern = rawPattern == null ? "" : rawPattern.strip();
-        if (pattern.isEmpty()) {
-            int open = tool.indexOf('(');
-            if (open > 0 && tool.endsWith(")")) {
-                pattern = tool.substring(open + 1, tool.length() - 1).strip();
-                tool = tool.substring(0, open).strip();
-            }
+        // 兼容未拆分入参：从 tool(pattern) 形式提取内嵌模式
+        int open = pattern.isEmpty() ? tool.indexOf('(') : -1;
+        if (open > 0 && tool.endsWith(")")) {
+            pattern = tool.substring(open + 1, tool.length() - 1).strip();
+            tool = tool.substring(0, open).strip();
         }
         Checks.isTrue(!tool.isEmpty(), "tool 不能为空");
         String lowerTool = tool.toLowerCase(Locale.ROOT);

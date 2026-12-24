@@ -10,6 +10,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -39,13 +40,7 @@ class SkillGitCloner implements SkillInstallService.Cloner {
     public void clone(String url, Path target, String ref, String path) throws Exception {
         boolean remoteHttp = url != null
             && (url.regionMatches(true, 0, "http://", 0, 7) || url.regionMatches(true, 0, "https://", 0, 8));
-        if (remoteHttp) {
-            try {
-                PublicHttpUrls.validate(URI.create(url));
-            } catch (IOException | IllegalArgumentException e) {
-                throw new SkillInstallService.InstallException("技能仓库地址被安全策略拒绝：" + e.getMessage());
-            }
-        }
+        validateRemoteHttp(url, remoteHttp);
 
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CLONE_TIMEOUT_SECONDS);
         Path hooks = Files.createDirectories(target.getParent().resolve(".empty-hooks"));
@@ -119,22 +114,34 @@ class SkillGitCloner implements SkillInstallService.Cloner {
         }
     }
 
+    private static void validateRemoteHttp(String url, boolean remoteHttp) {
+        if (!remoteHttp) return;
+        try {
+            PublicHttpUrls.validate(URI.create(url));
+        } catch (IOException | IllegalArgumentException e) {
+            throw new SkillInstallService.InstallException("技能仓库地址被安全策略拒绝：" + e.getMessage());
+        }
+    }
+
     private static Thread startOutputReader(Process process, ByteArrayOutputStream output) {
         return Thread.ofVirtual().start(() -> {
             try (var stream = process.getInputStream()) {
                 byte[] buffer = new byte[MAX_OUTPUT_BYTES];
                 int count;
                 while ((count = stream.read(buffer)) != -1) {
-                    synchronized (output) {
-                        if (output.size() < MAX_OUTPUT_BYTES) {
-                            output.write(buffer, 0, Math.min(count, MAX_OUTPUT_BYTES - output.size()));
-                        }
-                    }
+                    appendBounded(output, buffer, count);
                 }
             } catch (IOException ignored) {
                 // 进程退出或被中止时流会正常关闭
             }
         });
+    }
+
+    private static void appendBounded(ByteArrayOutputStream output, byte[] buffer, int count) {
+        synchronized (output) {
+            if (output.size() >= MAX_OUTPUT_BYTES) return;
+            output.write(buffer, 0, Math.min(count, MAX_OUTPUT_BYTES - output.size()));
+        }
     }
 
     private static void destroyProcessTree(Process process, Thread reader) throws IOException {
@@ -151,29 +158,31 @@ class SkillGitCloner implements SkillInstallService.Cloner {
     }
 
     private static void checkDiskBudget(Path target) throws IOException {
-        if (!Files.exists(target)) {
-            return;
-        }
+        if (!Files.exists(target)) return;
         try (var walk = Files.walk(target)) {
-            long bytes = 0;
-            int files = 0;
-            var iterator = walk.iterator();
-            while (iterator.hasNext()) {
-                Path file = iterator.next();
-                BasicFileAttributes attrs;
-                try {
-                    attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                } catch (NoSuchFileException vanished) {
-                    continue;
-                }
-                if (attrs.isRegularFile()) {
-                    files++;
-                    bytes += attrs.size();
-                    Checks.isTrue(files <= MAX_DISK_FILES && bytes <= MAX_DISK_BYTES,
-                        () -> new SkillInstallService.InstallException(
-                            "Git 暂存超过 10000 文件 / 128MB 上限，请使用具体技能目录链接"));
-                }
-            }
+            verifyWalkBudget(walk.iterator());
+        }
+    }
+
+    private static void verifyWalkBudget(Iterator<Path> iterator) throws IOException {
+        long bytes = 0;
+        int files = 0;
+        while (iterator.hasNext()) {
+            BasicFileAttributes attrs = readAttributesOrNull(iterator.next());
+            if (attrs == null || !attrs.isRegularFile()) continue;
+            files++;
+            bytes += attrs.size();
+            Checks.isTrue(files <= MAX_DISK_FILES && bytes <= MAX_DISK_BYTES,
+                () -> new SkillInstallService.InstallException(
+                    "Git 暂存超过 10000 文件 / 128MB 上限，请使用具体技能目录链接"));
+        }
+    }
+
+    private static BasicFileAttributes readAttributesOrNull(Path file) throws IOException {
+        try {
+            return Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException vanished) {
+            return null;
         }
     }
 }

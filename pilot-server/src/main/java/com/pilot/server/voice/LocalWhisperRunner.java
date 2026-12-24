@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -103,17 +102,18 @@ class LocalWhisperRunner {
 
     /** 优先从预期输出文件读取转写文本，不存在或为空时回退到有界标准输出 */
     String extractText(Path expectedTxt, ExecutionOutput exec) throws IOException {
-        if (Files.isRegularFile(expectedTxt)) {
-            long size = Files.size(expectedTxt);
-            Checks.isTrue(size <= MAX_OUTPUT_BYTES, () -> new VoiceService.VoiceException("本地语音转写输出过大，请缩短录音后重试"));
-            String fromFile = Files.readString(expectedTxt, StandardCharsets.UTF_8).strip();
-            if (!fromFile.isEmpty()) {
-                return fromFile;
-            }
-        }
+        String fromFile = readOutputFile(expectedTxt);
+        if (!fromFile.isEmpty()) return fromFile;
         Checks.isTrue(!exec.getStdout().isTruncated(),
             () -> new VoiceService.VoiceException("本地语音转写输出过大，请缩短录音后重试"));
         return new String(exec.getStdout().getBytes(), StandardCharsets.UTF_8).strip();
+    }
+
+    private static String readOutputFile(Path expectedTxt) throws IOException {
+        if (!Files.isRegularFile(expectedTxt)) return "";
+        long size = Files.size(expectedTxt);
+        Checks.isTrue(size <= MAX_OUTPUT_BYTES, () -> new VoiceService.VoiceException("本地语音转写输出过大，请缩短录音后重试"));
+        return Files.readString(expectedTxt, StandardCharsets.UTF_8).strip();
     }
 
     /** 防御 Windows BatBadBut（CVE-2024-24576）：调用 .cmd/.bat 时拒绝任何含 cmd.exe 元字符的参数 */
@@ -168,26 +168,30 @@ class LocalWhisperRunner {
 
     private static BoundedBytes readBounded(InputStream in, int maxBytes) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 4096));
-        byte[] buf = new byte[4096];
-        AtomicBoolean truncated = new AtomicBoolean(false);
+        boolean truncated = false;
         try (InputStream stream = in) {
-            int read;
-            while ((read = stream.read(buf)) != -1) {
-                int remaining = maxBytes - out.size();
-                if (remaining > 0) {
-                    int take = Math.min(read, remaining);
-                    out.write(buf, 0, take);
-                    if (take < read) {
-                        truncated.set(true);
-                    }
-                } else {
-                    truncated.set(true);
-                }
-            }
+            truncated = copyBounded(stream, out, maxBytes);
         } catch (IOException e) {
             log.debug("读取本地 Whisper 子进程输出流结束: {}", e.getMessage());
         }
-        return new BoundedBytes(out.toByteArray(), truncated.get());
+        return new BoundedBytes(out.toByteArray(), truncated);
+    }
+
+    private static boolean copyBounded(InputStream stream, ByteArrayOutputStream out, int maxBytes) throws IOException {
+        byte[] buf = new byte[4096];
+        boolean truncated = false;
+        int read;
+        while ((read = stream.read(buf)) != -1) {
+            int remaining = maxBytes - out.size();
+            if (remaining <= 0) {
+                truncated = true;
+                continue;
+            }
+            int take = Math.min(read, remaining);
+            out.write(buf, 0, take);
+            if (take < read) truncated = true;
+        }
+        return truncated;
     }
 
     private static void joinQuietly(Thread thread) {

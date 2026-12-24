@@ -129,14 +129,7 @@ class SubagentServiceRuntimeBuilder {
         registerChildE2eTools(ctx, plan, state,
             new ChildE2eBinding(childTools, effectiveScope, childExtraRoots, sandboxEnabled, sandboxMode));
 
-        SwarmBoardService swarmBoard = swarmBoardProvider.get();
-        if (swarmBoard != null) {
-            boolean swarmOn = ctx.nesting().swarmActive() || swarmBoard.hasActivity(rootSessionId);
-            childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
-            if (swarmOn) {
-                childTools.enable(List.of(ToolNames.SWARM_BOARD));
-            }
-        }
+        registerSwarmBoardTool(ctx, plan, childTools, rootSessionId);
 
         PermissionGate baseChildGate =
             scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role(), allowNestedSpawn);
@@ -184,43 +177,55 @@ class SubagentServiceRuntimeBuilder {
         }
     }
 
+    private void registerSwarmBoardTool(RunContext ctx, ExecutionPlan plan, ToolRegistry childTools,
+        String rootSessionId) {
+        SwarmBoardService swarmBoard = swarmBoardProvider.get();
+        if (swarmBoard == null) return;
+        boolean swarmOn = ctx.nesting().swarmActive() || swarmBoard.hasActivity(rootSessionId);
+        childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
+        if (swarmOn) childTools.enable(List.of(ToolNames.SWARM_BOARD));
+    }
+
     private void registerChildE2eTools(RunContext ctx, ExecutionPlan plan, ExecutionState state,
         ChildE2eBinding binding) {
-        if (ctx.planMode() || !binding.getScope().writable()) {
-            return;
-        }
+        if (ctx.planMode() || !binding.getScope().writable()) return;
         boolean allowService = SubagentPolicySupport.allowsE2eTool(binding.getScope(), ToolNames.MANAGE_SERVICE);
         boolean allowSpec = SubagentPolicySupport.allowsE2eTool(binding.getScope(), ToolNames.RUN_E2E_SPEC);
-        if (!allowService && !allowSpec) {
-            return;
-        }
+        if (!allowService && !allowSpec) return;
         String serviceSessionId = !plan.childSessionId().isEmpty() ? plan.childSessionId() : plan.agentId();
         String parentRun =
             ctx.parentRunId() == null || ctx.parentRunId().isBlank() ? "subrun" : ctx.parentRunId().strip();
         String subagentRunId = parentRun + ":" + plan.agentId() + ":" + UUID.randomUUID().toString().substring(0, 8);
         Path childRoot = toolFactory.resolve(state.getFinalWorkspace());
         PathValidator childPaths = new PathValidator(childRoot, binding.getExtraRoots(), binding.getScope());
-        if (allowService && binding.getTools().find(ToolNames.MANAGE_SERVICE).isEmpty()) {
-            ServiceHarness harness = resolveServiceHarness(ctx);
-            if (harness != null) {
-                state.setActiveServiceHarness(harness);
-                state.setServiceSessionId(serviceSessionId);
-                state.setSubagentRunId(subagentRunId);
-                binding.getTools()
-                    .register(new ManageServiceTool(harness, childPaths, serviceSessionId).withRunId(subagentRunId)
-                        .withSandboxEnabled(binding.getSandboxEnabled()).withSandboxMode(binding.getSandboxMode()));
-            }
+        registerManageServiceTool(ctx, state, binding, allowService, serviceSessionId, subagentRunId, childPaths);
+        registerE2eSpecTool(ctx, binding, allowSpec, serviceSessionId, subagentRunId, childRoot, childPaths);
+    }
+
+    private void registerManageServiceTool(RunContext ctx, ExecutionState state, ChildE2eBinding binding,
+        boolean allowService, String serviceSessionId, String subagentRunId, PathValidator childPaths) {
+        if (!allowService || binding.getTools().find(ToolNames.MANAGE_SERVICE).isPresent()) return;
+        ServiceHarness harness = resolveServiceHarness(ctx);
+        if (harness == null) return;
+        state.setActiveServiceHarness(harness);
+        state.setServiceSessionId(serviceSessionId);
+        state.setSubagentRunId(subagentRunId);
+        binding.getTools()
+            .register(new ManageServiceTool(harness, childPaths, serviceSessionId).withRunId(subagentRunId)
+                .withSandboxEnabled(binding.getSandboxEnabled()).withSandboxMode(binding.getSandboxMode()));
+    }
+
+    private void registerE2eSpecTool(RunContext ctx, ChildE2eBinding binding, boolean allowSpec,
+        String serviceSessionId, String subagentRunId, Path childRoot, PathValidator childPaths) {
+        if (!allowSpec) return;
+        if (binding.getTools().find(ToolNames.RUN_E2E_SPEC).isEmpty()) {
+            E2eSpecRunner runner = SubagentE2eSupport.createRunner(ctx.nesting().e2eSupport(), commandTasks,
+                new SubagentE2eSupport.RunnerRequest(serviceSessionId, subagentRunId, childPaths,
+                    binding.getSandboxEnabled(), binding.getSandboxMode()));
+            binding.getTools().register(new RunE2eSpecTool(childRoot, serviceSessionId, runner));
         }
-        if (allowSpec) {
-            if (binding.getTools().find(ToolNames.RUN_E2E_SPEC).isEmpty()) {
-                E2eSpecRunner runner = SubagentE2eSupport.createRunner(ctx.nesting().e2eSupport(), commandTasks,
-                    new SubagentE2eSupport.RunnerRequest(serviceSessionId, subagentRunId, childPaths,
-                        binding.getSandboxEnabled(), binding.getSandboxMode()));
-                binding.getTools().register(new RunE2eSpecTool(childRoot, serviceSessionId, runner));
-            }
-            // 主会话默认延迟加载 run_e2e_spec，显式授权的非只读子代理首轮直接可见
-            binding.getTools().enable(List.of(ToolNames.RUN_E2E_SPEC));
-        }
+        // 主会话默认延迟加载 run_e2e_spec，显式授权的非只读子代理首轮直接可见
+        binding.getTools().enable(List.of(ToolNames.RUN_E2E_SPEC));
     }
 
     private ServiceHarness resolveServiceHarness(RunContext ctx) {

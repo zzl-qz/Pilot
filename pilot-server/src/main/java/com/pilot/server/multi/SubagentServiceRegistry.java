@@ -152,23 +152,19 @@ class SubagentServiceRegistry {
                 || isSameSender(cleanSender, live.agentId, live.displayName)) {
                 continue;
             }
-            if (matchesMention(mentions, live.agentId, live.displayName)) {
-                // 走与 sendMessage 同一条投递入口：循环已收口就不再计为已送达
-                if (live.offerSteering(Message.user(notice))) {
-                    delivered++;
-                }
+            // 走与 sendMessage 同一条投递入口：循环已收口就不再计为已送达
+            if (matchesMention(mentions, live.agentId, live.displayName) && live.offerSteering(Message.user(notice))) {
+                delivered++;
             }
         }
-        if (!"coordinator".equalsIgnoreCase(cleanSender) && matchesCoordinatorMention(mentions)) {
-            CoordinatorBinding coordinator = coordinatorNotifiers.get(rootSessionId);
-            if (coordinator != null) {
-                try {
-                    coordinator.getNotifier().accept(notice);
-                    delivered++;
-                } catch (RuntimeException e) {
-                    log.debug("蜂群消息板通知协调者失败 rootSession={}: {}", rootSessionId, e.getMessage());
-                }
-            }
+        if ("coordinator".equalsIgnoreCase(cleanSender) || !matchesCoordinatorMention(mentions)) return delivered;
+        CoordinatorBinding coordinator = coordinatorNotifiers.get(rootSessionId);
+        if (coordinator == null) return delivered;
+        try {
+            coordinator.getNotifier().accept(notice);
+            delivered++;
+        } catch (RuntimeException e) {
+            log.debug("蜂群消息板通知协调者失败 rootSession={}: {}", rootSessionId, e.getMessage());
         }
         return delivered;
     }
@@ -179,16 +175,14 @@ class SubagentServiceRegistry {
             List<ActiveWriter> active =
                 activeSharedWriters.computeIfAbsent(parentSessionId, ignored -> new ArrayList<>());
             for (ActiveWriter existing : active) {
-                if (existing.getAgentId().equals(agentId)) {
-                    continue;
-                }
-                if (ownedPaths.isEmpty() || existing.getOwnedPaths().isEmpty()
-                    || AgentScope.pathsMayOverlap(ownedPaths, existing.getOwnedPaths())) {
-                    String scopeHint = existing.getOwnedPaths().isEmpty() ? "整个工作区"
-                        : String.join("、", existing.getOwnedPaths());
-                    return "当前工作区已有非隔离写子代理 " + existing.getAgentId() + "（负责范围：" + scopeHint
-                        + "）正在运行；请等待其完成、改用 Git Worktree 隔离，或为并行写子代理指定互不重叠的 owned_paths。";
-                }
+                if (existing.getAgentId().equals(agentId)) continue;
+                boolean overlaps = ownedPaths.isEmpty() || existing.getOwnedPaths().isEmpty()
+                    || AgentScope.pathsMayOverlap(ownedPaths, existing.getOwnedPaths());
+                if (!overlaps) continue;
+                String scopeHint = existing.getOwnedPaths().isEmpty() ? "整个工作区"
+                    : String.join("、", existing.getOwnedPaths());
+                return "当前工作区已有非隔离写子代理 " + existing.getAgentId() + "（负责范围：" + scopeHint
+                    + "）正在运行；请等待其完成、改用 Git Worktree 隔离，或为并行写子代理指定互不重叠的 owned_paths。";
             }
             active.add(new ActiveWriter(agentId, ownedPaths));
             return null;
@@ -262,15 +256,12 @@ class SubagentServiceRegistry {
         }
         Map<String, String> candidates = new LinkedHashMap<>();
         for (LiveAgent live : liveAgents.values()) {
-            if (parentSessionId.equals(live.parentSessionId)) {
-                String state = live.completion.isDone() ? "done" : "running";
-                String label = live.displayName == null || live.displayName.isBlank()
-                    ? live.agentId + " [" + state + "]" : live.agentId + " (" + live.displayName + ", " + state + ")";
-                candidates.put(live.agentId, label);
-                if (candidates.size() >= 8) {
-                    break;
-                }
-            }
+            if (!parentSessionId.equals(live.parentSessionId)) continue;
+            String state = live.completion.isDone() ? "done" : "running";
+            String label = live.displayName == null || live.displayName.isBlank()
+                ? live.agentId + " [" + state + "]" : live.agentId + " (" + live.displayName + ", " + state + ")";
+            candidates.put(live.agentId, label);
+            if (candidates.size() >= 8) break;
         }
         List<SubagentRecord> stored = store.listByParentSession(parentSessionId);
         for (int i = stored.size() - 1; i >= 0 && candidates.size() < 8; i--) {
@@ -304,18 +295,22 @@ class SubagentServiceRegistry {
         List<LiveAgent> matches = new ArrayList<>();
         List<String> frontier = roots;
         while (!frontier.isEmpty()) {
-            List<String> next = new ArrayList<>();
-            for (LiveAgent agent : liveAgents.values()) {
-                if (agent.completion.isDone() || !visited.add(agent.agentId)
-                    || !frontier.contains(agent.parentSessionId)) {
-                    continue;
-                }
-                matches.add(agent);
-                next.add(agent.childSessionId);
-            }
-            frontier = next;
+            frontier = expandSubtreeLayer(frontier, visited, matches);
         }
         return matches;
+    }
+
+    private List<String> expandSubtreeLayer(List<String> frontier, Set<String> visited, List<LiveAgent> matches) {
+        List<String> next = new ArrayList<>();
+        for (LiveAgent agent : liveAgents.values()) {
+            if (agent.completion.isDone() || !visited.add(agent.agentId)
+                || !frontier.contains(agent.parentSessionId)) {
+                continue;
+            }
+            matches.add(agent);
+            next.add(agent.childSessionId);
+        }
+        return next;
     }
 
     private static void cancelLiveAgents(List<LiveAgent> agents, long waitMillis) {

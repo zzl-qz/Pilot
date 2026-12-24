@@ -152,57 +152,68 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
     private String renderOverview() {
         CoordinationSnapshot snap = coordination.snapshot(sessionId);
         StringBuilder out = new StringBuilder("同工作区并发会话协同态势：\n");
+        appendPeersSection(out, snap.sessions());
+        appendWorktreesSection(out);
+        appendClaimsSection(out, snap.claims());
+        appendOpenRequestsSection(out, snap.requests());
+        return out.toString().strip();
+    }
+
+    private void appendPeersSection(StringBuilder out, List<CoordinationSessionView> allSessions) {
         List<CoordinationSessionView> peers =
-            snap.sessions().stream().filter(s -> !sessionId.equals(s.sessionId())).toList();
+            allSessions.stream().filter(s -> !sessionId.equals(s.sessionId())).toList();
         if (peers.isEmpty()) {
             out.append("- 其他并发会话：无\n");
-        } else {
-            out.append("- 其他会话：\n");
-            for (CoordinationSessionView peer : peers) {
-                out.append("  - ").append(peer.title()).append("（").append(peer.sessionId()).append("）状态：")
-                    .append(peer.status()).append(peer.online() ? " [在线]" : "");
-                if (peer.workspace() != null && !peer.workspace().isBlank()) {
-                    out.append(" | 目录：").append(peer.workspace());
-                }
-                out.append('\n');
-            }
+            return;
         }
-        if (overview != null) {
-            try {
-                WorkspaceOverviewService.Overview ov = overview.overview(workspaceRoot.toString());
-                if (!ov.worktrees().isEmpty()) {
-                    out.append("- 活跃 Worktree：\n");
-                    for (WorkspaceOverviewService.WorktreeView wt : ov.worktrees()) {
-                        out.append("  - ").append(wt.worktreeBranch()).append("（owner=")
-                            .append(wt.sessionTitle().isBlank() ? wt.sessionId() : wt.sessionTitle()).append("，改动文件：")
-                            .append(wt.changedFiles()).append("）\n");
-                    }
-                }
-            } catch (RuntimeException e) {
-                log.debug("获取工作区 Worktree 概览失败，跳过该分段: {}", e.getMessage());
-            }
+        out.append("- 其他会话：\n");
+        for (CoordinationSessionView peer : peers) {
+            out.append("  - ").append(peer.title()).append("（").append(peer.sessionId()).append("）状态：")
+                .append(peer.status()).append(peer.online() ? " [在线]" : "");
+            if (peer.workspace() != null && !peer.workspace().isBlank()) out.append(" | 目录：").append(peer.workspace());
+            out.append('\n');
         }
-        if (snap.claims().isEmpty()) {
+    }
+
+    private void appendWorktreesSection(StringBuilder out) {
+        if (overview == null) return;
+        try {
+            WorkspaceOverviewService.Overview ov = overview.overview(workspaceRoot.toString());
+            if (ov.worktrees().isEmpty()) return;
+            out.append("- 活跃 Worktree：\n");
+            for (WorkspaceOverviewService.WorktreeView wt : ov.worktrees()) {
+                out.append("  - ").append(wt.worktreeBranch()).append("（owner=")
+                    .append(wt.sessionTitle().isBlank() ? wt.sessionId() : wt.sessionTitle()).append("，改动文件：")
+                    .append(wt.changedFiles()).append("）\n");
+            }
+        } catch (RuntimeException e) {
+            log.debug("获取工作区 Worktree 概览失败，跳过该分段: {}", e.getMessage());
+        }
+    }
+
+    private void appendClaimsSection(StringBuilder out, List<CoordinationClaim> claims) {
+        if (claims.isEmpty()) {
             out.append("- 当前路径占用：无\n");
-        } else {
-            out.append("- 当前路径占用：\n");
-            for (CoordinationClaim c : snap.claims()) {
-                out.append("  - [").append(c.id()).append("] ").append(displayPath(c.path())).append("（")
-                    .append(c.kind()).append("）← ")
-                    .append(sessionId.equals(c.sessionId()) ? "本会话" : sessionLabel(c.sessionId())).append('\n');
-            }
+            return;
         }
-        List<CoordinationRequest> openRequests = snap.requests().stream().filter(r -> r.status().open()).toList();
-        if (!openRequests.isEmpty()) {
-            out.append("- 待处理协作请求：\n");
-            for (CoordinationRequest req : openRequests) {
-                String dir = sessionId.equals(req.toSessionId()) ? "发给本会话" : "我方发出";
-                out.append("  - [").append(req.id()).append("]（").append(dir).append("）")
-                    .append(sessionLabel(req.fromSessionId())).append(" → ").append(sessionLabel(req.toSessionId()))
-                    .append("：").append(req.reason()).append('\n');
-            }
+        out.append("- 当前路径占用：\n");
+        for (CoordinationClaim c : claims) {
+            out.append("  - [").append(c.id()).append("] ").append(displayPath(c.path())).append("（")
+                .append(c.kind()).append("）← ")
+                .append(sessionId.equals(c.sessionId()) ? "本会话" : sessionLabel(c.sessionId())).append('\n');
         }
-        return out.toString().strip();
+    }
+
+    private void appendOpenRequestsSection(StringBuilder out, List<CoordinationRequest> requests) {
+        List<CoordinationRequest> openRequests = requests.stream().filter(r -> r.status().open()).toList();
+        if (openRequests.isEmpty()) return;
+        out.append("- 待处理协作请求：\n");
+        for (CoordinationRequest req : openRequests) {
+            String dir = sessionId.equals(req.toSessionId()) ? "发给本会话" : "我方发出";
+            out.append("  - [").append(req.id()).append("]（").append(dir).append("）")
+                .append(sessionLabel(req.fromSessionId())).append(" → ").append(sessionLabel(req.toSessionId()))
+                .append("：").append(req.reason()).append('\n');
+        }
     }
 
     private String handleClaim(Args args) {

@@ -97,15 +97,13 @@ final class SubagentPolicySupport {
             prompt = prompt + "\n你的负责可写范围（owned_paths）：" + String.join("、", plan.ownedPaths())
                 + "（可读全仓作参考，禁止修改范围外的文件，如需改公共文件请在结论中向父代理说明）。";
         }
-        if (swarmActive) {
-            String identity = plan.displayName() != null && !plan.displayName().isBlank()
-                && !plan.displayName().equalsIgnoreCase(plan.agentId())
-                    ? plan.agentId() + "（别名 " + plan.displayName() + "）" : plan.agentId();
-            prompt = prompt + "\n[蜂群消息板已启用] 先调用 swarm_board(action=\"status\") 查看共享契约与任务，并用 claim_task 认领子任务；"
-                + "遇阻塞或接口变更立即 post(..., content=\"@coordinator ...\")，无法继续时 release_task 释放，完成后务必调用 complete_task 汇报精炼验证结论；"
-                + "你的成员标识为 " + identity + "。";
-        }
-        return prompt;
+        if (!swarmActive) return prompt;
+        String identity = plan.displayName() != null && !plan.displayName().isBlank()
+            && !plan.displayName().equalsIgnoreCase(plan.agentId())
+                ? plan.agentId() + "（别名 " + plan.displayName() + "）" : plan.agentId();
+        return prompt + "\n[蜂群消息板已启用] 先调用 swarm_board(action=\"status\") 查看共享契约与任务，并用 claim_task 认领子任务；"
+            + "遇阻塞或接口变更立即 post(..., content=\"@coordinator ...\")，无法继续时 release_task 释放，完成后务必调用 complete_task 汇报精炼验证结论；"
+            + "你的成员标识为 " + identity + "。";
     }
 
     static boolean allowsE2eTool(AgentScope scope, String toolName) {
@@ -138,12 +136,9 @@ final class SubagentPolicySupport {
                 if (ToolNames.RUN_COMMAND.equals(call.name())) {
                     return checkCommandScope(base, scope, label, call, tool, callArgs);
                 }
-                if (ToolNames.MANAGE_SERVICE.equals(call.name())) {
-                    PermissionResult serviceDenied = checkManageServiceScope(scope, label, callArgs);
-                    if (serviceDenied != null) {
-                        return serviceDenied;
-                    }
-                }
+                PermissionResult serviceDenied = ToolNames.MANAGE_SERVICE.equals(call.name())
+                    ? checkManageServiceScope(scope, label, callArgs) : null;
+                if (serviceDenied != null) return serviceDenied;
                 if (!scope.writable() && !tool.readOnly(callArgs)) {
                     return PermissionResult.deny(label + " 为只读角色，禁止写操作 " + call.name());
                 }
@@ -169,17 +164,16 @@ final class SubagentPolicySupport {
             return PermissionResult.deny(label + " 为只读角色，禁止使用 manage_service");
         }
         String action = callArgs == null ? "" : SubagentSupport.text(callArgs.get("action")).toLowerCase(Locale.ROOT);
-        if ("start".equals(action)) {
-            String cmd = SubagentSupport.text(callArgs.get("command"));
-            if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
-                && !scope.allowsCommand(cmd)) {
-                return PermissionResult.deny(scope.commandHint(cmd));
-            }
-            String workdir = SubagentSupport.text(callArgs.get("workdir"));
-            if (!workdir.isEmpty() && (!scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty())
-                && !scope.allowsDirectory(workdir)) {
-                return PermissionResult.deny("目录 " + workdir + " 不在" + label + "允许范围内");
-            }
+        if (!"start".equals(action)) return null;
+        String cmd = SubagentSupport.text(callArgs.get("command"));
+        if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
+            && !scope.allowsCommand(cmd)) {
+            return PermissionResult.deny(scope.commandHint(cmd));
+        }
+        String workdir = SubagentSupport.text(callArgs.get("workdir"));
+        if (!workdir.isEmpty() && (!scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty())
+            && !scope.allowsDirectory(workdir)) {
+            return PermissionResult.deny("目录 " + workdir + " 不在" + label + "允许范围内");
         }
         return null;
     }

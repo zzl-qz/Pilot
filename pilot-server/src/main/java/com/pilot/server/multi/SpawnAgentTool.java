@@ -174,15 +174,11 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     @Override
     public boolean readOnly(Map<String, Object> args) {
         Args bound = bindPolicy(args);
-        if (bound == null) {
-            return true;
-        }
+        if (bound == null) return true;
         String resumeId = Copies.trimmed(bound.resumeAgentId());
-        if (!resumeId.isEmpty() && runtime != null && runtimeContext != null) {
-            String persistedMode = runtime.findMode(runtimeContext.parentSessionId(), resumeId);
-            if ("write".equals(persistedMode)) {
-                return false;
-            }
+        if (!resumeId.isEmpty() && runtime != null && runtimeContext != null
+            && "write".equals(runtime.findMode(runtimeContext.parentSessionId(), resumeId))) {
+            return false;
         }
         return !"write".equals(resolveMode(bound));
     }

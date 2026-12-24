@@ -42,18 +42,9 @@ class ProjectWorkspaceSupport {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "一个项目最多绑定 " + MAX_FOLDERS + " 个文件夹"));
         List<String> resolved = new ArrayList<>();
         for (String folder : raw) {
-            if (folder == null || folder.isBlank()) {
-                continue;
-            }
-            try {
-                Path path = workspaces.requireDirectory(folder);
-                String text = path.toString();
-                if (!resolved.contains(text)) {
-                    resolved.add(text);
-                }
-            } catch (IllegalArgumentException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-            }
+            if (folder == null || folder.isBlank()) continue;
+            String text = requireDirectoryText(folder);
+            if (!resolved.contains(text)) resolved.add(text);
         }
         return List.copyOf(resolved);
     }
@@ -61,28 +52,27 @@ class ProjectWorkspaceSupport {
     /** 读取仓库当前 HEAD 作为项目基线：直接读 .git/HEAD 与 ref 文件，避免建项目同步请求 fork git 进程。 */
     String readGitHead(String folder) {
         try {
-            Path root = Path.of(folder);
-            Path dotGit = root.resolve(".git");
-            // 绑定目录可能在仓库子目录内：向上逐层探测仓库根
-            for (int depth = 0; depth < GIT_SEARCH_MAX_DEPTH && !Files.isDirectory(dotGit); depth++) {
-                root = root.getParent();
-                if (root == null) {
-                    return null;
-                }
-                dotGit = root.resolve(".git");
-            }
-            if (!Files.isDirectory(dotGit)) {
-                return null;
-            }
+            Path dotGit = findGitDir(Path.of(folder));
+            if (dotGit == null) return null;
             String head = Files.readString(dotGit.resolve("HEAD"), StandardCharsets.UTF_8).strip();
-            if (!head.startsWith(GIT_REF_PREFIX)) {
-                return head.isEmpty() ? null : head;
-            }
+            if (!head.startsWith(GIT_REF_PREFIX)) return head.isEmpty() ? null : head;
             Path ref = dotGit.resolve(head.substring(GIT_REF_PREFIX.length()));
             return Files.isRegularFile(ref) ? Files.readString(ref, StandardCharsets.UTF_8).strip() : null;
         } catch (IOException | RuntimeException e) {
             return null;
         }
+    }
+
+    private static Path findGitDir(Path start) {
+        Path root = start;
+        Path dotGit = root.resolve(".git");
+        // 绑定目录可能在仓库子目录内：向上逐层探测仓库根
+        for (int depth = 0; depth < GIT_SEARCH_MAX_DEPTH && !Files.isDirectory(dotGit); depth++) {
+            root = root.getParent();
+            if (root == null) return null;
+            dotGit = root.resolve(".git");
+        }
+        return Files.isDirectory(dotGit) ? dotGit : null;
     }
 
     /** 读取指定根目录下的 AGENTS.md 预览内容；文件不存在时返回空文本。 */
@@ -127,6 +117,14 @@ class ProjectWorkspaceSupport {
         Checks.isTrue(!project.folders().isEmpty(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目还没有文件夹"));
         return project.folders().get(0);
+    }
+
+    private String requireDirectoryText(String folder) {
+        try {
+            return workspaces.requireDirectory(folder).toString();
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
     }
 
     private Path agentsFile(String folder) {

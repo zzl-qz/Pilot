@@ -86,18 +86,18 @@ public class ValidationLedger {
     @PostConstruct
     void reportPendingWrites() {
         try {
-            Path directory = dataDir.file("validation");
-            if (Files.isDirectory(directory)) {
-                try (var files = Files.list(directory)) {
-                    files.map(path -> path.getFileName().toString()).filter(name -> name.endsWith(".pending"))
-                        .map(name -> name.substring(0, name.length() - ".pending".length())).forEach(this::state);
-                }
-            }
-            if (sqlite != null) {
-                sqlite.pendingValidationSessions().forEach(this::state);
-            }
+            scanPendingDirectory(dataDir.file("validation"));
+            if (sqlite != null) sqlite.pendingValidationSessions().forEach(this::state);
         } catch (IOException | RuntimeException e) {
             storageHealth.markDegraded("validation", "读取待保存的校验证据失败：" + e.getMessage());
+        }
+    }
+
+    private void scanPendingDirectory(Path directory) throws IOException {
+        if (!Files.isDirectory(directory)) return;
+        try (var files = Files.list(directory)) {
+            files.map(path -> path.getFileName().toString()).filter(name -> name.endsWith(".pending"))
+                .map(name -> name.substring(0, name.length() - ".pending".length())).forEach(this::state);
         }
     }
 
@@ -165,14 +165,12 @@ public class ValidationLedger {
             return new Report(false, state.getIssue(), ValidationReason.STORAGE_DEGRADED, currentCandidateHash,
                 entries.isEmpty() ? null : entries.getLast(), entries);
         }
-        if (entries.isEmpty()) {
-            if (!hasVerifiableChanges) {
-                return new Report(false, "本轮没有需要校验的代码改动", ValidationReason.NO_CHANGES, "", null, List.of());
-            }
-            return new Report(false, "还没有任何校验证据", ValidationReason.NO_EVIDENCE, Copies.text(currentCandidateHash), null,
-                List.of());
+        if (!entries.isEmpty()) return evaluateEntry(entries.getLast(), currentCandidateHash, entries);
+        if (!hasVerifiableChanges) {
+            return new Report(false, "本轮没有需要校验的代码改动", ValidationReason.NO_CHANGES, "", null, List.of());
         }
-        return evaluateEntry(entries.getLast(), currentCandidateHash, entries);
+        return new Report(false, "还没有任何校验证据", ValidationReason.NO_EVIDENCE, Copies.text(currentCandidateHash), null,
+            List.of());
     }
 
     /** 核对指定的历史证据（如按单份交付成果匹配到的证据）是否仍覆盖当前产物 */
@@ -232,23 +230,27 @@ public class ValidationLedger {
     /** 清理早于截止时间且不属于活跃会话的过期证据文件 */
     public synchronized int purgeOlderThan(Instant cutoff, Set<String> activeSessions) {
         Path directory = dataDir.file("validation");
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
-            return 0;
-        }
-        int removed = 0;
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return 0;
         try (var files = Files.list(directory)) {
-            for (Path file : files.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
-                String name = file.getFileName().toString();
-                if (name.endsWith(".json")) {
-                    String id = name.substring(0, name.length() - ".json".length());
-                    if (!activeSessions.contains(id) && Files.getLastModifiedTime(file).toInstant().isBefore(cutoff)) {
-                        removed += deleteBySession(id);
-                    }
-                }
-            }
+            List<Path> candidates =
+                files.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList();
+            return purgeExpiredFiles(candidates, cutoff, activeSessions);
         } catch (IOException e) {
             storageHealth.markDegraded("validation", "清理过期证据失败：" + e.getMessage());
             log.warn("清理过期证据失败", e);
+            return 0;
+        }
+    }
+
+    private int purgeExpiredFiles(List<Path> candidates, Instant cutoff, Set<String> activeSessions)
+        throws IOException {
+        int removed = 0;
+        for (Path file : candidates) {
+            String name = file.getFileName().toString();
+            if (!name.endsWith(".json")) continue;
+            String id = name.substring(0, name.length() - ".json".length());
+            if (activeSessions.contains(id) || !Files.getLastModifiedTime(file).toInstant().isBefore(cutoff)) continue;
+            removed += deleteBySession(id);
         }
         return removed;
     }

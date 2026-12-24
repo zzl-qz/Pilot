@@ -63,14 +63,13 @@ final class BrowserSubagentRecording {
             if (meta.get("recording") instanceof Map<?, ?> rec) {
                 recPath = SubagentSupport.text(rec.get("path"));
             }
-            if (!recPath.isBlank()) {
-                recorder.record(new BrowserEvidenceRecord("ev_" + UUID.randomUUID().toString().substring(0, 12),
-                    sessionId, browserSessionId, runId, agentId, Instant.now(), "record", "ok",
-                    SubagentSupport.text(meta.get("url")), SubagentSupport.text(meta.get("title")), reply.text(), "",
-                    "", "", "", 0L, List.of(), meta.get("consoleErrors") instanceof Number n ? n.intValue() : 0,
-                    meta.get("failedRequests") instanceof Number n ? n.intValue() : 0, "", recPath, "",
-                    meta.get("pageErrors") instanceof Number p ? p.intValue() : 0, null, false, ""));
-            }
+            if (recPath.isBlank()) return;
+            recorder.record(new BrowserEvidenceRecord("ev_" + UUID.randomUUID().toString().substring(0, 12),
+                sessionId, browserSessionId, runId, agentId, Instant.now(), "record", "ok",
+                SubagentSupport.text(meta.get("url")), SubagentSupport.text(meta.get("title")), reply.text(), "",
+                "", "", "", 0L, List.of(), meta.get("consoleErrors") instanceof Number n ? n.intValue() : 0,
+                meta.get("failedRequests") instanceof Number n ? n.intValue() : 0, "", recPath, "",
+                meta.get("pageErrors") instanceof Number p ? p.intValue() : 0, null, false, ""));
         } catch (RuntimeException | IOException ignored) {
             // 录屏保存失败不影响子代理主结论交付
         }

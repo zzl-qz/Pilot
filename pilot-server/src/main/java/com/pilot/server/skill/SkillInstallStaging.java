@@ -65,16 +65,14 @@ final class SkillInstallStaging {
         Files.walkFileTree(base, Set.of(), MAX_SCAN_DEPTH, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                if (SKIPPED_DIRS.contains(dir.getFileName().toString())) {
-                    return FileVisitResult.SKIP_SUBTREE;
+                if (SKIPPED_DIRS.contains(dir.getFileName().toString())) return FileVisitResult.SKIP_SUBTREE;
+                if (!Files.isRegularFile(dir.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
+                    return FileVisitResult.CONTINUE;
                 }
-                if (Files.isRegularFile(dir.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
-                    found.add(dir);
-                    Checks.isTrue(found.size() <= MAX_CANDIDATES,
-                        () -> new IOException("来源超过 256 个技能，请使用具体技能目录链接"));
-                    return FileVisitResult.SKIP_SUBTREE;
-                }
-                return FileVisitResult.CONTINUE;
+                found.add(dir);
+                Checks.isTrue(found.size() <= MAX_CANDIDATES,
+                    () -> new IOException("来源超过 256 个技能，请使用具体技能目录链接"));
+                return FileVisitResult.SKIP_SUBTREE;
             }
         });
 
@@ -97,33 +95,37 @@ final class SkillInstallStaging {
         Path transaction = Files.createTempDirectory(root.getParent(), ".pilot-skill-install-");
         Path next = transaction.resolve(name);
         Path previous = transaction.resolve(".previous");
-        boolean retainedBackup = false;
+        boolean[] retainedBackup = {false};
         try {
             copyTree(from, next, "技能", skillMaxFiles, skillMaxBytes);
             Checks.isTrue(!SkillCatalog.installationCandidates(transaction).find(name).isEmpty(),
                 () -> new IOException("复制后的技能校验失败"));
 
             boolean hadPrevious = Files.exists(to, LinkOption.NOFOLLOW_LINKS);
-            if (hadPrevious) {
-                Files.move(to, previous);
-            }
-            try {
-                Files.move(next, to);
-            } catch (IOException failure) {
-                if (hadPrevious) {
-                    try {
-                        Files.move(previous, to);
-                    } catch (IOException recovery) {
-                        retainedBackup = true;
-                        throw new IOException("安装失败；旧版本保留在 " + previous + "，请恢复此目录", recovery);
-                    }
-                }
-                throw failure;
-            }
+            if (hadPrevious) Files.move(to, previous);
+            moveIntoPlace(next, to, previous, hadPrevious, retainedBackup);
         } finally {
-            if (!retainedBackup) {
-                deleteTreeQuietly(transaction);
-            }
+            if (!retainedBackup[0]) deleteTreeQuietly(transaction);
+        }
+    }
+
+    private static void moveIntoPlace(Path next, Path to, Path previous, boolean hadPrevious, boolean[] retainedBackup)
+        throws IOException {
+        try {
+            Files.move(next, to);
+        } catch (IOException failure) {
+            if (!hadPrevious) throw failure;
+            restoreBackupOrThrow(previous, to, retainedBackup);
+            throw failure;
+        }
+    }
+
+    private static void restoreBackupOrThrow(Path previous, Path to, boolean[] retainedBackup) throws IOException {
+        try {
+            Files.move(previous, to);
+        } catch (IOException recovery) {
+            retainedBackup[0] = true;
+            throw new IOException("安装失败；旧版本保留在 " + previous + "，请恢复此目录", recovery);
         }
     }
 

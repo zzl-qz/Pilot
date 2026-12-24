@@ -136,17 +136,16 @@ final class SubagentLiveState {
         boolean resolveApproval(String namespacedCallId, boolean approved, String reason) {
             ApprovalBroker broker = approvalBroker;
             boolean resolved = broker != null && broker.resolve(namespacedCallId, approved, reason);
-            if (!resolved) {
-                CompletableFuture<Boolean> tracked = pendingFutures.remove(namespacedCallId);
-                if (tracked != null && !tracked.isDone()) {
-                    resolved = tracked.complete(approved);
-                }
-            }
-            if (resolved) {
-                pendingFutures.remove(namespacedCallId);
-                removePendingApproval(namespacedCallId, approved ? ApprovalDecision.APPROVED : ApprovalDecision.DENIED);
-            }
-            return resolved;
+            if (!resolved) resolved = completeTrackedApproval(namespacedCallId, approved);
+            if (!resolved) return false;
+            pendingFutures.remove(namespacedCallId);
+            removePendingApproval(namespacedCallId, approved ? ApprovalDecision.APPROVED : ApprovalDecision.DENIED);
+            return true;
+        }
+
+        private boolean completeTrackedApproval(String namespacedCallId, boolean approved) {
+            CompletableFuture<Boolean> tracked = pendingFutures.remove(namespacedCallId);
+            return tracked != null && !tracked.isDone() && tracked.complete(approved);
         }
 
         void clearPendingApprovals(String reason) {
@@ -158,17 +157,18 @@ final class SubagentLiveState {
             ids.addAll(pendingFutures.keySet());
             ApprovalBroker broker = approvalBroker;
             for (String callId : ids) {
-                if (broker != null) {
-                    try {
-                        broker.resolve(callId, false, reason);
-                    } catch (RuntimeException e) {
-                        log.debug("清理子代理 {} 待审批项 {} 失败：{}", agentId, callId, e.getMessage());
-                    }
-                }
+                clearBrokerApproval(broker, callId, reason);
                 CompletableFuture<Boolean> tracked = pendingFutures.remove(callId);
-                if (tracked != null && !tracked.isDone()) {
-                    tracked.complete(false);
-                }
+                if (tracked != null && !tracked.isDone()) tracked.complete(false);
+            }
+        }
+
+        private void clearBrokerApproval(ApprovalBroker broker, String callId, String reason) {
+            if (broker == null) return;
+            try {
+                broker.resolve(callId, false, reason);
+            } catch (RuntimeException e) {
+                log.debug("清理子代理 {} 待审批项 {} 失败：{}", agentId, callId, e.getMessage());
             }
         }
 

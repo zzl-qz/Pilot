@@ -90,27 +90,27 @@ public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Ar
     private static String renderSnapshot(BoardSnapshot snapshot) {
         StringBuilder out = new StringBuilder();
         out.append("## 蜂群共享任务板（").append(snapshot.tasks().size()).append(" 项任务）\n");
-        if (snapshot.tasks().isEmpty()) {
-            out.append("- （暂无子任务）\n");
-        } else {
-            for (SwarmTask task : snapshot.tasks()) {
-                out.append("- [").append(task.status()).append("] ").append(task.id()).append("：").append(task.title());
-                if (!task.owner().isEmpty()) {
-                    out.append("（owner=").append(task.owner()).append("）");
-                }
-                if (!task.ownedPaths().isEmpty()) {
-                    out.append(" [paths: ").append(String.join(", ", task.ownedPaths())).append(']');
-                }
-                if (!task.summary().isEmpty()) {
-                    out.append(" — ").append(task.summary());
-                }
-                out.append('\n');
-            }
-        }
+        appendTasksSection(out, snapshot.tasks());
         out.append("\n## 最新消息（共 ").append(snapshot.messages().size()).append(" 条）\n");
         int start = Math.max(0, snapshot.messages().size() - 15);
         out.append(renderMessages(snapshot.messages().subList(start, snapshot.messages().size())));
         return out.toString().strip();
+    }
+
+    private static void appendTasksSection(StringBuilder out, List<SwarmTask> tasks) {
+        if (tasks.isEmpty()) {
+            out.append("- （暂无子任务）\n");
+            return;
+        }
+        for (SwarmTask task : tasks) {
+            out.append("- [").append(task.status()).append("] ").append(task.id()).append("：").append(task.title());
+            if (!task.owner().isEmpty()) out.append("（owner=").append(task.owner()).append("）");
+            if (!task.ownedPaths().isEmpty()) {
+                out.append(" [paths: ").append(String.join(", ", task.ownedPaths())).append(']');
+            }
+            if (!task.summary().isEmpty()) out.append(" — ").append(task.summary());
+            out.append('\n');
+        }
     }
 
     private static String renderMessages(List<SwarmMessage> messages) {

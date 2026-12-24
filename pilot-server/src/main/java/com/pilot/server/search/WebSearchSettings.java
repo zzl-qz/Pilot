@@ -187,22 +187,8 @@ public class WebSearchSettings implements SearchPreference {
         // 更新提供商端点、SearXNG 端点、开关与代理
         Map<WebSearchProvider, String> nextProviderEndpoints = new EnumMap<>(WebSearchProvider.class);
         nextProviderEndpoints.putAll(before.providerEndpoints());
-        String nextGenericEndpoint = before.apiEndpoint();
-        if (command.apiEndpoint() != null) {
-            String normalizedEndpoint = command.apiEndpoint().isBlank() ? ""
-                : WebSearchProperties.normalizeHttpEndpoint(command.apiEndpoint(), "apiEndpoint");
-            if (nextProvider.requiresApiKey()) {
-                if (normalizedEndpoint.isEmpty()) {
-                    nextProviderEndpoints.remove(nextProvider);
-                } else {
-                    nextProviderEndpoints.put(nextProvider, normalizedEndpoint);
-                }
-                writes.put(WebSearchSettingsResolver.providerEndpointSlot(nextProvider), normalizedEndpoint);
-            } else {
-                nextGenericEndpoint = normalizedEndpoint;
-                writes.put(WebSearchSettingsResolver.KEY_API_ENDPOINT, normalizedEndpoint);
-            }
-        }
+        String nextGenericEndpoint = applyEndpointUpdate(command.apiEndpoint(), nextProvider, before.apiEndpoint(),
+            nextProviderEndpoints, writes);
 
         String nextSearxngEndpoint = before.searxngEndpoint();
         if (command.searxngEndpoint() != null) {
@@ -230,20 +216,9 @@ public class WebSearchSettings implements SearchPreference {
         }
 
         // 出站目标发生跨源或代理重定向且未提供新密钥时清空旧密钥，避免向第三方泄漏凭据
-        String beforeEffectiveEndpoint = WebSearchSettingsResolver.effectiveEndpointFor(before, nextProvider);
-        String nextEffectiveEndpoint =
-            WebSearchSettingsResolver.effectiveEndpointFor(nextProvider, nextGenericEndpoint, nextProviderEndpoints);
-        boolean outboundTargetChanged = WebSearchSettingsResolver.isOutboundTargetChanged(nextProvider,
-            beforeEffectiveEndpoint, nextEffectiveEndpoint, before.searxngEndpoint(), nextSearxngEndpoint,
-            before.proxy(), nextProxy);
-        if (outboundTargetChanged && (command.apiKey() == null || command.apiKey().isBlank())
-            && !Boolean.TRUE.equals(command.clearApiKey())) {
-            nextGenericKey = "";
-            nextProviderKeys.remove(nextProvider);
-            writes.put(WebSearchSettingsResolver.KEY_API_KEY, "");
-            if (nextProvider.requiresApiKey()) {
-                writes.put(WebSearchSettingsResolver.providerKeySlot(nextProvider), "");
-            }
+        if (shouldResetKeysOnRedirect(before, command, nextProvider, nextGenericEndpoint, nextProviderEndpoints,
+            nextSearxngEndpoint, nextProxy)) {
+            nextGenericKey = clearProviderKeys(nextProvider, nextProviderKeys, writes);
         }
 
         if (!writes.isEmpty()) {
@@ -299,6 +274,42 @@ public class WebSearchSettings implements SearchPreference {
 
     public View view(LocalSearchRuntime.RuntimeStatus runtimeStatus, NativeSearchState nativeSearch) {
         return WebSearchSettingsResolver.buildView(current, defaults, runtimeStatus, nativeSearch);
+    }
+
+    private String applyEndpointUpdate(String rawEndpoint, WebSearchProvider nextProvider,
+        String currentGenericEndpoint, Map<WebSearchProvider, String> nextProviderEndpoints,
+        Map<String, String> writes) {
+        if (rawEndpoint == null) return currentGenericEndpoint;
+        String normalized = rawEndpoint.isBlank() ? ""
+            : WebSearchProperties.normalizeHttpEndpoint(rawEndpoint, "apiEndpoint");
+        if (!nextProvider.requiresApiKey()) {
+            writes.put(WebSearchSettingsResolver.KEY_API_ENDPOINT, normalized);
+            return normalized;
+        }
+        if (normalized.isEmpty()) nextProviderEndpoints.remove(nextProvider);
+        else nextProviderEndpoints.put(nextProvider, normalized);
+        writes.put(WebSearchSettingsResolver.providerEndpointSlot(nextProvider), normalized);
+        return currentGenericEndpoint;
+    }
+
+    private boolean shouldResetKeysOnRedirect(Snapshot before, UpdateCommand command, WebSearchProvider nextProvider,
+        String nextGenericEndpoint, Map<WebSearchProvider, String> nextProviderEndpoints, String nextSearxngEndpoint,
+        String nextProxy) {
+        if (command.apiKey() != null && !command.apiKey().isBlank()) return false;
+        if (Boolean.TRUE.equals(command.clearApiKey())) return false;
+        String beforeEffective = WebSearchSettingsResolver.effectiveEndpointFor(before, nextProvider);
+        String nextEffective =
+            WebSearchSettingsResolver.effectiveEndpointFor(nextProvider, nextGenericEndpoint, nextProviderEndpoints);
+        return WebSearchSettingsResolver.isOutboundTargetChanged(nextProvider, beforeEffective, nextEffective,
+            before.searxngEndpoint(), nextSearxngEndpoint, before.proxy(), nextProxy);
+    }
+
+    private String clearProviderKeys(WebSearchProvider nextProvider, Map<WebSearchProvider, String> nextProviderKeys,
+        Map<String, String> writes) {
+        nextProviderKeys.remove(nextProvider);
+        writes.put(WebSearchSettingsResolver.KEY_API_KEY, "");
+        if (nextProvider.requiresApiKey()) writes.put(WebSearchSettingsResolver.providerKeySlot(nextProvider), "");
+        return "";
     }
 
     private InetSocketAddress currentProxyAddress() {

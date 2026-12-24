@@ -84,14 +84,11 @@ class SubagentServiceLifecycle {
         }
 
         String agentName = SubagentSupport.text(req.agent());
-        AgentProfile profile = null;
-        if (!agentName.isEmpty()) {
-            profile = ctx.profiles().find(agentName).orElse(null);
-            if (profile == null) {
-                String available = ctx.profiles().nameListText();
-                return ToolResult
-                    .text("ERROR: 引用的代理 " + agentName + " 不存在（可用：" + (available.isEmpty() ? "无" : available) + "）");
-            }
+        AgentProfile profile = agentName.isEmpty() ? null : ctx.profiles().find(agentName).orElse(null);
+        if (!agentName.isEmpty() && profile == null) {
+            String available = ctx.profiles().nameListText();
+            return ToolResult
+                .text("ERROR: 引用的代理 " + agentName + " 不存在（可用：" + (available.isEmpty() ? "无" : available) + "）");
         }
 
         String explicitMode = SubagentSupport.text(req.mode()).toLowerCase(Locale.ROOT);
@@ -170,21 +167,8 @@ class SubagentServiceLifecycle {
         if (message.isEmpty()) {
             return ToolResult.text("ERROR: message 不能为空");
         }
-        LiveAgent live = registry.findLive(agentId);
-        if (live != null && live.parentSessionId.equals(ctx.parentSessionId())) {
-            // 投递与循环收口抢同一把锁：成功则必被本轮消费，否则等待落盘后转入持久化恢复分支
-            if (!live.completion.isDone() && live.offerSteering(Message.user(message))) {
-                if (!wait) {
-                    return ToolResult.text("已向运行中的子代理 " + agentId + " 发送实时纠偏消息，将在下一步生效。可继续推进或调用 wait_agents 等待结果。");
-                }
-                SubagentOutcome outcome = awaitOne(live, ctx.parentCancelled(), 300);
-                if (outcome == null) {
-                    return ToolResult.text("ERROR: 等待子代理 " + agentId + " 响应超时或父运行已取消。");
-                }
-                return outcome.toolResult();
-            }
-            awaitQuietly(live, 30_000L);
-        }
+        ToolResult steered = trySteerLiveAgent(ctx, agentId, message, wait);
+        if (steered != null) return steered;
 
         SubagentRecord existing = store.find(agentId).orElse(null);
         if (existing == null || !existing.parentSessionId().equals(ctx.parentSessionId())) {
@@ -238,28 +222,50 @@ class SubagentServiceLifecycle {
 
         LiveAgent live = registry.findLive(agentId);
         boolean wasRunning = live != null && !live.completion.isDone();
-        if (live != null) {
-            live.cancel();
-            awaitQuietly(live, 5_000L);
-            if (!live.completion.isDone()) {
-                return ToolResult.text("已请求中止子代理 " + agentId + "，仍在等待执行退出。独立工作区已保留，退出后可再次清理。");
-            }
+        if (!stopLiveIfPresent(live)) {
+            return ToolResult.text("已请求中止子代理 " + agentId + "，仍在等待执行退出。独立工作区已保留，退出后可再次清理。");
         }
         record = store.find(agentId).orElse(record);
 
         String worktreeNote = worktrees.closeWorktree(record, discardWorktree);
-        if ("running".equals(record.status())) {
-            SubagentRecord stopped = record.withFinished("stopped", "CANCELLED",
-                record.summary().isBlank() ? "子代理已手动中止。" : record.summary(), record.changedFiles(), record.checks(),
-                record.workspace(), record.worktreePath(), record.worktreeBranch());
-            store.save(stopped);
-            SwarmBoardService swarmBoard = swarmBoardProvider.get();
-            if (swarmBoard != null) {
-                swarmBoard.releaseOwnedTasks(parentSessionId, agentId, "子代理 " + agentId + " 已手动关闭，任务已自动释放回 open");
-            }
-        }
+        markStoppedIfRunning(parentSessionId, agentId, record);
         String prefix = wasRunning ? "已中止运行中的子代理 " + agentId : "已关闭子代理 " + agentId;
         return ToolResult.text(worktreeNote.isEmpty() ? prefix + "。" : prefix + "。" + worktreeNote);
+    }
+
+    private ToolResult trySteerLiveAgent(RunContext ctx, String agentId, String message, boolean wait) {
+        LiveAgent live = registry.findLive(agentId);
+        if (live == null || !live.parentSessionId.equals(ctx.parentSessionId())) return null;
+        // 投递与循环收口抢同一把锁：成功则必被本轮消费，否则等待落盘后转入持久化恢复分支
+        if (live.completion.isDone() || !live.offerSteering(Message.user(message))) {
+            awaitQuietly(live, 30_000L);
+            return null;
+        }
+        if (!wait) {
+            return ToolResult.text("已向运行中的子代理 " + agentId + " 发送实时纠偏消息，将在下一步生效。可继续推进或调用 wait_agents 等待结果。");
+        }
+        SubagentOutcome outcome = awaitOne(live, ctx.parentCancelled(), 300);
+        if (outcome == null) return ToolResult.text("ERROR: 等待子代理 " + agentId + " 响应超时或父运行已取消。");
+        return outcome.toolResult();
+    }
+
+    private static boolean stopLiveIfPresent(LiveAgent live) {
+        if (live == null) return true;
+        live.cancel();
+        awaitQuietly(live, 5_000L);
+        return live.completion.isDone();
+    }
+
+    private void markStoppedIfRunning(String parentSessionId, String agentId, SubagentRecord record) {
+        if (!"running".equals(record.status())) return;
+        SubagentRecord stopped = record.withFinished("stopped", "CANCELLED",
+            record.summary().isBlank() ? "子代理已手动中止。" : record.summary(), record.changedFiles(), record.checks(),
+            record.workspace(), record.worktreePath(), record.worktreeBranch());
+        store.save(stopped);
+        SwarmBoardService swarmBoard = swarmBoardProvider.get();
+        if (swarmBoard != null) {
+            swarmBoard.releaseOwnedTasks(parentSessionId, agentId, "子代理 " + agentId + " 已手动关闭，任务已自动释放回 open");
+        }
     }
 
     /** 删除父会话时联动中止并清理全部直接与嵌套子代理元数据。 */
@@ -311,12 +317,9 @@ class SubagentServiceLifecycle {
         String title =
             displayName != null && !displayName.isBlank() ? "子代理 · " + displayName : "子代理 · " + abbreviate(task, 24);
         Session child = sessions.createSession(title, childWorkspace, parentProjectId, false, ctx.parentSessionId());
-        if (inheritParentHistory && conversations != null) {
-            List<Message> parentMessages = ctx.parentHistory().get();
-            if (parentMessages != null && !parentMessages.isEmpty()) {
-                conversations.save(child.id(), parentMessages);
-            }
-        }
+        if (!inheritParentHistory || conversations == null) return child.id();
+        List<Message> parentMessages = ctx.parentHistory().get();
+        if (parentMessages != null && !parentMessages.isEmpty()) conversations.save(child.id(), parentMessages);
         return child.id();
     }
 

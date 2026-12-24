@@ -43,11 +43,10 @@ public class PermissionSettings {
         PermissionMode current = mode.get();
         PermissionMode effective = current == null ? PermissionMode.AUTO : current;
         // 仅在档位变化时提示一次，避免热路径刷屏
-        if (effective != lastReported.getAndSet(effective)) {
-            log.info("权限档位生效值: {}", effective);
-            if (effective == PermissionMode.READ_ONLY) {
-                log.warn("READ_ONLY 下写入与命令都会被拒绝，实现类任务无法完成；请在界面切换到「完全放行」。");
-            }
+        if (effective == lastReported.getAndSet(effective)) return effective;
+        log.info("权限档位生效值: {}", effective);
+        if (effective == PermissionMode.READ_ONLY) {
+            log.warn("READ_ONLY 下写入与命令都会被拒绝，实现类任务无法完成；请在界面切换到「完全放行」。");
         }
         return effective;
     }

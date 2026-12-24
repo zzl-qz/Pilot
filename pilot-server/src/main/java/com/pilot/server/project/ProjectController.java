@@ -122,14 +122,10 @@ public class ProjectController {
 
         // 1. 解析待更新的安全预设，未携带的字段维持原值
         String nextMode = existing.permissionMode();
+        if (replacePreset || request.permissionMode() != null) nextMode = normalizePermissionMode(request.permissionMode());
         SandboxMode nextSandbox = existing.sandboxMode();
-        if (hasPreset) {
-            if (replacePreset || request.permissionMode() != null) {
-                nextMode = normalizePermissionMode(request.permissionMode());
-            }
-            if (replacePreset || request.sandboxEnabled() != null || request.sandboxMode() != null) {
-                nextSandbox = sandboxMode(request.sandboxMode(), request.sandboxEnabled());
-            }
+        if (replacePreset || request.sandboxEnabled() != null || request.sandboxMode() != null) {
+            nextSandbox = sandboxMode(request.sandboxMode(), request.sandboxEnabled());
         }
 
         // 2. 按需落库新名称与安全预设

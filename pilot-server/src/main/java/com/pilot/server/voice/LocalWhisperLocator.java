@@ -63,14 +63,7 @@ class LocalWhisperLocator {
 
     static List<Path> defaultSearchDirs() {
         Set<Path> dirs = new LinkedHashSet<>();
-        String envPath = System.getenv("PATH");
-        if (envPath != null && !envPath.isBlank()) {
-            for (String entry : PATH_SEPARATOR.split(envPath)) {
-                if (!entry.isBlank()) {
-                    dirs.add(Path.of(entry.strip()));
-                }
-            }
-        }
+        addPathEntries(dirs, System.getenv("PATH"));
         if (HostOs.isWindows()) {
             addWindowsWhisperDirs(dirs);
         } else {
@@ -152,18 +145,27 @@ class LocalWhisperLocator {
         }
     }
 
+    private static void addPathEntries(Set<Path> dirs, String envPath) {
+        if (envPath == null || envPath.isBlank()) return;
+        for (String entry : PATH_SEPARATOR.split(envPath)) {
+            if (!entry.isBlank()) dirs.add(Path.of(entry.strip()));
+        }
+    }
+
     private static Path findOnDirs(List<Path> dirs, String name) {
         List<String> candidates = executableVariants(name);
         for (Path dir : dirs) {
-            if (dir == null || !Files.isDirectory(dir)) {
-                continue;
-            }
-            for (String candidate : candidates) {
-                Path path = dir.resolve(candidate).toAbsolutePath().normalize();
-                if (isUsableExecutable(path)) {
-                    return path;
-                }
-            }
+            if (dir == null || !Files.isDirectory(dir)) continue;
+            Path found = findVariantInDir(dir, candidates);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static Path findVariantInDir(Path dir, List<String> candidates) {
+        for (String candidate : candidates) {
+            Path path = dir.resolve(candidate).toAbsolutePath().normalize();
+            if (isUsableExecutable(path)) return path;
         }
         return null;
     }
@@ -204,28 +206,28 @@ class LocalWhisperLocator {
             return Files.isRegularFile(path) ? path.toString() : "";
         }
         for (Path dir : modelSearchDirs) {
-            if (dir == null || !Files.isDirectory(dir)) {
-                continue;
-            }
-            for (String preferred : PREFERRED_GGML_MODELS) {
-                Path candidate = dir.resolve(preferred).toAbsolutePath().normalize();
-                if (Files.isRegularFile(candidate)) {
-                    return candidate.toString();
-                }
-            }
-            try (Stream<Path> entries = Files.list(dir)) {
-                Path any = entries.filter(Files::isRegularFile).filter(p -> {
-                    String lower = p.getFileName().toString().toLowerCase(Locale.ROOT);
-                    return lower.startsWith("ggml-") && lower.endsWith(".bin");
-                }).findFirst().orElse(null);
-                if (any != null) {
-                    return any.toAbsolutePath().normalize().toString();
-                }
-            } catch (IOException e) {
-                log.debug("扫描本地 Whisper 模型目录失败 {}: {}", dir, e.getMessage());
-            }
+            if (dir == null || !Files.isDirectory(dir)) continue;
+            String found = findGgmlModelInDir(dir);
+            if (!found.isEmpty()) return found;
         }
         return "";
+    }
+
+    private static String findGgmlModelInDir(Path dir) {
+        for (String preferred : PREFERRED_GGML_MODELS) {
+            Path candidate = dir.resolve(preferred).toAbsolutePath().normalize();
+            if (Files.isRegularFile(candidate)) return candidate.toString();
+        }
+        try (Stream<Path> entries = Files.list(dir)) {
+            Path any = entries.filter(Files::isRegularFile).filter(p -> {
+                String lower = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                return lower.startsWith("ggml-") && lower.endsWith(".bin");
+            }).findFirst().orElse(null);
+            return any == null ? "" : any.toAbsolutePath().normalize().toString();
+        } catch (IOException e) {
+            log.debug("扫描本地 Whisper 模型目录失败 {}: {}", dir, e.getMessage());
+            return "";
+        }
     }
 
     private String resolveOpenAiModel() {

@@ -110,18 +110,7 @@ class SubagentServiceSettlement {
         state.setFinalSummary(reason);
         state.setFinalChanged(state.getArtifacts().changedPaths());
         state.setFinalChecks(state.getArtifacts().checks());
-        String worktreeNote = "";
-        if (plan.worktreePath() != null) {
-            registry.cancelDescendants(plan.childSessionId());
-            stopManagedServices(state);
-            try {
-                WorktreeFinalization wtFinal = worktrees.finalizeAfterRun(ctx, runSession, plan, state.getFinalChanged());
-                state.applyWorktree(ctx, wtFinal);
-                worktreeNote = wtFinal.getNote();
-            } catch (RuntimeException cleanupError) {
-                log.debug("异常退出后收口 Worktree 失败 {}", plan.worktreePath(), cleanupError);
-            }
-        }
+        String worktreeNote = finalizeWorktreeOnFailure(ctx, runSession, plan, state);
         boolean isolatedWorktree = plan.worktreePath() != null;
         List<String> parentChanged = isolatedWorktree ? List.of() : state.getFinalChanged();
         String report = "ERROR: " + reason
@@ -163,15 +152,29 @@ class SubagentServiceSettlement {
         hooks.fireStopHook(ctx, runSession, plan, live, state.toStopHookSummary());
         live.completion.complete(state.toOutcome());
         registry.removeLive(plan.agentId(), live);
-        if (plan.background() && ctx.nesting().parentNotifier() != null) {
-            try {
-                ctx.nesting().parentNotifier()
-                    .accept(buildBackgroundCompletionNotice(plan, ctx.nesting().depth() + 1, state.getFinalStatus(),
-                        state.getFinalSummary(), state.getFinalChanged(), state.getFinalChecks(),
-                        state.getFinalWorktreeBranch()));
-            } catch (RuntimeException notifyError) {
-                log.debug("后台子代理 {} 完成通知父代理跳过: {}", plan.agentId(), notifyError.getMessage());
-            }
+        if (!plan.background() || ctx.nesting().parentNotifier() == null) return;
+        try {
+            ctx.nesting().parentNotifier()
+                .accept(buildBackgroundCompletionNotice(plan, ctx.nesting().depth() + 1, state.getFinalStatus(),
+                    state.getFinalSummary(), state.getFinalChanged(), state.getFinalChecks(),
+                    state.getFinalWorktreeBranch()));
+        } catch (RuntimeException notifyError) {
+            log.debug("后台子代理 {} 完成通知父代理跳过: {}", plan.agentId(), notifyError.getMessage());
+        }
+    }
+
+    private String finalizeWorktreeOnFailure(RunContext ctx, RunSession runSession, ExecutionPlan plan,
+        ExecutionState state) {
+        if (plan.worktreePath() == null) return "";
+        registry.cancelDescendants(plan.childSessionId());
+        stopManagedServices(state);
+        try {
+            WorktreeFinalization wtFinal = worktrees.finalizeAfterRun(ctx, runSession, plan, state.getFinalChanged());
+            state.applyWorktree(ctx, wtFinal);
+            return wtFinal.getNote();
+        } catch (RuntimeException cleanupError) {
+            log.debug("异常退出后收口 Worktree 失败 {}", plan.worktreePath(), cleanupError);
+            return "";
         }
     }
 

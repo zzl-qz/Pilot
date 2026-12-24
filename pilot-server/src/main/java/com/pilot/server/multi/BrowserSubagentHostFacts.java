@@ -192,16 +192,14 @@ final class BrowserSubagentHostFacts {
                 kept.add(att);
                 continue;
             }
-            if (keepImage[j]) {
-                kept.add(att);
-                if (imgIndex < msg.imagePositions().size()) {
-                    keptPositions.add(msg.imagePositions().get(imgIndex));
-                }
-            } else {
+            int currentImg = imgIndex++;
+            if (!keepImage[j]) {
                 String pathPart = att.path().isBlank() ? "" : " (" + att.path() + ")";
                 droppedNotes.add("[已省略历史截图: " + att.name() + pathPart + "]");
+                continue;
             }
-            imgIndex++;
+            kept.add(att);
+            if (currentImg < msg.imagePositions().size()) keptPositions.add(msg.imagePositions().get(currentImg));
         }
         if (droppedNotes.isEmpty()) {
             return new TrimmedMessage(msg, budget);

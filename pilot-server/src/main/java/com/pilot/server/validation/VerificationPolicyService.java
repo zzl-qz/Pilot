@@ -204,55 +204,33 @@ public class VerificationPolicyService {
         }
 
         // 解析 completion 完成门槛配置
-        String requirement = "all";
-        boolean allowOverride = false;
-        Object completion = root.get("completion");
-        if (completion != null) {
-            if (!(completion instanceof Map<?, ?> map)) {
-                return Parsed.error("completion 必须是字段映射");
-            }
-            Object require = map.get("require");
-            if (require != null) {
-                String value = String.valueOf(require).strip().toLowerCase(Locale.ROOT);
-                if (!"all".equals(value) && !"any".equals(value)) {
-                    return Parsed.error("completion.require 只接受 all / any");
-                }
-                requirement = value;
-            }
-            Object override = map.get("allowOverride");
-            if (override != null) {
-                if (!(override instanceof Boolean flag)) {
-                    return Parsed.error("completion.allowOverride 必须是布尔值");
-                }
-                allowOverride = flag;
-            }
+        return parseCompletion(root.get("completion"), rules);
+    }
+
+    private Parsed parseCompletion(Object completion, List<Rule> rules) {
+        if (completion == null) return new Parsed(List.copyOf(rules), "all", false, "");
+        if (!(completion instanceof Map<?, ?> map)) return Parsed.error("completion 必须是字段映射");
+        String requirement = parseRequirement(map.get("require"));
+        if (requirement == null) return Parsed.error("completion.require 只接受 all / any");
+        Object override = map.get("allowOverride");
+        if (override != null && !(override instanceof Boolean)) {
+            return Parsed.error("completion.allowOverride 必须是布尔值");
         }
-        return new Parsed(List.copyOf(rules), requirement, allowOverride, "");
+        return new Parsed(List.copyOf(rules), requirement, Boolean.TRUE.equals(override), "");
+    }
+
+    private static String parseRequirement(Object require) {
+        if (require == null) return "all";
+        String value = String.valueOf(require).strip().toLowerCase(Locale.ROOT);
+        return "all".equals(value) || "any".equals(value) ? value : null;
     }
 
     private String parseChecks(Object checks, List<Rule> rules) {
-        if (checks == null) {
-            return "";
-        }
-        if (checks instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                String pattern = String.valueOf(entry.getKey()).strip();
-                if (pattern.isEmpty()) {
-                    return "checks 的路径模式不能为空";
-                }
-                List<String> commands = commands(entry.getValue());
-                if (commands.isEmpty()) {
-                    return "checks." + pattern + " 至少需要一条命令";
-                }
-                rules.add(new Rule(pattern, commands));
-            }
-            return "";
-        }
+        if (checks == null) return "";
+        if (checks instanceof Map<?, ?> map) return parseChecksMap(map, rules);
         if (checks instanceof List<?> list) {
             List<String> commands = commands(list);
-            if (commands.isEmpty()) {
-                return "checks 列表不能为空";
-            }
+            if (commands.isEmpty()) return "checks 列表不能为空";
             rules.add(new Rule("**", commands));
             return "";
         }
@@ -263,32 +241,33 @@ public class VerificationPolicyService {
         return "checks 必须是路径到命令的映射，或命令列表";
     }
 
+    private String parseChecksMap(Map<?, ?> map, List<Rule> rules) {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String pattern = String.valueOf(entry.getKey()).strip();
+            if (pattern.isEmpty()) return "checks 的路径模式不能为空";
+            List<String> commands = commands(entry.getValue());
+            if (commands.isEmpty()) return "checks." + pattern + " 至少需要一条命令";
+            rules.add(new Rule(pattern, commands));
+        }
+        return "";
+    }
+
     private static String addRule(List<Rule> rules, String pattern, List<String> commands) {
         rules.add(new Rule(pattern, commands));
         return "";
     }
 
     private static List<String> commands(Object value) {
-        if (value == null) {
-            return List.of();
+        if (value == null) return List.of();
+        if (value instanceof String text) return text.isBlank() ? List.of() : List.of(text.strip());
+        if (!(value instanceof List<?> list)) return List.of();
+        List<String> result = new ArrayList<>();
+        for (Object item : list) {
+            if (item == null) continue;
+            String command = String.valueOf(item).strip();
+            if (!command.isEmpty()) result.add(command);
         }
-        if (value instanceof String text) {
-            return text.isBlank() ? List.of() : List.of(text.strip());
-        }
-        if (value instanceof List<?> list) {
-            List<String> result = new ArrayList<>();
-            for (Object item : list) {
-                if (item == null) {
-                    continue;
-                }
-                String command = String.valueOf(item).strip();
-                if (!command.isEmpty()) {
-                    result.add(command);
-                }
-            }
-            return List.copyOf(result);
-        }
-        return List.of();
+        return List.copyOf(result);
     }
 
     private static List<String> normalizePaths(List<String> files) {
@@ -330,17 +309,7 @@ public class VerificationPolicyService {
         for (int index = 0; index < glob.length(); index++) {
             char character = glob.charAt(index);
             if (character == '*') {
-                if (index + 1 < glob.length() && glob.charAt(index + 1) == '*') {
-                    index++;
-                    if (index + 1 < glob.length() && glob.charAt(index + 1) == '/') {
-                        index++;
-                        regex.append("(?:.*/)?");
-                    } else {
-                        regex.append(".*");
-                    }
-                } else {
-                    regex.append("[^/]*");
-                }
+                index = appendGlobStar(glob, index, regex);
             } else if (character == '?') {
                 regex.append("[^/]");
             } else {
@@ -349,6 +318,20 @@ public class VerificationPolicyService {
         }
         regex.append('$');
         return target.matches(regex.toString());
+    }
+
+    private static int appendGlobStar(String glob, int index, StringBuilder regex) {
+        if (index + 1 >= glob.length() || glob.charAt(index + 1) != '*') {
+            regex.append("[^/]*");
+            return index;
+        }
+        int next = index + 1;
+        if (next + 1 < glob.length() && glob.charAt(next + 1) == '/') {
+            regex.append("(?:.*/)?");
+            return next + 1;
+        }
+        regex.append(".*");
+        return next;
     }
 
     private static String relative(Path root, Path file) {

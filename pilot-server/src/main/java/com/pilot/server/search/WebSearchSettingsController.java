@@ -75,13 +75,7 @@ public class WebSearchSettingsController {
             : request.query().strip();
         WebSearchSettings.UpdateCommand overrides = request == null ? null : request.toOverrides();
         WebSearchConfig config = settings.probeConfig(overrides, WebSearchConfig.PublicSources.DEFAULT);
-        if (config.provider() == WebSearchProvider.SEARXNG
-            || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty())) {
-            LocalSearchRuntime runtime = runtimeProvider.getIfAvailable();
-            if (runtime != null) {
-                runtime.ensureStarted();
-            }
-        }
+        ensureLocalRuntimeStartedIfNeeded(config);
 
         HttpClient tempClient =
             request != null && request.proxy() != null ? settings.createTemporaryClientIfNeeded(request.proxy()) : null;
@@ -111,6 +105,14 @@ public class WebSearchSettingsController {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前未加载本机搜索运行时"));
         LocalSearchRuntime.RuntimeStatus status = runtime.restart();
         return settings.view(status, nativeSearchState());
+    }
+
+    private void ensureLocalRuntimeStartedIfNeeded(WebSearchConfig config) {
+        boolean needsLocal = config.provider() == WebSearchProvider.SEARXNG
+            || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty());
+        if (!needsLocal) return;
+        LocalSearchRuntime runtime = runtimeProvider.getIfAvailable();
+        if (runtime != null) runtime.ensureStarted();
     }
 
     private WebSearchSettings.View currentView() {

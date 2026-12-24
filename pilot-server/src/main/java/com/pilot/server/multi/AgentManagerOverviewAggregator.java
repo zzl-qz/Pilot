@@ -152,29 +152,35 @@ class AgentManagerOverviewAggregator {
         }
 
         for (Session session : eligible) {
-            int active = 0;
-            for (SubagentSummary sub : listSubagentsSafely(service, session.id())) {
-                if (sub.live() || "running".equals(sub.status())) {
-                    active++;
-                }
-                if (sub.childSessionId() != null && !sub.childSessionId().isBlank()) {
-                    childToOwner.put(sub.childSessionId(), new SubagentOwner(session.id(), sub.agentId()));
-                }
-                for (PendingSubagentApproval item : sub.pendingApprovals()) {
-                    PermissionTier tier = resolveTier(item.safetyTier(), item.toolName(), null);
-                    String note = Copies.trimmed(item.reversibilityNote());
-                    subApprovals.putIfAbsent(item.callId(),
-                        new PendingApprovalItem(item.callId(), session.id(),
-                            titles.getOrDefault(session.id(), session.title()), sub.agentId(), item.toolName(),
-                            item.argsSummary(), tier.name(), note.isEmpty() ? tier.reversibilityNote() : note,
-                            parseInstantOrNow(item.requestedAt())));
-                }
-            }
-            if (active > 0) {
-                activeCounts.put(session.id(), active);
-            }
+            int active = scanSessionSubagents(service, session, titles, childToOwner, subApprovals);
+            if (active > 0) activeCounts.put(session.id(), active);
         }
         return new SubagentScan(activeCounts, childToOwner, subApprovals);
+    }
+
+    private int scanSessionSubagents(SubagentService service, Session session, Map<String, String> titles,
+        Map<String, SubagentOwner> childToOwner, Map<String, PendingApprovalItem> subApprovals) {
+        int active = 0;
+        for (SubagentSummary sub : listSubagentsSafely(service, session.id())) {
+            if (sub.live() || "running".equals(sub.status())) active++;
+            if (sub.childSessionId() != null && !sub.childSessionId().isBlank()) {
+                childToOwner.put(sub.childSessionId(), new SubagentOwner(session.id(), sub.agentId()));
+            }
+            collectSubagentApprovals(session, sub, titles, subApprovals);
+        }
+        return active;
+    }
+
+    private static void collectSubagentApprovals(Session session, SubagentSummary sub, Map<String, String> titles,
+        Map<String, PendingApprovalItem> subApprovals) {
+        for (PendingSubagentApproval item : sub.pendingApprovals()) {
+            PermissionTier tier = resolveTier(item.safetyTier(), item.toolName(), null);
+            String note = Copies.trimmed(item.reversibilityNote());
+            subApprovals.putIfAbsent(item.callId(),
+                new PendingApprovalItem(item.callId(), session.id(), titles.getOrDefault(session.id(), session.title()),
+                    sub.agentId(), item.toolName(), item.argsSummary(), tier.name(),
+                    note.isEmpty() ? tier.reversibilityNote() : note, parseInstantOrNow(item.requestedAt())));
+        }
     }
 
     private List<PendingApprovalItem> collectPendingApprovals(SubagentScan scan, Map<String, String> titles,

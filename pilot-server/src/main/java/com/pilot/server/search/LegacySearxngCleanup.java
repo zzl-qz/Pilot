@@ -166,25 +166,27 @@ class LegacySearxngCleanup {
     private static List<ProcessRecord> operatingSystemProcesses() {
         List<ProcessRecord> processes = new ArrayList<>();
         for (String line : captureOperatingSystemProcesses().split("\\R")) {
-            String trimmed = line.replace("\uFEFF", "").stripLeading();
-            int end = 0;
-            while (end < trimmed.length() && Character.isDigit(trimmed.charAt(end))) {
-                end++;
-            }
-            if (end == 0 || end == trimmed.length()) {
-                continue;
-            }
-            try {
-                long pid = Long.parseLong(trimmed.substring(0, end));
-                String command = trimmed.substring(end).strip();
-                if (!command.isEmpty()) {
-                    processes.add(new ProcessRecord(pid, command));
-                }
-            } catch (NumberFormatException ignored) {
-                // 非进程行（标题、空行或系统报错）直接跳过
-            }
+            ProcessRecord record = parseProcessRecord(line);
+            if (record != null) processes.add(record);
         }
         return processes;
+    }
+
+    private static ProcessRecord parseProcessRecord(String line) {
+        String trimmed = line.replace("\uFEFF", "").stripLeading();
+        int end = 0;
+        while (end < trimmed.length() && Character.isDigit(trimmed.charAt(end))) {
+            end++;
+        }
+        if (end == 0 || end == trimmed.length()) return null;
+        String command = trimmed.substring(end).strip();
+        if (command.isEmpty()) return null;
+        try {
+            return new ProcessRecord(Long.parseLong(trimmed.substring(0, end)), command);
+        } catch (NumberFormatException ignored) {
+            // 非进程行（标题、空行或系统报错）直接跳过
+            return null;
+        }
     }
 
     /** 判断命令行是否来自指定 Pilot 托管源码目录下的 SearXNG，避免误杀其他 Python 进程 */

@@ -89,45 +89,44 @@ class SkillInstallSource {
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         String rawPath = uri.getPath() == null ? "" : uri.getPath();
         List<String> parts = Arrays.stream(rawPath.split("/")).filter(s -> !s.isEmpty()).toList();
-        String normalizedUrl = text;
-        String effectiveRef = ref;
-        String effectivePath = path;
-
         if (KNOWN_WEB_HOSTS.contains(host)) {
-            if (parts.size() < 2) {
-                throw failure("技能链接缺少仓库所有者或仓库名");
-            }
-            String owner = parts.get(0);
-            String repo = parts.get(1);
-            if (!REPO_SEGMENT.matcher(owner).matches() || !REPO_SEGMENT.matcher(repo).matches()) {
-                throw failure("仓库名称不合法");
-            }
-            int start = resolveWebRefIndex(host, parts);
-            if (start >= 0) {
-                if (parts.size() <= start) {
-                    throw failure("链接缺少分支或提交版本");
-                }
-                String tail = String.join("/", parts.subList(start, parts.size()));
-                String urlRef = effectiveRef == null ? parts.get(start) : effectiveRef;
-                if (!tail.equals(urlRef) && !tail.startsWith(urlRef + "/")) {
-                    throw failure("链接中的版本与 ref 不一致；带斜杠分支请显式提供完整 ref");
-                }
-                if (requestedPath == null || requestedPath.isBlank()) {
-                    effectivePath = tail.equals(urlRef) ? "" : tail.substring(urlRef.length() + 1);
-                }
-                effectiveRef = urlRef;
-            }
-            effectivePath = normalizeSkillFilePath(effectivePath);
-            String remoteHost = "raw.githubusercontent.com".equals(host) ? "github.com" : host;
-            normalizedUrl = uri.getScheme() + "://" + remoteHost + "/" + owner + "/" + repo;
-        } else if (isUnsupportedWebPath(rawPath)) {
+            return parseKnownWebHost(uri, host, parts, ref, requestedPath, path);
+        }
+        if (isUnsupportedWebPath(rawPath)) {
             throw failure("此托管站的网页链接尚不支持，请提供 git 仓库地址并指定 path/ref");
         }
+        return finishGitSource(text, ref, path);
+    }
 
-        if (effectiveRef != null && (!VALID_REF.matcher(effectiveRef).matches() || effectiveRef.contains(".."))) {
+    private static SkillInstallSource parseKnownWebHost(URI uri, String host, List<String> parts, String ref,
+        String requestedPath, String path) {
+        if (parts.size() < 2) throw failure("技能链接缺少仓库所有者或仓库名");
+        String owner = parts.get(0);
+        String repo = parts.get(1);
+        if (!REPO_SEGMENT.matcher(owner).matches() || !REPO_SEGMENT.matcher(repo).matches()) {
+            throw failure("仓库名称不合法");
+        }
+        String remoteHost = "raw.githubusercontent.com".equals(host) ? "github.com" : host;
+        String normalizedUrl = uri.getScheme() + "://" + remoteHost + "/" + owner + "/" + repo;
+        int start = resolveWebRefIndex(host, parts);
+        if (start < 0) return finishGitSource(normalizedUrl, ref, normalizeSkillFilePath(path));
+
+        if (parts.size() <= start) throw failure("链接缺少分支或提交版本");
+        String tail = String.join("/", parts.subList(start, parts.size()));
+        String urlRef = ref == null ? parts.get(start) : ref;
+        if (!tail.equals(urlRef) && !tail.startsWith(urlRef + "/")) {
+            throw failure("链接中的版本与 ref 不一致；带斜杠分支请显式提供完整 ref");
+        }
+        String effectivePath = (requestedPath == null || requestedPath.isBlank())
+            ? (tail.equals(urlRef) ? "" : tail.substring(urlRef.length() + 1)) : path;
+        return finishGitSource(normalizedUrl, urlRef, normalizeSkillFilePath(effectivePath));
+    }
+
+    private static SkillInstallSource finishGitSource(String url, String ref, String path) {
+        if (ref != null && (!VALID_REF.matcher(ref).matches() || ref.contains(".."))) {
             throw failure("ref 不是有效的分支、标签或提交标识");
         }
-        return new SkillInstallSource(true, normalizedUrl, effectiveRef, safePath(effectivePath));
+        return new SkillInstallSource(true, url, ref, safePath(path));
     }
 
     private static int resolveWebRefIndex(String host, List<String> parts) {

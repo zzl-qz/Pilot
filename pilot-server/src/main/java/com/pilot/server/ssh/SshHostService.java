@@ -278,10 +278,7 @@ public class SshHostService {
         String[] lines = rawOutput == null ? new String[0] : rawOutput.split("\\r?\\n");
         for (String line : lines) {
             if (line.startsWith(SshCommandBuilder.LS_DIR_MARKER)) {
-                String parsed = line.substring(SshCommandBuilder.LS_DIR_MARKER.length()).strip();
-                if (!parsed.isEmpty()) {
-                    resolvedPath = parsed;
-                }
+                resolvedPath = parseDirMarker(line, resolvedPath);
                 continue;
             }
             if (line.isBlank() || line.startsWith("total ")) {
@@ -295,6 +292,11 @@ public class SshHostService {
         entries.sort(Comparator.comparingInt((RemoteFileEntry e) -> "dir".equals(e.kind()) ? 0 : 1)
             .thenComparing(RemoteFileEntry::name, String.CASE_INSENSITIVE_ORDER));
         return new DirectoryListing(hostId, resolvedPath, List.copyOf(entries));
+    }
+
+    private static String parseDirMarker(String line, String fallback) {
+        String parsed = line.substring(SshCommandBuilder.LS_DIR_MARKER.length()).strip();
+        return parsed.isEmpty() ? fallback : parsed;
     }
 
     private static RemoteFileEntry parseLsLine(String line) {

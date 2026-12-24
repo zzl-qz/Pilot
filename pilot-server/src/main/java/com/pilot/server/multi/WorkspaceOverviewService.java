@@ -130,14 +130,18 @@ public class WorkspaceOverviewService {
         Map<String, List<CommandView>> bySession = new LinkedHashMap<>();
         Set<String> seen = new LinkedHashSet<>();
         for (Path directory : scope.directories()) {
-            for (CommandTaskManager.Task task : commands.runningInWorkspace(directory)) {
-                if (seen.add(task.taskId())) {
-                    bySession.computeIfAbsent(task.sessionId(), ignored -> new ArrayList<>())
-                        .add(new CommandView(task.taskId(), task.command()));
-                }
-            }
+            collectDirectoryCommands(directory, seen, bySession);
         }
         return bySession;
+    }
+
+    private void collectDirectoryCommands(Path directory, Set<String> seen,
+        Map<String, List<CommandView>> bySession) {
+        for (CommandTaskManager.Task task : commands.runningInWorkspace(directory)) {
+            if (!seen.add(task.taskId())) continue;
+            bySession.computeIfAbsent(task.sessionId(), ignored -> new ArrayList<>())
+                .add(new CommandView(task.taskId(), task.command()));
+        }
     }
 
     /**

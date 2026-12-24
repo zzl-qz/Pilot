@@ -233,11 +233,8 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
             sb.append("\n必要背景：").append(background.strip());
         }
         if (!url.isBlank()) {
-            sb.append("\n起始地址：").append(url);
-            if (external) {
-                sb.append("（external=true）");
-            }
-            sb.append("\n建议首步直接调用 browser(action=\"navigate\", url=..., observeAfter=true) 一次拿到带元素编号角标的视口截图与交互清单。");
+            sb.append("\n起始地址：").append(url).append(external ? "（external=true）" : "")
+                .append("\n建议首步直接调用 browser(action=\"navigate\", url=..., observeAfter=true) 一次拿到带元素编号角标的视口截图与交互清单。");
         }
         if (!purpose.isBlank()) {
             sb.append("\n目的说明：").append(purpose);

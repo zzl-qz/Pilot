@@ -55,70 +55,60 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
     @Override
     public String execute(Args args) {
         try {
-            String action = args == null ? null : args.action();
-            if (action == null || !VALID_ACTIONS.contains(action)) {
-                return "ERROR: action 必须是 inspect 或 install";
-            }
-            String scope = args.scope();
-            if (scope != null && !VALID_SCOPES.contains(scope)) {
-                return "ERROR: scope 必须是 project 或 user";
-            }
-            String source = args.source();
-            String token = args.token();
-            if ((source == null) == (token == null)) {
-                return "ERROR: 请提供 source 或 token，不能同时提供";
-            }
-            List<String> names = args.names() == null ? new ArrayList<>() : new ArrayList<>(args.names());
-            if (names.stream().anyMatch(name -> name == null || name.isBlank())) {
-                return "ERROR: names 必须是非空技能名列表";
-            }
-
-            // 提供 source 时先拉取预览，再视动作类型或候选数量决定返回预览还是直接安装
-            if (source != null) {
-                String resolvedSource = resolveSource(source);
-                if (resolvedSource == null) {
-                    return "ERROR: 安装技能失败：缺少工作区上下文，禁止通过工具读取宿主机本地路径";
-                }
-                SkillInstallService.Preview preview = installer.preview(resolvedSource, workspace, args.ref(),
-                    args.path());
-                token = preview.token();
-                if (preview.candidates().stream().noneMatch(SkillInstallService.Candidate::valid)) {
-                    return "ERROR: " + mapper.writeValueAsString(
-                        Map.of("status", "no_valid_skills", "preview", preview, "message", "未找到可安装的技能，请检查链接和候选的校验原因。"));
-                }
-                if ("inspect".equals(action)
-                    || (names.isEmpty() && (preview.candidates().size() != 1 || !preview.candidates().getFirst().valid()))) {
-                    return mapper.writeValueAsString(
-                        Map.of("status", "inspect".equals(action) ? "inspected" : "selection_required", "preview",
-                            preview, "message", "根据用户需求选择候选技能，再用 token 和 names 安装；没有明确选择时询问用户，不要安装整个集合。"));
-                }
-                if (names.isEmpty()) {
-                    names.add(preview.candidates().getFirst().name());
-                }
-            } else if ("inspect".equals(action)) {
-                return "ERROR: inspect 需要 source；已有 token 可直接选择 names 安装";
-            }
-
-            boolean project = !"user".equals(scope);
-            SkillInstallService.InstallResult installed = installer.install(token, names.stream().distinct().toList(),
-                project, workspace, Boolean.TRUE.equals(args.overwrite()));
-            SkillCatalog catalog = skills.catalogFor(workspace);
-            Path root = (project ? skills.projectRootFor(workspace) : skills.userRootOf()).toAbsolutePath().normalize();
-
-            List<Map<String, Object>> results = new ArrayList<>();
-            boolean anyInstalled = false;
-            for (SkillInstallService.Outcome outcome : installed.results()) {
-                if ("installed".equals(outcome.status())) {
-                    anyInstalled = true;
-                }
-                results.add(buildOutcomeMap(outcome, catalog, root));
-            }
-            String response = mapper.writeValueAsString(Map.of("token", token, "results", results, "next",
-                "对 available=true 的技能立即用 use_skill 加载，检查指引里的依赖、运行环境和配置，按现有权限完成必要设置与验证；只有下载成功不能宣称依赖或执行已验证。缺少凭据须向用户说明，不能编造。"));
-            return anyInstalled ? response : "ERROR: " + response;
+            return executeChecked(args);
         } catch (RuntimeException failure) {
             return "ERROR: 安装技能失败：" + failure.getMessage();
         }
+    }
+
+    private String executeChecked(Args args) {
+        String action = args == null ? null : args.action();
+        if (action == null || !VALID_ACTIONS.contains(action)) return "ERROR: action 必须是 inspect 或 install";
+        String scope = args.scope();
+        if (scope != null && !VALID_SCOPES.contains(scope)) return "ERROR: scope 必须是 project 或 user";
+        String source = args.source();
+        String token = args.token();
+        if ((source == null) == (token == null)) return "ERROR: 请提供 source 或 token，不能同时提供";
+        List<String> names = args.names() == null ? new ArrayList<>() : new ArrayList<>(args.names());
+        if (names.stream().anyMatch(name -> name == null || name.isBlank())) return "ERROR: names 必须是非空技能名列表";
+
+        // 提供 source 时先拉取预览，再视动作类型或候选数量决定返回预览还是直接安装
+        if (source != null) {
+            String resolvedSource = resolveSource(source);
+            if (resolvedSource == null) return "ERROR: 安装技能失败：缺少工作区上下文，禁止通过工具读取宿主机本地路径";
+            SkillInstallService.Preview preview = installer.preview(resolvedSource, workspace, args.ref(),
+                args.path());
+            token = preview.token();
+            if (preview.candidates().stream().noneMatch(SkillInstallService.Candidate::valid)) {
+                return "ERROR: " + mapper.writeValueAsString(
+                    Map.of("status", "no_valid_skills", "preview", preview, "message", "未找到可安装的技能，请检查链接和候选的校验原因。"));
+            }
+            if ("inspect".equals(action)
+                || (names.isEmpty() && (preview.candidates().size() != 1 || !preview.candidates().getFirst().valid()))) {
+                return mapper.writeValueAsString(
+                    Map.of("status", "inspect".equals(action) ? "inspected" : "selection_required", "preview",
+                        preview, "message", "根据用户需求选择候选技能，再用 token 和 names 安装；没有明确选择时询问用户，不要安装整个集合。"));
+            }
+            if (names.isEmpty()) names.add(preview.candidates().getFirst().name());
+        } else if ("inspect".equals(action)) {
+            return "ERROR: inspect 需要 source；已有 token 可直接选择 names 安装";
+        }
+
+        boolean project = !"user".equals(scope);
+        SkillInstallService.InstallResult installed = installer.install(token, names.stream().distinct().toList(),
+            project, workspace, Boolean.TRUE.equals(args.overwrite()));
+        SkillCatalog catalog = skills.catalogFor(workspace);
+        Path root = (project ? skills.projectRootFor(workspace) : skills.userRootOf()).toAbsolutePath().normalize();
+
+        List<Map<String, Object>> results = new ArrayList<>();
+        boolean anyInstalled = false;
+        for (SkillInstallService.Outcome outcome : installed.results()) {
+            if ("installed".equals(outcome.status())) anyInstalled = true;
+            results.add(buildOutcomeMap(outcome, catalog, root));
+        }
+        String response = mapper.writeValueAsString(Map.of("token", token, "results", results, "next",
+            "对 available=true 的技能立即用 use_skill 加载，检查指引里的依赖、运行环境和配置，按现有权限完成必要设置与验证；只有下载成功不能宣称依赖或执行已验证。缺少凭据须向用户说明，不能编造。"));
+        return anyInstalled ? response : "ERROR: " + response;
     }
 
     private String resolveSource(String source) {
@@ -137,22 +127,18 @@ public class InstallSkillTool extends BoundTool<InstallSkillTool.Args> {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("name", outcome.name());
         result.put("status", outcome.status());
-        if (outcome.reason() != null) {
-            result.put("reason", outcome.reason());
-        }
-        if ("installed".equals(outcome.status())) {
-            Path directory = root.resolve(outcome.name());
-            boolean available = catalog.find(outcome.name())
-                .map(skill -> skill.manifest().directory().equals(directory)).orElse(false);
-            result.put("directory", directory.toString());
-            result.put("available", available);
-            if (!available) {
-                result.put("reason",
-                    catalog.invalid().stream().filter(problem -> problem.name().equals(outcome.name()))
-                        .map(SkillProblem::reason).findFirst()
-                        .orElse("同名项目技能优先；本次安装的用户技能未在当前会话生效"));
-            }
-        }
+        if (outcome.reason() != null) result.put("reason", outcome.reason());
+        if (!"installed".equals(outcome.status())) return result;
+        Path directory = root.resolve(outcome.name());
+        boolean available = catalog.find(outcome.name())
+            .map(skill -> skill.manifest().directory().equals(directory)).orElse(false);
+        result.put("directory", directory.toString());
+        result.put("available", available);
+        if (available) return result;
+        result.put("reason",
+            catalog.invalid().stream().filter(problem -> problem.name().equals(outcome.name()))
+                .map(SkillProblem::reason).findFirst()
+                .orElse("同名项目技能优先；本次安装的用户技能未在当前会话生效"));
         return result;
     }
 }

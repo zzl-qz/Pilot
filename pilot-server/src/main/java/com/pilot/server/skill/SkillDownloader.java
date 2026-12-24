@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 import com.pilot.core.http.BoundedHttp;
@@ -84,78 +85,92 @@ class SkillDownloader implements SkillInstallService.Cloner {
     static void extract(Path archive, Path target, String selectedPath) throws IOException {
         Checks.isTrue(Files.size(archive) <= MAX_BYTES, () -> new IOException("技能归档超过 64MB 上限"));
         Files.createDirectories(target);
+        int files;
+        try (var zip = new ZipFile(archive.toFile())) {
+            files = extractZipEntries(zip, target, selectedPath);
+        }
+        Checks.isTrue(files > 0, () -> new IOException("归档里没有找到指定技能目录"));
+    }
+
+    private static int extractZipEntries(ZipFile zip, Path target, String selectedPath) throws IOException {
         long bytes = 0;
         int entries = 0;
         int files = 0;
         String prefix = null;
         Set<Path> written = new HashSet<>();
+        var iterator = zip.entries();
+        while (iterator.hasMoreElements()) {
+            Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new IOException("技能解包已取消"));
+            ZipEntry item = iterator.nextElement();
+            Checks.isTrue(++entries <= MAX_ZIP_ENTRIES, () -> new IOException("归档目录项过多"));
+            String name = item.getName();
+            Checks.isTrue(!(name.contains("\\") || name.startsWith("/") || name.contains(":")
+                || Arrays.asList(name.split("/")).contains("..")), () -> new IOException("归档包含非法路径"));
 
-        try (var zip = new ZipFile(archive.toFile())) {
-            var iterator = zip.entries();
-            while (iterator.hasMoreElements()) {
-                Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new IOException("技能解包已取消"));
-                var item = iterator.nextElement();
-                Checks.isTrue(++entries <= MAX_ZIP_ENTRIES, () -> new IOException("归档目录项过多"));
-                String name = item.getName();
-                Checks.isTrue(!(name.contains("\\") || name.startsWith("/") || name.contains(":")
-                    || Arrays.asList(name.split("/")).contains("..")), () -> new IOException("归档包含非法路径"));
+            int slash = name.indexOf('/');
+            Checks.isTrue(slash >= 1, () -> new IOException("归档缺少仓库根目录"));
+            String root = name.substring(0, slash);
+            if (prefix == null) prefix = root;
+            Checks.isTrue(prefix.equals(root), () -> new IOException("归档包含多个根目录"));
 
-                int slash = name.indexOf('/');
-                Checks.isTrue(slash >= 1, () -> new IOException("归档缺少仓库根目录"));
-                String root = name.substring(0, slash);
-                if (prefix == null) {
-                    prefix = root;
-                }
-                Checks.isTrue(prefix.equals(root), () -> new IOException("归档包含多个根目录"));
+            String relative = name.substring(slash + 1);
+            if (relative.isEmpty() || item.isDirectory()) continue;
+            if (!selectedPath.isEmpty() && !relative.startsWith(selectedPath + "/")) continue;
 
-                String relative = name.substring(slash + 1);
-                if (relative.isEmpty() || item.isDirectory()) {
-                    continue;
-                }
-                if (!selectedPath.isEmpty() && !relative.startsWith(selectedPath + "/")) {
-                    continue;
-                }
+            Path file = target.resolve(relative).normalize();
+            Checks.isTrue(file.startsWith(target) && written.add(file), () -> new IOException("归档包含越界或重复路径"));
+            Checks.isTrue(++files <= MAX_EXTRACTED_FILES, () -> new IOException("技能文件数超过 2000 上限"));
+            Files.createDirectories(file.getParent());
+            bytes = copyZipEntry(zip, item, file, bytes);
+        }
+        return files;
+    }
 
-                Path file = target.resolve(relative).normalize();
-                Checks.isTrue(file.startsWith(target) && written.add(file), () -> new IOException("归档包含越界或重复路径"));
-                Checks.isTrue(++files <= MAX_EXTRACTED_FILES, () -> new IOException("技能文件数超过 2000 上限"));
-                Files.createDirectories(file.getParent());
-                try (var input = zip.getInputStream(item); var output = Files.newOutputStream(file)) {
-                    byte[] buffer = new byte[IO_BUFFER_SIZE];
-                    int count;
-                    while ((count = input.read(buffer)) != -1) {
-                        bytes += count;
-                        Checks.isTrue(bytes <= MAX_BYTES, () -> new IOException("技能解包体积超过 64MB 上限"));
-                        output.write(buffer, 0, count);
-                    }
-                }
+    private static long copyZipEntry(ZipFile zip, ZipEntry item, Path file, long currentBytes) throws IOException {
+        long total = currentBytes;
+        try (var input = zip.getInputStream(item); var output = Files.newOutputStream(file)) {
+            byte[] buffer = new byte[IO_BUFFER_SIZE];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                total += count;
+                long updated = total;
+                Checks.isTrue(updated <= MAX_BYTES, () -> new IOException("技能解包体积超过 64MB 上限"));
+                output.write(buffer, 0, count);
             }
         }
-        Checks.isTrue(files > 0, () -> new IOException("归档里没有找到指定技能目录"));
+        return total;
     }
 
     private static void fetch(URI url, Path target) throws Exception {
         try (var http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(CONNECT_TIMEOUT).build()) {
-            URI current = url;
-            for (int hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
-                PublicHttpUrls.validate(current);
-                var request = HttpRequest.newBuilder(current).timeout(DOWNLOAD_TIMEOUT)
-                    .header("User-Agent", "Pilot-Skill-Installer").GET().build();
-                try (var response = BoundedHttp.open(http, request, IDLE_TIMEOUT, MAX_BYTES)) {
-                    int status = response.statusCode();
-                    if (isRedirect(status)) {
-                        String location = response.headers().firstValue("Location").orElse("");
-                        Checks.isTrue(!location.isBlank(), () -> new IOException("技能归档重定向缺少 Location"));
-                        current = current.resolve(location);
-                        continue;
-                    }
-                    Checks.isTrue(status == 200, () -> new IOException("技能归档 HTTP " + status));
-                    Files.copy(response.body(), target);
-                    return;
-                }
+            followRedirects(http, url, target);
+        }
+    }
+
+    private static void followRedirects(HttpClient http, URI url, Path target) throws Exception {
+        URI current = url;
+        for (int hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
+            current = fetchHop(http, current, target);
+            if (current == null) return;
+        }
+        throw new IOException("技能归档重定向次数过多");
+    }
+
+    private static URI fetchHop(HttpClient http, URI current, Path target) throws Exception {
+        PublicHttpUrls.validate(current);
+        var request = HttpRequest.newBuilder(current).timeout(DOWNLOAD_TIMEOUT)
+            .header("User-Agent", "Pilot-Skill-Installer").GET().build();
+        try (var response = BoundedHttp.open(http, request, IDLE_TIMEOUT, MAX_BYTES)) {
+            int status = response.statusCode();
+            if (isRedirect(status)) {
+                String location = response.headers().firstValue("Location").orElse("");
+                Checks.isTrue(!location.isBlank(), () -> new IOException("技能归档重定向缺少 Location"));
+                return current.resolve(location);
             }
-            throw new IOException("技能归档重定向次数过多");
+            Checks.isTrue(status == 200, () -> new IOException("技能归档 HTTP " + status));
+            Files.copy(response.body(), target);
+            return null;
         }
     }
 

@@ -126,52 +126,24 @@ class SpawnAgentStandaloneRunner {
         if (!resumeId.isEmpty() && "write".equals(mode)) {
             return ToolResult.text("ERROR: 续跑只支持只读子代理");
         }
-        List<Message> prior = List.of();
-        if (!resumeId.isEmpty()) {
-            prior = transcripts.get(resumeId);
-            if (prior == null) {
-                return ToolResult.text("ERROR: 没有找到子代理 " + resumeId + " 的已有结论，无法继续");
-            }
-        }
+        List<Message> prior = resumeId.isEmpty() ? List.of() : transcripts.get(resumeId);
+        if (prior == null) return ToolResult.text("ERROR: 没有找到子代理 " + resumeId + " 的已有结论，无法继续");
 
-        // 校验角色定义与写权限约束
+        // 校验角色定义、解析模型客户端并按需获取写模式独立检出目录
         String agentName = SpawnAgentTool.lower(args.agent());
-        AgentProfile profile = null;
-        if (!agentName.isEmpty()) {
-            profile = profiles.find(agentName).orElse(null);
-            if (profile == null) {
-                String available = profiles.nameListText();
-                return ToolResult.text("ERROR: 引用的代理 " + agentName + " 不存在（可用："
-                    + (available.isEmpty() ? "无" : available) + "）");
-            }
-            if (!profile.writable() && "write".equals(mode)) {
-                return ToolResult.text("ERROR: 代理 " + agentName + " 配置为只读（writable=false），禁止以 write 模式运行");
-            }
-        }
-
-        // 解析本次运行选用的模型客户端
+        AgentProfile profile;
         ModelClient chosen;
+        SubagentCheckouts.Opened opened;
         try {
+            profile = resolveProfile(agentName, mode);
             chosen = resolveModelClient(args, profile);
+            opened = acquireWriteCheckout(isolation, mode);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ToolResult.text("ERROR: " + e.getMessage());
         }
-
-        // 按需获取写模式独立检出目录，失败立即退出避免污染父工作区
-        String checkoutNote = "";
-        Path checkoutPath = null;
-        if ("worktree".equals(isolation) && "write".equals(mode)) {
-            if (checkouts == null || checkoutWorkspace == null) {
-                return ToolResult.text("ERROR: 无法创建独立检出。未修改父工作区。");
-            }
-            SubagentCheckouts.Opened opened = checkouts.acquire(checkoutWorkspace);
-            if (!opened.ok()) {
-                return ToolResult.text("ERROR: " + opened.error());
-            }
-            checkoutPath = opened.path();
-            checkoutNote = "\n\n独立检出：" + opened.path()
-                + (opened.diff() == null || opened.diff().isBlank() ? "" : "\n" + opened.diff());
-        }
+        Path checkoutPath = opened == null ? null : opened.path();
+        String checkoutNote = opened == null ? "" : "\n\n独立检出：" + opened.path()
+            + (opened.diff() == null || opened.diff().isBlank() ? "" : "\n" + opened.diff());
 
         String displayName = Copies.trimmed(args.name()).isEmpty() ? agentName : Copies.trimmed(args.name());
         try {
@@ -242,12 +214,7 @@ class SpawnAgentStandaloneRunner {
             }
             String summary = closing + manifest;
             String report = closing.isBlank() ? "子代理完成，但没有返回文本结论。" + manifest : summary;
-            if (checkoutPath != null) {
-                String handed = handoff.apply(checkoutPath);
-                if (handed != null && !handed.isBlank()) {
-                    checkoutNote = checkoutNote + "\n" + handed;
-                }
-            }
+            checkoutNote = appendCheckoutHandoff(checkoutPath, checkoutNote);
             events.accept(new SubagentFinished(agentId, summary, true, "COMPLETED", false));
             finishedSent = true;
             return new ToolResult(report + agentLine(agentId) + checkoutNote, artifacts.changedPaths(),
@@ -278,6 +245,36 @@ class SpawnAgentStandaloneRunner {
                 slotPool.release();
             }
         }
+    }
+
+    private AgentProfile resolveProfile(String agentName, String mode) {
+        if (agentName.isEmpty()) return null;
+        AgentProfile profile = profiles.find(agentName).orElse(null);
+        if (profile == null) {
+            String available = profiles.nameListText();
+            throw new IllegalArgumentException(
+                "引用的代理 " + agentName + " 不存在（可用：" + (available.isEmpty() ? "无" : available) + "）");
+        }
+        if (!profile.writable() && "write".equals(mode)) {
+            throw new IllegalArgumentException("代理 " + agentName + " 配置为只读（writable=false），禁止以 write 模式运行");
+        }
+        return profile;
+    }
+
+    private SubagentCheckouts.Opened acquireWriteCheckout(String isolation, String mode) {
+        if (!"worktree".equals(isolation) || !"write".equals(mode)) return null;
+        if (checkouts == null || checkoutWorkspace == null) {
+            throw new IllegalStateException("无法创建独立检出。未修改父工作区。");
+        }
+        SubagentCheckouts.Opened opened = checkouts.acquire(checkoutWorkspace);
+        if (!opened.ok()) throw new IllegalStateException(opened.error());
+        return opened;
+    }
+
+    private String appendCheckoutHandoff(Path checkoutPath, String checkoutNote) {
+        if (checkoutPath == null) return checkoutNote;
+        String handed = handoff.apply(checkoutPath);
+        return handed == null || handed.isBlank() ? checkoutNote : checkoutNote + "\n" + handed;
     }
 
     private ModelClient resolveModelClient(SpawnAgentTool.Args args, AgentProfile profile) {
@@ -340,12 +337,8 @@ class SpawnAgentStandaloneRunner {
             ToolRegistry base = rooted == null ? this.tools : SubagentPolicySupport.withoutRecursion(tools, rooted);
             return profile == null ? base : SpawnAgentTool.filterTools(base, profile);
         }
-        if (scopedTools != null) {
-            ToolRegistry built = scopedTools.apply(scope);
-            if (built != null) {
-                return SubagentPolicySupport.withoutRecursion(tools, built);
-            }
-        }
+        ToolRegistry built = scopedTools == null ? null : scopedTools.apply(scope);
+        if (built != null) return SubagentPolicySupport.withoutRecursion(tools, built);
         return profile == null ? this.tools : SpawnAgentTool.filterTools(this.tools, profile);
     }
 

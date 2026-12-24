@@ -52,17 +52,7 @@ public class SshCommandBuilder {
         if (onPath != null) {
             return Optional.of(formatResolvedPath(onPath, windows));
         }
-        if (windows) {
-            if (systemRoot != null && !systemRoot.isBlank()) {
-                String root = systemRoot.strip();
-                String joined = root.endsWith("\\") || root.endsWith("/") ? root + WINDOWS_OPENSSH_SUBPATH
-                    : root + "\\" + WINDOWS_OPENSSH_SUBPATH;
-                if (executableCheck.test(Path.of(joined))) {
-                    return Optional.of(joined);
-                }
-            }
-            return Optional.empty();
-        }
+        if (windows) return resolveWindowsFallback(systemRoot, executableCheck);
         for (String fallback : POSIX_FALLBACK_PATHS) {
             Path candidate = Path.of(fallback);
             if (executableCheck.test(candidate)) {
@@ -245,14 +235,19 @@ public class SshCommandBuilder {
             return null;
         }
         for (String segment : pathEnv.split(Pattern.quote(pathSeparator))) {
-            if (segment != null && !segment.isBlank()) {
-                Path candidate = Path.of(segment.strip()).resolve(executable);
-                if (executableCheck.test(candidate)) {
-                    return candidate;
-                }
-            }
+            if (segment == null || segment.isBlank()) continue;
+            Path candidate = Path.of(segment.strip()).resolve(executable);
+            if (executableCheck.test(candidate)) return candidate;
         }
         return null;
+    }
+
+    private static Optional<String> resolveWindowsFallback(String systemRoot, Predicate<Path> executableCheck) {
+        if (systemRoot == null || systemRoot.isBlank()) return Optional.empty();
+        String root = systemRoot.strip();
+        String joined = root.endsWith("\\") || root.endsWith("/") ? root + WINDOWS_OPENSSH_SUBPATH
+            : root + "\\" + WINDOWS_OPENSSH_SUBPATH;
+        return executableCheck.test(Path.of(joined)) ? Optional.of(joined) : Optional.empty();
     }
 
     private static String formatResolvedPath(Path path, boolean windows) {
