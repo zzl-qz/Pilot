@@ -2,20 +2,24 @@ package com.pilot.server.agent;
 
 import java.util.List;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 import com.pilot.server.run.RunStarter.QueuedMessage;
 
 import tools.jackson.databind.ObjectMapper;
 
-/** 排队消息在 {@code queued_messages.content} 里的统一 JSON 存储格式。 */
+/**
+ * 排队消息在 {@code queued_messages.content} 中的统一 JSON 编解码工具。
+ */
 final class QueuedMessageCodec {
-    private static final ObjectMapper MAPPER = Jsons.mapper();
+
+    private static final ObjectMapper MAPPER = Jsons.mapper(); // 共享 JSON 序列化器
 
     private QueuedMessageCodec() {
     }
 
     static String encode(QueuedMessage item) {
-        return MAPPER.writeValueAsString(item);
+        return MAPPER.writeValueAsString(Checks.isNotNull(item, "排队消息不能为空"));
     }
 
     static QueuedMessage decode(String raw) {

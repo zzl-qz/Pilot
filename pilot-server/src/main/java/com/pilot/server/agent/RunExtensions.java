@@ -26,6 +26,7 @@ import com.pilot.core.event.ToolStarted;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.agent.AskUserTool;
 import com.pilot.core.tool.runtime.QuestionBroker;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.coordination.CoordinationEventRelay;
 import com.pilot.server.coordination.SessionDelegationOrchestrator;
@@ -38,43 +39,40 @@ import com.pilot.server.validation.VerificationPolicyService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 聚合 {@link AgentRunService} 的全部可选外围扩展协作者（工作树、跨会话协调、交互中心、浏览器接管、
- * 验证策略、完成门设置、定时唤醒、桌面视口复位与子代理取消），将 11 组零散 {@code @Autowired(required=false)}
- * 收敛为单一受控扩展面。
- *
- * <p>通过 {@link BeanFactory#getBeanProvider(Class)} 按需懒解析，避免与 {@link ScheduleService}
- * 等反向依赖 {@code RunStarter} 的组件产生循环依赖；轻量单元测试可通过 {@link #empty()} 创建空实现。
+ * 聚合 {@link AgentRunService} 的可选外围扩展协作者，通过懒解析避免与反向依赖 {@code RunStarter} 的组件形成循环依赖。
  */
 @Component
 @Slf4j
 public class RunExtensions {
-    private final ObjectProvider<GitWorktrees> worktrees;
-    private final ObjectProvider<CoordinationEventRelay> coordinationEvents;
-    private final ObjectProvider<QuestionBroker> questions;
-    private final ObjectProvider<InteractionHub> interactionHub;
-    private final ObjectProvider<BrowserHandoffBroker> browserHandoffs;
-    private final ObjectProvider<VerificationPolicyService> verificationPolicies;
-    private final ObjectProvider<CompletionGateSettings> completionGateSettings;
-    private final ObjectProvider<ScheduleService> scheduleService;
-    private final ObjectProvider<SubagentService> subagents;
-    private final ObjectProvider<SessionCoordinationService> coordination;
-    private final ObjectProvider<SessionDelegationOrchestrator> delegationOrchestrator;
 
-    private volatile CompletionGateSettings completionGateOverride;
+    private final ObjectProvider<GitWorktrees> worktrees; // Git Worktree 管理器
+    private final ObjectProvider<CoordinationEventRelay> coordinationEvents; // 跨会话事件中继
+    private final ObjectProvider<QuestionBroker> questions; // 用户提问挂起代理
+    private final ObjectProvider<InteractionHub> interactionHub; // 全局交互中心
+    private final ObjectProvider<BrowserHandoffBroker> browserHandoffs; // 浏览器人工接管代理
+    private final ObjectProvider<VerificationPolicyService> verificationPolicies; // 校验策略服务
+    private final ObjectProvider<CompletionGateSettings> completionGateSettings; // 完成门配置
+    private final ObjectProvider<ScheduleService> scheduleService; // 定时唤醒服务
+    private final ObjectProvider<SubagentService> subagents; // 子代理服务
+    private final ObjectProvider<SessionCoordinationService> coordination; // 跨会话路径协同服务
+    private final ObjectProvider<SessionDelegationOrchestrator> delegationOrchestrator; // 会话委派编排器
+
+    private volatile CompletionGateSettings completionGateOverride; // 运行期/测试覆盖的完成门配置
 
     @Autowired
     public RunExtensions(BeanFactory beanFactory) {
-        this.worktrees = beanFactory.getBeanProvider(GitWorktrees.class);
-        this.coordinationEvents = beanFactory.getBeanProvider(CoordinationEventRelay.class);
-        this.questions = beanFactory.getBeanProvider(QuestionBroker.class);
-        this.interactionHub = beanFactory.getBeanProvider(InteractionHub.class);
-        this.browserHandoffs = beanFactory.getBeanProvider(BrowserHandoffBroker.class);
-        this.verificationPolicies = beanFactory.getBeanProvider(VerificationPolicyService.class);
-        this.completionGateSettings = beanFactory.getBeanProvider(CompletionGateSettings.class);
-        this.scheduleService = beanFactory.getBeanProvider(ScheduleService.class);
-        this.subagents = beanFactory.getBeanProvider(SubagentService.class);
-        this.coordination = beanFactory.getBeanProvider(SessionCoordinationService.class);
-        this.delegationOrchestrator = beanFactory.getBeanProvider(SessionDelegationOrchestrator.class);
+        BeanFactory checked = Checks.isNotNull(beanFactory, "beanFactory 不能为空");
+        this.worktrees = checked.getBeanProvider(GitWorktrees.class);
+        this.coordinationEvents = checked.getBeanProvider(CoordinationEventRelay.class);
+        this.questions = checked.getBeanProvider(QuestionBroker.class);
+        this.interactionHub = checked.getBeanProvider(InteractionHub.class);
+        this.browserHandoffs = checked.getBeanProvider(BrowserHandoffBroker.class);
+        this.verificationPolicies = checked.getBeanProvider(VerificationPolicyService.class);
+        this.completionGateSettings = checked.getBeanProvider(CompletionGateSettings.class);
+        this.scheduleService = checked.getBeanProvider(ScheduleService.class);
+        this.subagents = checked.getBeanProvider(SubagentService.class);
+        this.coordination = checked.getBeanProvider(SessionCoordinationService.class);
+        this.delegationOrchestrator = checked.getBeanProvider(SessionDelegationOrchestrator.class);
     }
 
     private RunExtensions() {
@@ -91,7 +89,6 @@ public class RunExtensions {
         this.delegationOrchestrator = null;
     }
 
-    /** 轻量单元测试使用的无外部协作者空实现。 */
     public static RunExtensions empty() {
         return new RunExtensions();
     }
@@ -156,7 +153,7 @@ public class RunExtensions {
         }
     }
 
-    /** 运行结束时释放路径占用，并向等待的并发会话发送非阻塞提醒（绝不在锁内调用 steer）。 */
+    // 运行结束时释放路径占用，并向等待的并发会话发送非阻塞提醒（绝不在锁内调用 steer）
     public void releaseClaimsAndNotifyPeers(String sessionId, Optional<String> sessionTitle,
         Consumer<PeerNotice> notifier) {
         SessionCoordinationService coord = resolve(coordination);
@@ -187,7 +184,7 @@ public class RunExtensions {
         }
     }
 
-    /** 任意被委派会话运行结束/失败/中断/进入待审批时即时同步委派状态并按需唤醒主会话。 */
+    // 任意被委派会话运行结束/失败/中断/进入待审批时，即时同步委派状态并按需唤醒主会话
     public void onSessionRunSettled(String sessionId) {
         SessionDelegationOrchestrator orchestrator = resolve(delegationOrchestrator);
         if (orchestrator == null || sessionId == null || sessionId.isBlank()) {

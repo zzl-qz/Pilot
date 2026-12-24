@@ -13,26 +13,26 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.store.QueuedMessageRepository;
 
 /**
- * 会话级消息队列：普通排队消息、引导消息、暂停状态与版本校验。
- *
- * <p>内存缓存、持久化与分段会话锁全部收敛在本类内部，不向调用方裸露底层队列或监视器对象；
- * 即使并发调用 {@link #forget(String)} 清理内存缓存，同一会话仍始终命中同一把稳定锁。
+ * 会话级消息队列：封装普通排队消息、引导消息、暂停状态与分段会话锁，确保并发 forget 后仍命中同一把稳定锁。
  */
-final class SessionQueue {
-    private static final int LOCK_STRIPES = 256;
+class SessionQueue {
 
-    private final Object[] locks = IntStream.range(0, LOCK_STRIPES).mapToObj(i -> new Object()).toArray();
-    private final ConcurrentMap<String, Deque<String>> inboxes = new ConcurrentHashMap<>();
-    private final QueuedMessageRepository repository;
-    private final Predicate<String> hasActiveRun;
+    private static final int LOCK_STRIPES = 256; // 稳定分段锁槽位数
+    private static final String STEERING_KEY_PREFIX = "steer:"; // 引导消息存储键前缀
+
+    private final Object[] locks = IntStream.range(0, LOCK_STRIPES).mapToObj(i -> new Object()).toArray(); // 会话分段锁数组
+    private final ConcurrentMap<String, Deque<String>> inboxes = new ConcurrentHashMap<>(); // 会话排队消息内存缓存
+    private final QueuedMessageRepository repository; // 排队与引导消息持久化仓储
+    private final Predicate<String> hasActiveRun; // 判断会话是否存在活动运行
 
     SessionQueue(QueuedMessageRepository repository, Predicate<String> hasActiveRun) {
-        this.repository = repository;
-        this.hasActiveRun = hasActiveRun;
+        this.repository = Checks.isNotNull(repository, "repository 不能为空");
+        this.hasActiveRun = Checks.isNotNull(hasActiveRun, "hasActiveRun 不能为空");
     }
 
     private Object lockFor(String sessionId) {
@@ -40,12 +40,15 @@ final class SessionQueue {
         return locks[hash % locks.length];
     }
 
-    /** 仅在持有 {@link #lockFor(String)} 监视器时调用。 */
+    private static String steeringKey(String sessionId) {
+        return STEERING_KEY_PREFIX + sessionId;
+    }
+
+    // 仅在持有当前会话分段锁时调用
     private Deque<String> inboxLocked(String sessionId) {
         return inboxes.computeIfAbsent(sessionId, key -> new ArrayDeque<>(repository.load(key)));
     }
 
-    /** 在会话级队列锁内执行多步骤编排（如启动、停止、交接与压缩互斥）。 */
     <T> T withLock(String sessionId, Supplier<T> action) {
         synchronized (lockFor(sessionId)) {
             return action.get();
@@ -58,7 +61,6 @@ final class SessionQueue {
         }
     }
 
-    /** 在会话级队列锁内直接访问底层队列并执行交接或原子编辑。 */
     <T> T withQueue(String sessionId, Function<Deque<String>, T> action) {
         synchronized (lockFor(sessionId)) {
             return action.apply(inboxLocked(sessionId));
@@ -71,7 +73,7 @@ final class SessionQueue {
         }
     }
 
-    /** 只有存在活动运行时才入队；检查和入队在同一把会话锁内。 */
+    // 只有存在活动运行时才入队，检查与入队在同一把会话锁内完成
     boolean enqueue(String sessionId, String encoded) {
         synchronized (lockFor(sessionId)) {
             if (!hasActiveRun.test(sessionId)) {
@@ -96,7 +98,7 @@ final class SessionQueue {
         }
     }
 
-    /** 版本核对、编辑与持久化在同一把会话锁内完成。 */
+    // 版本核对、编辑与持久化在同一把会话锁内原子完成
     boolean update(String sessionId, String revision, Predicate<ArrayList<String>> edit) {
         synchronized (lockFor(sessionId)) {
             Deque<String> queue = inboxLocked(sessionId);
@@ -132,45 +134,47 @@ final class SessionQueue {
 
     boolean hasSteering(String sessionId) {
         synchronized (lockFor(sessionId)) {
-            return !repository.load("steer:" + sessionId).isEmpty();
+            return !repository.load(steeringKey(sessionId)).isEmpty();
         }
     }
 
     List<String> steering(String sessionId) {
         synchronized (lockFor(sessionId)) {
-            return repository.load("steer:" + sessionId);
+            return repository.load(steeringKey(sessionId));
         }
     }
 
     void appendSteering(String sessionId, String encoded) {
         synchronized (lockFor(sessionId)) {
-            ArrayList<String> pending = new ArrayList<>(repository.load("steer:" + sessionId));
+            String key = steeringKey(sessionId);
+            ArrayList<String> pending = new ArrayList<>(repository.load(key));
             pending.add(encoded);
-            repository.save("steer:" + sessionId, pending);
+            repository.save(key, pending);
         }
     }
 
     String pollSteeringRaw(String sessionId) {
         synchronized (lockFor(sessionId)) {
-            List<String> pending = repository.load("steer:" + sessionId);
+            String key = steeringKey(sessionId);
+            List<String> pending = repository.load(key);
             if (pending.isEmpty()) {
                 return null;
             }
             String first = pending.getFirst();
-            repository.save("steer:" + sessionId, pending.subList(1, pending.size()));
+            repository.save(key, pending.subList(1, pending.size()));
             return first;
         }
     }
 
     void clearSteering(String sessionId) {
         synchronized (lockFor(sessionId)) {
-            repository.save("steer:" + sessionId, List.of());
+            repository.save(steeringKey(sessionId), List.of());
         }
     }
 
     void saveAll(String sessionId, List<String> remainingQueue, List<String> steeringItems) {
         synchronized (lockFor(sessionId)) {
-            repository.saveAll(Map.of(sessionId, remainingQueue, "steer:" + sessionId, steeringItems));
+            repository.saveAll(Map.of(sessionId, remainingQueue, steeringKey(sessionId), steeringItems));
         }
     }
 

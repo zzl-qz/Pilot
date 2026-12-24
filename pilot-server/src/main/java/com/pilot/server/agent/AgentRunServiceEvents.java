@@ -1,0 +1,357 @@
+package com.pilot.server.agent;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+import com.pilot.core.event.ApprovalRequired;
+import com.pilot.core.event.ApprovalResolved;
+import com.pilot.core.event.RunCancelled;
+import com.pilot.core.event.RunCompleted;
+import com.pilot.core.event.RunContinued;
+import com.pilot.core.event.RunEnded;
+import com.pilot.core.event.RunFailed;
+import com.pilot.core.event.RunFailureCode;
+import com.pilot.core.event.RunOutcome;
+import com.pilot.core.event.RunRetrying;
+import com.pilot.core.event.RunUsageUpdated;
+import com.pilot.core.event.SessionEvent;
+import com.pilot.core.event.ToolCompleted;
+import com.pilot.core.event.ToolStarted;
+import com.pilot.core.http.BoundedHttp;
+import com.pilot.core.loop.AgentLoop;
+import com.pilot.core.model.ModelUsage;
+import com.pilot.core.plan.PlanSink;
+import com.pilot.core.tool.agent.AskUserTool;
+import com.pilot.core.util.WireEnum;
+import com.pilot.kit.provider.WireClient;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.multi.SpawnAgentTool;
+import com.pilot.server.run.ExecutionMode;
+import com.pilot.server.run.ExecutionPhase;
+import com.pilot.server.run.GoalMode;
+import com.pilot.server.run.TaskControlService;
+import com.pilot.server.run.TaskControlStatus;
+import com.pilot.server.usage.BudgetSettings;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 运行事件发布与状态结算协作者：负责事件持久落库与重试、任务契约状态转换、子代理用量合并与成本预算硬停。
+ */
+@Slf4j
+class AgentRunServiceEvents {
+
+    private static final long[] TERMINAL_RETRY_BACKOFF_MS = {25L, 50L, 100L}; // 终态事件遇到 SQLite 锁竞争时的退避时长
+    private static final Set<TaskControlStatus> PRESERVED_FAILURE_STATUSES =
+        Set.of(TaskControlStatus.BLOCKED, TaskControlStatus.BUDGET_LIMITED, TaskControlStatus.WAITING,
+            TaskControlStatus.NEED_INPUT, TaskControlStatus.UNVERIFIED, TaskControlStatus.NO_PROGRESS,
+            TaskControlStatus.REVIEW_UNAVAILABLE, TaskControlStatus.VERIFICATION_FAILED); // 保留同名任务状态的失败码集合
+
+    private final AgentRunServiceState state; // 共享运行态与依赖容器
+    private final AgentRunServiceNotifications notifications; // 旁路通知与委派收尾派发器
+
+    AgentRunServiceEvents(AgentRunServiceState state, AgentRunServiceNotifications notifications) {
+        this.state = Checks.isNotNull(state, "state 不能为空");
+        this.notifications = Checks.isNotNull(notifications, "notifications 不能为空");
+    }
+
+    /** 将运行事件转成任务状态和持久回执；临时预览事件不进入持久化链路。 */
+    Consumer<SessionEvent> runEventSink(String sessionId, String runId, RunHandle handle, PlanSink planSink,
+        RunUsageAccumulator runUsage, AtomicReference<RunCompleted> lastCompleted,
+        AtomicReference<AgentLoop> activeLoopRef) {
+        return event -> {
+            // 预览片段只推给当前界面，不写会话历史，重连后不回放临时片段
+            if (event.type().ephemeral()) {
+                state.getSessions().preview(sessionId, runId, event);
+                return;
+            }
+            recordRunSignals(sessionId, handle, lastCompleted, event);
+            if (event instanceof RunUsageUpdated usage) {
+                // 与子代理及逐请求报告共用发布顺序，防止较小的累计值迟到覆盖最终费用
+                synchronized (runUsage) {
+                    RunUsageUpdated merged = runUsage.main(usage);
+                    if (runUsage.shouldPublish(merged)) {
+                        deliverRunEvent(sessionId, runId, merged, null);
+                    }
+                }
+                return;
+            }
+            SessionEvent delivered = settleTaskControlEvent(sessionId, handle, planSink, event);
+            deliverRunEvent(sessionId, runId, delivered, activeLoopRef.get());
+        };
+    }
+
+    void deliverRunEvent(String sessionId, String runId, SessionEvent delivered, AgentLoop activeLoop) {
+        state.getMetrics().count("event." + delivered.type().wireName());
+        if (isTerminalEvent(delivered)) {
+            // 收到终止事件的客户端会立即请求本轮补丁，先保存快照完成态
+            state.finishSnapshots(runId);
+        }
+        // 事件落库同时推进可恢复检查点，重启后能说清停在哪与下一步动作
+        if (state.getRunStates() != null) {
+            state.getRunStates().onEvent(sessionId, runId, delivered);
+        }
+        publish(sessionId, runId, delivered);
+        state.getExtensions().notifyInteractionHub(sessionId, runId, delivered);
+        notifications.fireNotificationHook(sessionId, runId, activeLoop, delivered);
+    }
+
+    void publish(String sessionId, String runId, SessionEvent event) {
+        int maxAttempts = isTerminalEvent(event) ? TERMINAL_RETRY_BACKOFF_MS.length + 1 : 1;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+                state.getSessions().publish(sessionId, runId, event);
+                break;
+            } catch (RuntimeException e) {
+                if (attempt + 1 < maxAttempts && isSqliteBusy(e)) {
+                    sleepRetryBackoff(TERMINAL_RETRY_BACKOFF_MS[attempt]);
+                    continue;
+                }
+                log.warn("Dropped event {} for session {}", event.type().wireName(), sessionId, e);
+                break;
+            }
+        }
+        state.getExtensions().relayCoordinationEvent(sessionId, runId, event);
+        if (event instanceof ApprovalRequired) {
+            notifications.notifyDelegationSettledAsync(sessionId);
+        }
+    }
+
+    void notifyDelegationSettledAsync(String sessionId) {
+        notifications.notifyDelegationSettledAsync(sessionId);
+    }
+
+    void fireNotificationHook(String sessionId, String runId, AgentLoop loop, SessionEvent event) {
+        notifications.fireNotificationHook(sessionId, runId, loop, event);
+    }
+
+    SpawnAgentTool.UsageSink childUsageSink(GoalExecutionPolicy goalPolicy, RunUsageAccumulator runUsage,
+        String sessionId, String runId) {
+        SpawnAgentTool.UsageSink taskChildUsage =
+            goalPolicy == null ? SpawnAgentTool.UsageSink.none() : goalPolicy.subagentUsageSink();
+        return new SpawnAgentTool.UsageSink() {
+            @Override
+            public void beforeRequest() {
+                taskChildUsage.beforeRequest();
+            }
+
+            @Override
+            public void afterRequest(long activeMillis, ModelUsage usage) {
+                try {
+                    taskChildUsage.afterRequest(activeMillis, usage);
+                } finally {
+                    synchronized (runUsage) {
+                        RunUsageUpdated merged = runUsage.child(usage);
+                        if (runUsage.shouldPublish(merged)) {
+                            state.getMetrics().count("event." + merged.type().wireName());
+                            publish(sessionId, runId, merged);
+                        }
+                    }
+                }
+            }
+        };
+    }
+
+    void enforceBudgetCap(String runId, RunHandle handle, RunUsageAccumulator runUsage, BudgetSettings.Snapshot caps,
+        double todayPriorUsd) {
+        if (handle.budgetExceededReason != null || caps == null
+            || (caps.runCostCapUsd() <= 0.0 && caps.dailyCostCapUsd() <= 0.0)) {
+            return;
+        }
+        double runUsd = runUsage.usdCost();
+        String reason = null;
+        if (caps.runCostCapUsd() > 0.0 && runUsd > caps.runCostCapUsd()) {
+            reason = String.format(Locale.ROOT, "单次运行费用 $%.4f 已超过上限 $%.4f，本次运行已中止。", runUsd, caps.runCostCapUsd());
+        } else if (caps.dailyCostCapUsd() > 0.0 && (todayPriorUsd + runUsd) > caps.dailyCostCapUsd()) {
+            reason = String.format(Locale.ROOT, "今日累计费用 $%.4f 已超过每日上限 $%.4f，本次运行已中止。", todayPriorUsd + runUsd,
+                caps.dailyCostCapUsd());
+        }
+        if (reason == null) {
+            return;
+        }
+        handle.budgetExceededReason = reason;
+        log.warn("Run {} triggered cost budget cap: {}", runId, reason);
+        boolean firstCancel;
+        Thread worker;
+        synchronized (handle) {
+            handle.accepting = false;
+            firstCancel = !handle.cancelled.getAndSet(true);
+            worker = handle.workerThread;
+        }
+        if (worker != null && worker != Thread.currentThread()) {
+            worker.interrupt();
+            BoundedHttp.abortThread(worker);
+            WireClient.abortThread(worker);
+        }
+        if (firstCancel) {
+            state.releaseWaiters(handle, reason);
+        }
+    }
+
+    // 循环已经把模型错误写进运行结果时，异常只是同一个错误的余波，不再当成框架故障重跑
+    static boolean isSettledModelFailure(String status) {
+        return RunFailureCode.MODEL_ERROR.is(status) || RunFailureCode.MODEL_NETWORK.is(status)
+            || RunFailureCode.MODEL_INCOMPLETE.is(status) || RunFailureCode.MODEL_REPEATED.is(status);
+    }
+
+    static boolean preservedAsTaskStatus(String code) {
+        return WireEnum.parse(TaskControlStatus.class, code).filter(PRESERVED_FAILURE_STATUSES::contains).isPresent();
+    }
+
+    private void recordRunSignals(String sessionId, RunHandle handle, AtomicReference<RunCompleted> lastCompleted,
+        SessionEvent event) {
+        if (event instanceof RunRetrying) {
+            handle.sawRetryOrWakeup = true;
+        } else if (event instanceof RunContinued continued && continued.reason().contains("休眠唤醒")) {
+            handle.sawRetryOrWakeup = true;
+        }
+        if (event instanceof RunCompleted completed) {
+            lastCompleted.set(completed);
+        }
+        if (event instanceof ApprovalRequired approval) {
+            handle.pendingApprovals.add(approval.callId());
+            if (handle.cancelled.get() || state.getSessionQueue().hasSteering(sessionId)) {
+                state.getApprovals().resolve(approval.callId(), false);
+            }
+        } else if (event instanceof ApprovalResolved approval) {
+            handle.pendingApprovals.remove(approval.callId());
+        } else if (event instanceof ToolStarted started && AskUserTool.NAME.equals(started.name())) {
+            handle.pendingQuestions.add(started.callId());
+            if (handle.cancelled.get() || state.getSessionQueue().hasSteering(sessionId)) {
+                state.cancelQuestion(started.callId());
+            }
+        } else if (event instanceof ToolCompleted completed) {
+            handle.pendingQuestions.remove(completed.callId());
+        }
+    }
+
+    private SessionEvent settleTaskControlEvent(String sessionId, RunHandle handle, PlanSink planSink,
+        SessionEvent event) {
+        TaskControlService taskControls = state.getTaskControls();
+        if (event instanceof RunCancelled) {
+            var stoppedTask = taskControls.load(sessionId);
+            boolean budgetLimited = handle.budgetExceededReason != null;
+            TaskControlStatus stopStatus = budgetLimited ? TaskControlStatus.BUDGET_LIMITED
+                : (handle.paused
+                    || (handle.interruptedReason == null && stoppedTask != null && stoppedTask.automation() != null)
+                        ? TaskControlStatus.PAUSED : TaskControlStatus.INTERRUPTED);
+            taskControls.status(sessionId, stopStatus);
+            taskControls.settleDirectRun(sessionId,
+                budgetLimited ? RunOutcome.BUDGET_LIMITED
+                    : (handle.paused ? RunOutcome.PAUSED : RunOutcome.CANCELLED),
+                budgetLimited ? handle.budgetExceededReason
+                    : (handle.interruptedReason == null ? "运行已停止" : handle.interruptedReason));
+            if (budgetLimited) {
+                return new RunFailed(RunFailureCode.BUDGET_LIMITED, handle.budgetExceededReason, true);
+            }
+            if (handle.paused) {
+                return new RunFailed(RunFailureCode.PAUSED, "任务已暂停，目标、约束、验收条件和排队消息已保留。", true);
+            }
+            if (handle.interruptedReason != null) {
+                return new RunFailed(RunFailureCode.INTERRUPTED, handle.interruptedReason, true);
+            }
+            return event;
+        }
+        if (event instanceof RunFailed failed) {
+            if (isSettledModelFailure(failed.code())) {
+                handle.settledModelFailure = true;
+            }
+            // 网络类失败自然属于可重连续跑，不必先观察到重试事件：连接被直接切断时没有重试窗口
+            if ((RunFailureCode.MODEL_ERROR.is(failed.code()) && failed.retryable() && handle.sawRetryOrWakeup)
+                || RunFailureCode.MODEL_NETWORK.is(failed.code())) {
+                handle.transientModelError = true;
+            }
+            taskControls.status(sessionId, failureTaskStatus(sessionId, failed.code()));
+            taskControls.settleDirectRun(sessionId, RunOutcome.fromCode(failed.code()), failed.message());
+            return event;
+        }
+        if (event instanceof RunEnded ended) {
+            // 部分交付/阻塞/等用户：任务状态由 outcome 派生，不再走 FAILED
+            taskControls.status(sessionId, ended.outcome().taskStatus());
+            taskControls.settleDirectRun(sessionId, ended.outcome(), ended.summary());
+            return event;
+        }
+        if (event instanceof RunCompleted completed) {
+            return completedEvent(sessionId, planSink, completed);
+        }
+        return event;
+    }
+
+    private String failureTaskStatus(String sessionId, String code) {
+        if (RunFailureCode.MAX_STEPS.is(code) && isGoalBudgetManaged(sessionId)) {
+            return TaskControlStatus.BUDGET_LIMITED.name();
+        }
+        if (RunFailureCode.TASK_INCOMPLETE.is(code)) {
+            return TaskControlStatus.AWAITING_REVIEW.name();
+        }
+        return preservedAsTaskStatus(code) ? code : TaskControlStatus.INTERRUPTED.name();
+    }
+
+    private boolean isGoalBudgetManaged(String sessionId) {
+        if (state.getProperties().goalModeEnabledValue()) {
+            return true;
+        }
+        TaskControlService.TaskContract task = state.getTaskControls().load(sessionId);
+        if (task == null) {
+            return false;
+        }
+        return task.automation() != null || GoalMode.parse(task.originalGoal()).active()
+            || (task.execution() != null && ExecutionMode.GOAL.is(task.execution().mode()));
+    }
+
+    private RunCompleted completedEvent(String sessionId, PlanSink planSink, RunCompleted completed) {
+        TaskControlService taskControls = state.getTaskControls();
+        TaskControlService.TaskContract verified = taskControls.load(sessionId);
+        boolean goalVerified =
+            verified != null && verified.execution() != null && ExecutionMode.GOAL.is(verified.execution().mode())
+                && ExecutionPhase.VERIFIED.is(verified.execution().phase());
+        RunCompleted effective = completed;
+        if (goalVerified) {
+            planSink.update(List.of(), "目标已核验完成，清理执行计划");
+            if (!completed.openSteps().isEmpty()) {
+                effective = new RunCompleted(completed.summary(), completed.changedFiles(), completed.checks(),
+                    completed.planTotal(), completed.planTotal(), List.of());
+            }
+        }
+        // 显式未完成的计划保留为待复核；当完成门已判定只读或已验证交付时，RunCompleted.openSteps() 已清空，这里以它为单一真源
+        TaskControlService.TaskContract task = effective.openSteps().isEmpty() ? taskControls.finish(sessionId)
+            : taskControls.status(sessionId, TaskControlStatus.AWAITING_REVIEW);
+        RunCompleted delivered = effective;
+        if (task != null && TaskControlStatus.AWAITING_REVIEW.is(task.status())) {
+            ArrayList<String> open = new ArrayList<>(effective.openSteps());
+            task.acceptance().stream().filter(item -> !item.checked()).forEach(item -> open.add("待验收：" + item.text()));
+            delivered = new RunCompleted(effective.summary(), effective.changedFiles(), effective.checks(),
+                effective.planDone() + (int)task.acceptance().stream().filter(item -> item.checked()).count(),
+                effective.planTotal() + task.acceptance().size(), open);
+        }
+        return delivered;
+    }
+
+    private static boolean isTerminalEvent(SessionEvent event) {
+        return event instanceof RunCompleted || event instanceof RunFailed || event instanceof RunCancelled
+            || event instanceof RunEnded;
+    }
+
+    private static boolean isSqliteBusy(Throwable error) {
+        for (Throwable cursor = error; cursor != null; cursor = cursor.getCause()) {
+            String message = cursor.getMessage();
+            if (message != null && (message.contains("SQLITE_BUSY") || message.contains("SQLITE_LOCKED")
+                || message.contains("database is locked") || message.contains("database table is locked"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void sleepRetryBackoff(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
