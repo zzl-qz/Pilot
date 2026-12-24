@@ -19,7 +19,7 @@ import java.util.function.Predicate;
  */
 public class CodeGraph {
 
-    private static final Predicate<String> ALLOW_ALL_PATHS = path -> true;
+    private static final Predicate<String> ALLOW_ALL_PATHS = path -> true; // 默认放行所有路径的可见性谓词
     private static final Set<String> GENERIC_METHOD_NAMES = Set.of("run", "get", "set", "close", "start", "stop",
             "execute", "apply", "build", "init", "open", "read", "write", "tostring", "equals", "hashcode", "valueof",
             "main", "call", "update"); // 高频通用方法名，单独出现不能证明存在调用关系
@@ -31,6 +31,7 @@ public class CodeGraph {
 
     private final CodeIndex codeIndex; // 底层增量代码索引
 
+    /** 绑定底层增量索引，用于查询定义和引用关系 */
     public CodeGraph(CodeIndex codeIndex) {
         this.codeIndex = Checks.isNotNull(codeIndex, "代码索引不能为空");
     }
@@ -70,6 +71,7 @@ public class CodeGraph {
         return List.copyOf(definitions);
     }
 
+    /** 规范化用户提示路径，统一斜杠并去掉开头的根斜杠 */
     private static String normalizeHintPath(String preferredPath) {
         String normalized = Copies.trimmed(preferredPath).replace('\\', '/');
         while (normalized.startsWith("/")) {
@@ -105,6 +107,7 @@ public class CodeGraph {
      * 按文件相对路径聚合文件内所有符号的影响半径（定义、生产调用方与关联测试文件）
      */
     public ImpactReport analyzeFileImpactRadius(String relativePath, Predicate<String> isPathVisible) {
+        // 规范化输入路径，去掉 ./ 前缀，不可见文件直接跳过符号拉取
         String normalized = Checks.isNotBlank(relativePath, "文件路径不能为空").replace('\\', '/');
         while (normalized.startsWith("./")) {
             normalized = normalized.substring(2);
@@ -112,11 +115,15 @@ public class CodeGraph {
         Predicate<String> visibility = isPathVisible == null ? ALLOW_ALL_PATHS : isPathVisible;
         List<SymbolEntry> definitions =
                 visibility.test(normalized) ? codeIndex.findSymbolsInFile(normalized) : List.of();
+
+        // 逐个汇总文件内所有符号的直接调用方和测试，再把文件自身从调用方里剔除
         ImpactCollector collector = new ImpactCollector();
         for (SymbolEntry symbol : definitions) {
             classifyVisibleReferences(symbol.name(), List.of(symbol), visibility, collector);
         }
         collector.productionCallers.remove(normalized);
+
+        // 补齐按命名约定匹配的同名测试，再沿生产调用方往外多追一跳关联测试
         addConventionMatchedTests(normalized, collector.affectedTests);
         collector.affectedTests.removeIf(path -> !visibility.test(path));
         collectTransitiveTests(collector.productionCallers, visibility, collector.affectedTests);
@@ -138,6 +145,7 @@ public class CodeGraph {
         return sortPaths(relatedTests);
     }
 
+    /** 为单个变更文件找关联测试：本身就是测试直接加入，否则按符号引用 + 文件名约定双向匹配 */
     private void collectTestsForChangedPath(String rawPath, Set<String> relatedTests) {
         if (Texts.isBlank(rawPath)) {
             return;
@@ -153,6 +161,7 @@ public class CodeGraph {
         addConventionMatchedTests(normalized, relatedTests);
     }
 
+    /** 把所有引用了目标符号的可见文件分流为生产调用方与受影响测试 */
     private void classifyVisibleReferences(String symbolName, List<SymbolEntry> definitions,
             Predicate<String> visibility, ImpactCollector collector) {
         Set<String> definitionFiles = collectDefinitionFiles(definitions);
@@ -179,6 +188,7 @@ public class CodeGraph {
         }
     }
 
+    /** 沿着生产源码文件里的符号往外再追一跳，捞出间接覆盖它们的测试文件 */
     private void collectTransitiveTests(Set<String> sourceFiles, Predicate<String> visibility,
             Set<String> affectedTests) {
         for (String sourceFile : sourceFiles) {
@@ -191,6 +201,7 @@ public class CodeGraph {
         }
     }
 
+    /** 收集直接引用了指定符号且可见的测试文件，低区分度方法名要求同文件也提到所属容器 */
     private void addReferencingTestFiles(SymbolEntry symbol, Predicate<String> visibility, Set<String> affectedTests) {
         for (String referencingFile : codeIndex.findFilesReferencing(symbol.name())) {
             if (!isTestPath(referencingFile) || !visibility.test(referencingFile)) {
@@ -203,11 +214,13 @@ public class CodeGraph {
         }
     }
 
+    /** 极短名或 get/set/run 这类高频词区分度太低，单独出现不足以说明调用关系 */
     private static boolean isLowDiscrimination(String name) {
         String trimmed = name == null ? "" : name.strip();
         return trimmed.length() <= 2 || GENERIC_METHOD_NAMES.contains(trimmed.toLowerCase(Locale.ROOT));
     }
 
+    /** 判断一组同名定义整体是否属于低区分度方法名 */
     private static boolean isLowDiscrimination(String symbolName, List<SymbolEntry> definitions) {
         // 目标符号全是类型定义或顶层函数时本身即为高区分度锚点，不做通用名过滤
         boolean anchored = !definitions.isEmpty() && definitions.stream().allMatch(entry -> isTypeSymbol(entry.kind())
@@ -218,6 +231,7 @@ public class CodeGraph {
         return isLowDiscrimination(symbolName);
     }
 
+    /** 判断单个符号是否属于低区分度成员方法 */
     private static boolean isLowDiscrimination(SymbolEntry symbol) {
         if (symbol == null || isTypeSymbol(symbol.kind())) {
             return false;
@@ -228,11 +242,13 @@ public class CodeGraph {
         return isLowDiscrimination(symbol.name());
     }
 
+    /** 判断符号种类是否属于类型声明（类/接口/记录/枚举/类型别名） */
     private static boolean isTypeSymbol(SymbolKind kind) {
         return kind == SymbolKind.CLASS || kind == SymbolKind.INTERFACE || kind == SymbolKind.RECORD
                 || kind == SymbolKind.ENUM || kind == SymbolKind.TYPE_ALIAS;
     }
 
+    /** 检查候选文件是否同时引用了符号所属的容器类型，作为低区分度方法名的共现校验 */
     private boolean sharesContainer(SymbolEntry symbol, String candidatePath) {
         String container = symbol.containerName();
         if (container.isEmpty()) {
@@ -242,6 +258,7 @@ public class CodeGraph {
                 .map(snapshot -> snapshot.referencedIdentifiers().contains(container)).orElse(false);
     }
 
+    /** 检查候选文件是否引用了任意一个定义所属容器类型 */
     private boolean referencesAnyContainer(String candidatePath, Set<String> containers) {
         if (containers.isEmpty()) {
             return false;
@@ -250,6 +267,7 @@ public class CodeGraph {
                 .map(snapshot -> containers.stream().anyMatch(snapshot.referencedIdentifiers()::contains)).orElse(false);
     }
 
+    /** 兜底按文件名约定捞测试（例如改了 Foo.java 就顺带匹配包含 foo 的测试路径） */
     private void addConventionMatchedTests(String sourcePath, Set<String> relatedTests) {
         String baseName = FileNames.stem(sourcePath);
         if (baseName.isEmpty()) {
@@ -264,16 +282,19 @@ public class CodeGraph {
         }
     }
 
+    /** 过滤掉对当前会话不可见路径上的符号定义 */
     private static List<SymbolEntry> filterVisibleDefinitions(List<SymbolEntry> definitions,
             Predicate<String> visibility) {
         return definitions.stream().filter(entry -> visibility.test(entry.relativePath())).toList();
     }
 
+    /** 构造定义排序器：先比匹配分，再按路径和行号保持稳定顺序 */
     private static Comparator<SymbolEntry> buildDefinitionComparator(String preferredPath) {
         return Comparator.<SymbolEntry>comparingInt(entry -> rankDefinition(entry, preferredPath))
                 .thenComparing(SymbolEntry::relativePath).thenComparingInt(SymbolEntry::startLine);
     }
 
+    /** 给候选定义打分（分越低越靠前）：优先命中提示路径，其次生产代码优于测试代码 */
     private static int rankDefinition(SymbolEntry entry, String preferredPath) {
         int score = entry.isTestSymbol() ? 10 : 0;
         if (preferredPath.isEmpty()) {
@@ -289,6 +310,7 @@ public class CodeGraph {
         return score;
     }
 
+    /** 提取一组符号定义所涉及的去重文件路径集合 */
     private static Set<String> collectDefinitionFiles(List<SymbolEntry> definitions) {
         Set<String> files = new LinkedHashSet<>();
         for (SymbolEntry entry : definitions) {
@@ -297,6 +319,7 @@ public class CodeGraph {
         return files;
     }
 
+    /** 按字典序输出不可变路径列表 */
     private static List<String> sortPaths(Set<String> paths) {
         return paths.stream().sorted().toList();
     }
@@ -308,6 +331,8 @@ public class CodeGraph {
         if (Texts.isBlank(relativePath)) {
             return false;
         }
+
+        // 统一斜杠并转小写，覆盖 Java/Kotlin/JS/TS/Go/Rust/Python 常见测试目录与后缀
         String lower = relativePath.replace('\\', '/').toLowerCase(Locale.ROOT);
         if (lower.contains("/test/") || lower.contains("/tests/") || lower.contains("/__tests__/")
                 || lower.endsWith("test.java") || lower.endsWith("tests.java") || lower.endsWith("it.java")
@@ -320,9 +345,12 @@ public class CodeGraph {
                 || lower.endsWith("_test.py") || lower.contains("/test_") || lower.startsWith("test_")) {
             return true;
         }
+
+        // 兜底识别 scripts/ 下的 check-*.js / verify-*.js 定向校验脚本
         return isTargetedCheckScriptPath(lower);
     }
 
+    /** 判断路径是否为 scripts/ 目录下的 check-* 或 verify-* 校验脚本 */
     private static boolean isTargetedCheckScriptPath(String lowerSlashPath) {
         int slash = lowerSlashPath.lastIndexOf('/');
         if (slash < 0) {

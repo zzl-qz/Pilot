@@ -12,6 +12,7 @@ import com.pilot.kit.util.Copies;
 public record VerifyReport(String adapterName, boolean isPassed, int passedCount, int failedCount, int skippedCount,
         List<TestFailureDetail> failures, String summary) {
 
+    /** 构造时做边界校验并做防御性拷贝，防止负数统计或外部篡改失败列表 */
     public VerifyReport {
         adapterName = Checks.isNotBlank(adapterName, "适配器名称不能为空");
         Checks.isTrue(passedCount >= 0 && failedCount >= 0 && skippedCount >= 0, "测试计数不能为负数");

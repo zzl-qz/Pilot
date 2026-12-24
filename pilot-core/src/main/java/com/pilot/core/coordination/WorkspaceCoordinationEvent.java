@@ -17,6 +17,7 @@ public record WorkspaceCoordinationEvent(long sequence, Instant timestamp, Works
 
     private static final int ENVELOPE_BYTES = 96; // 事件信封自身估算基础开销
 
+    /** 校验序号从 1 起步且必填元数据非空，并冻结详情映射 */
     public WorkspaceCoordinationEvent {
         Checks.isTrue(sequence >= 1, () -> new IllegalArgumentException("sequence 必须从 1 开始，当前值：" + sequence));
         Checks.isNotNull(timestamp, "timestamp 不能为空");
@@ -34,12 +35,15 @@ public record WorkspaceCoordinationEvent(long sequence, Instant timestamp, Works
      * 判断事件对指定协调范围是否可见：项目级事件仅对同项目可见，目录事件需落在范围内且不跨项目
      */
     public boolean visibleTo(ProjectCoordinationScope scope) {
+        // 空范围或明确属于不同项目的事件直接不可见
         if (scope == null || scope.isEmpty()) {
             return false;
         }
         if (projectId != null && scope.projectId() != null && !projectId.equals(scope.projectId())) {
             return false;
         }
+
+        // 不带具体目录的属于项目级广播，只认 projectId 精确一致；带目录的按路径归属判定
         if (directory == null) {
             return projectId != null && projectId.equals(scope.projectId());
         }
@@ -78,6 +82,7 @@ public record WorkspaceCoordinationEvent(long sequence, Instant timestamp, Works
         return new WorkspaceCoordinationEvent(sequence, timestamp, type, projectId, sessionId, null, "", Map.of());
     }
 
+    /** 按 Unicode 码点安全截断文本，避免把代理对或表情符号从中间切裂 */
     private static String truncate(String text, int limit) {
         if (text == null || text.length() <= limit) {
             return Copies.text(text);

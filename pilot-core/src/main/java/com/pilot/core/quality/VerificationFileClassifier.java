@@ -73,6 +73,7 @@ final class VerificationFileClassifier {
      * 判断单个路径是否属于需校验的工程代码或配置；纯文档、元信息、静态资源、独立展示 HTML 与临时文件返回 false
      */
     static boolean isVerifiableFile(String path) {
+        // 先剔除空路径、临时草稿文件和 .pilot/workflows、.pilot/e2e、本地运行配置目录
         if (path == null || path.isBlank() || scratchToken(path) != null) {
             return false;
         }
@@ -82,6 +83,8 @@ final class VerificationFileClassifier {
                 || normalized.contains("/.pilot/e2e/") || isLocalRuntimeConfigPath(normalized)) {
             return false;
         }
+
+        // 再排除纯仓库元信息、纯文档和图片字体等静态资源
         int slash = normalized.lastIndexOf('/');
         String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
         if (META_FILE_NAMES.contains(leaf)) {
@@ -91,6 +94,8 @@ final class VerificationFileClassifier {
                 || ASSET_SUFFIXES.stream().anyMatch(normalized::endsWith)) {
             return false;
         }
+
+        // HTML 和 JSON 要结合目录区分“独立展示文档/测试夹具数据”与“真正参与构建的源码/配置”
         if (HTML_SUFFIXES.stream().anyMatch(normalized::endsWith)) {
             return !isStandaloneDocHtml(normalized, slash, leaf);
         }
@@ -132,6 +137,7 @@ final class VerificationFileClassifier {
         return ARTIFACT_DELIVERABLE_SUFFIXES.stream().anyMatch(normalized::endsWith);
     }
 
+    /** 统一为小写正斜杠并去掉前导 ./，供交付物和文件类型比对使用 */
     static String normalizeArtifactPath(String raw) {
         String normalized = raw == null ? "" : raw.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
         while (normalized.startsWith("./")) {
@@ -145,6 +151,7 @@ final class VerificationFileClassifier {
         return slash >= 0 ? normalizedPath.substring(slash + 1) : normalizedPath;
     }
 
+    /** 区分数据/夹具目录下的纯数据 JSON 与 package.json/tsconfig 等需要校验的工程配置 JSON */
     private static boolean isRuntimeDataJson(String normalized, int lastSlash, String leaf) {
         if (lastSlash < 0 || !normalized.endsWith(".json") || isVerifiableJsonConfig(leaf)) {
             return false;
@@ -157,12 +164,14 @@ final class VerificationFileClassifier {
         return false;
     }
 
+    /** 判断是否为工程配置或 Schema 契约类 JSON 文件 */
     private static boolean isVerifiableJsonConfig(String leaf) {
         return VERIFIABLE_JSON_CONFIG_NAMES.contains(leaf) || leaf.startsWith("tsconfig.")
                 || leaf.startsWith("jsconfig.") || leaf.startsWith(".") || leaf.endsWith(".config.json")
                 || leaf.endsWith(".schema.json");
     }
 
+    /** 判断 HTML 是否属于独立展示文档/报告而非前端源码（src/templates 下的一律算代码） */
     private static boolean isStandaloneDocHtml(String normalized, int lastSlash, String leaf) {
         if (lastSlash < 0) {
             // 根目录下的 index.html / index.htm 常见为前端工程入口；其余根目录独立 HTML 视为展示文档产物

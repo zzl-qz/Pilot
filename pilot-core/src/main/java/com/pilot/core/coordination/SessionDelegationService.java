@@ -32,6 +32,7 @@ public class SessionDelegationService {
         String acceptanceCriteria, String workspace, boolean worktreeIsolated, boolean autoRetry, int maxRetries,
         int maxNudges) {
 
+        /** 校验主从会话和任务目标非空，并把重试与催办上限钳制在允许区间内 */
         public CreateCommand {
             masterSessionId = Checks.isNotBlank(masterSessionId, "masterSessionId 不能为空");
             workerSessionId = Checks.isNotBlank(workerSessionId, "workerSessionId 不能为空");
@@ -43,16 +44,19 @@ public class SessionDelegationService {
             maxNudges = Math.clamp(maxNudges, 0, SessionDelegation.MAX_NUDGES_LIMIT);
         }
 
+        /** 快速构造默认委派命令（开启自动重试，沿用默认重试与催办次数） */
         public static CreateCommand of(String masterSessionId, String workerSessionId, String title, String objective) {
             return new CreateCommand(masterSessionId, workerSessionId, title, objective, "", "", false, true,
                 SessionDelegation.DEFAULT_MAX_RETRIES, SessionDelegation.DEFAULT_MAX_NUDGES);
         }
 
+        /** 切换自动重试开关，返回新的不可变命令副本 */
         public CreateCommand withAutoRetry(boolean enabled) {
             return new CreateCommand(masterSessionId, workerSessionId, title, objective, acceptanceCriteria, workspace,
                 worktreeIsolated, enabled, maxRetries, maxNudges);
         }
 
+        /** 覆盖最大重试和最大催办次数，返回新的不可变命令副本 */
         public CreateCommand withLimits(int nextMaxRetries, int nextMaxNudges) {
             return new CreateCommand(masterSessionId, workerSessionId, title, objective, acceptanceCriteria, workspace,
                 worktreeIsolated, autoRetry, nextMaxRetries, nextMaxNudges);
@@ -66,6 +70,7 @@ public class SessionDelegationService {
     private final SessionDelegationTransitions transitions; // 委派生命周期流转执行器
     private final SessionDelegationWakeupGate wakeupGate = new SessionDelegationWakeupGate(); // 主会话唤醒去重与熔断闸门
 
+    /** 完整装配构造器：初始化流转器与唤醒闸门，并从持久化快照恢复历史委派与已通知指纹 */
     public SessionDelegationService(SessionRepository sessions, CoordinationScopeResolver scopes,
         WorkspaceEventPublisher events, DelegationSnapshotStore store, Clock clock) {
         SessionRepository checkedSessions = Checks.isNotNull(sessions, "sessions 不能为空");
@@ -83,6 +88,7 @@ public class SessionDelegationService {
         }
     }
 
+    /** 使用内存快照和系统时钟的便捷构造器，供单测或无持久化场景使用 */
     public SessionDelegationService(SessionRepository sessions, CoordinationScopeResolver scopes,
         WorkspaceEventPublisher events) {
         this(sessions, scopes, events, new DelegationSnapshotStore.InMemory(), Clock.systemUTC());
@@ -172,6 +178,7 @@ public class SessionDelegationService {
         }
     }
 
+    /** 按主会话 ID 查询其派发出的全部委派记录 */
     public List<SessionDelegation> listByMaster(String masterSessionId) {
         if (masterSessionId == null || masterSessionId.isBlank()) {
             return List.of();
@@ -181,6 +188,7 @@ public class SessionDelegationService {
         }
     }
 
+    /** 按执行子会话 ID 查询其承接的全部委派记录 */
     public List<SessionDelegation> listByWorker(String workerSessionId) {
         if (workerSessionId == null || workerSessionId.isBlank()) {
             return List.of();
@@ -190,18 +198,21 @@ public class SessionDelegationService {
         }
     }
 
+    /** 列出当前全部未进入终态的活跃委派记录 */
     public List<SessionDelegation> listActive() {
         synchronized (lock) {
             return transitions.listActive();
         }
     }
 
+    /** 列出内存中的全部委派记录（含保留的近期终态历史） */
     public List<SessionDelegation> listAll() {
         synchronized (lock) {
             return transitions.listAll();
         }
     }
 
+    /** 按委派 ID 精确查找单条委派记录 */
     public Optional<SessionDelegation> find(String delegationId) {
         if (delegationId == null || delegationId.isBlank()) {
             return Optional.empty();
@@ -258,12 +269,14 @@ public class SessionDelegationService {
         return mutation;
     }
 
+    /** 在持锁状态下淘汰超限的旧终态记录，并原子保存当前委派与已通知指纹快照 */
     private void persistLocked() {
         List<SessionDelegation> currentList = transitions.rawList();
         SessionDelegation.pruneOldestTerminal(currentList, MAX_RETAINED_TERMINAL);
         store.save(new DelegationSnapshotStore.Snapshot(currentList, wakeupGate.notifiedDigests()));
     }
 
+    /** 在释放主锁后向事件总线发布非空事件草稿 */
     private void publish(WorkspaceEventDraft event) {
         if (event != null) {
             events.publish(event);

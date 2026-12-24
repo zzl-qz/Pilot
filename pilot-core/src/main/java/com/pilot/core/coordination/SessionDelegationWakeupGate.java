@@ -59,6 +59,7 @@ class SessionDelegationWakeupGate {
         return true;
     }
 
+    /** 先比对已通知指纹去重，再滚掉 10 分钟窗口外的旧记录检查唤醒次数是否超限 */
     private boolean canAcquireClean(String master, String cleanDigest, Instant now) {
         if (cleanDigest.equals(notifiedDigests.get(master))) {
             return false;

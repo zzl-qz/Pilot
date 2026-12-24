@@ -42,6 +42,7 @@ public class EnvironmentSanitizer {
         if (host == null) {
             return result;
         }
+        // 逐个过一遍白/黑名单，跳过空键值以及命中凭据或注入黑名单的变量
         for (Map.Entry<String, String> entry : host.entrySet()) {
             String name = entry.getKey();
             if (name == null || entry.getValue() == null) {
@@ -67,6 +68,7 @@ public class EnvironmentSanitizer {
         return result;
     }
 
+    /** 判断单个变量名是否允许传给子进程：先拦凭据和注入变量，再对 PILOT_* 做白名单收口 */
     public boolean allowed(String name) {
         if (name == null || name.isBlank()) {
             return false;
@@ -91,6 +93,7 @@ public class EnvironmentSanitizer {
         return host.keySet().stream().filter(name -> !allowed(name)).sorted().toList();
     }
 
+    /** 忽略大小写匹配调用方显式放行的额外变量名 */
     private boolean matchesExtraAllowed(String name) {
         for (String allowed : extraAllowed) {
             if (allowed.equalsIgnoreCase(name)) {
@@ -100,6 +103,7 @@ public class EnvironmentSanitizer {
         return false;
     }
 
+    /** 拦截动态链接器劫持（LD_/DYLD_）与 shell 启动函数注入（BASH_FUNC_ 等） */
     private static boolean isDangerousInjectionVar(String upper) {
         return DANGEROUS_INJECTION_VARS.contains(upper)
                 || upper.startsWith("LD_")

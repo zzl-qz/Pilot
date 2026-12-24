@@ -31,6 +31,7 @@ final class E2eLiveUiClassifier {
     private E2eLiveUiClassifier() {
     }
 
+    /** 只要改动清单里有一个前端界面或后端 API 路由文件，就需要拉起实机 E2E 验收 */
     static boolean requiresLiveUiE2e(Collection<String> changedFiles) {
         if (changedFiles == null || changedFiles.isEmpty()) {
             return false;
@@ -43,7 +44,9 @@ final class E2eLiveUiClassifier {
         return false;
     }
 
+    /** 判断单个改动路径是否属于前端页面/样式、前端脚本或后端 Web 路由，单测文件一律排除 */
     private static boolean isLiveUiOrApiFile(String raw) {
+        // 先剔除不可验证文件和各类单测文件，避免改个单测就触发重型 E2E
         if (!VerificationCheck.isVerifiableFile(raw)) {
             return false;
         }
@@ -54,12 +57,14 @@ final class E2eLiveUiClassifier {
         if (normalized.isEmpty() || UNIT_TEST_FILE_PATTERN.matcher(normalized).matches()) {
             return false;
         }
+
+        // 后缀直接是前端视图/样式，或文件名明显是 Controller/Router 的，直接命中
         if (UI_EXTENSIONS.stream().anyMatch(normalized::endsWith)
                 || API_ROUTE_FILE_PATTERN.matcher(normalized).matches()) {
             return true;
         }
 
-        // 检查目录段是否属于前端源码目录或后端 API 路由目录
+        // 剩下按目录特征段兜底：前端目录下的 js/ts 脚本、API 目录下的服务代码都算触及界面/接口
         String[] segments = normalized.split("/");
         boolean inFrontendDir = false;
         boolean inApiDir = false;
@@ -73,6 +78,7 @@ final class E2eLiveUiClassifier {
         return inApiDir && isBackendOrWebCodeExtension(normalized);
     }
 
+    /** 判断路径是否属于常见后端或前端脚本源码后缀，挡掉 API 目录下的文档或杂项文件 */
     private static boolean isBackendOrWebCodeExtension(String normalized) {
         return normalized.endsWith(".java") || normalized.endsWith(".kt") || normalized.endsWith(".kts")
                 || normalized.endsWith(".cs") || normalized.endsWith(".go") || normalized.endsWith(".py")

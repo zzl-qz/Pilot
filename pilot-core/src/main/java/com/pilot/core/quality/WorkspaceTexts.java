@@ -28,6 +28,7 @@ public final class WorkspaceTexts {
         return readBounded(workspace, relativePath, MAX_BYTES);
     }
 
+    /** 校验工作区路径安全后，在字节上限内读取纯 UTF-8 文本；越界、二进制或超限时返回 null */
     static String readBounded(Path workspace, String relativePath, int maxBytes) {
         if (workspace == null || relativePath == null || relativePath.isBlank()) {
             return null;
@@ -40,6 +41,7 @@ public final class WorkspaceTexts {
         }
     }
 
+    /** 不跟随符号链接有界读取普通文件：多读 1 字节判断超限，遇二进制或非法 UTF-8 均返回 null */
     static String readRegularFile(Path file, int maxBytes) {
         if (file == null || maxBytes <= 0 || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return null;
@@ -55,6 +57,7 @@ public final class WorkspaceTexts {
         }
     }
 
+    /** 严格 UTF-8 解码，遇到损坏字节或不可映射字符立即抛错而不是静默替换成问号 */
     private static String decodeUtf8(byte[] bytes) throws CharacterCodingException {
         return StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)

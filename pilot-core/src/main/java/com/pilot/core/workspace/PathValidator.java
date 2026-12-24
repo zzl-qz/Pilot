@@ -59,9 +59,13 @@ public class PathValidator {
         this(root, extraRoots, scope, null);
     }
 
+    /**
+     * 核心构造：先把默认根解析成 realPath（规避 macOS /var 与 Windows 8.3 短名偏差），再整理全部可见根
+     */
     private PathValidator(Path root, List<Path> extraRoots, AgentScope scope, WriteGuard writeGuard) {
         Checks.isNotNull(root, "root 不能为空");
 
+        // 必须校验默认根是真实存在的目录并取 realPath，防止后续 startsWith 边界判定因软链失准
         Path absolute = root.toAbsolutePath().normalize();
         Checks.isTrue(Files.isDirectory(absolute), "工作区根目录不是有效目录：" + absolute);
         try {
@@ -70,12 +74,14 @@ public class PathValidator {
             throw new UncheckedIOException("无法解析工作区根目录：" + absolute, e);
         }
 
+        // 过滤并去重额外根目录，剔除与主根重叠或不存在的无效路径
         this.scope = scope;
         this.roots = RealPaths.visible(this.root, extraRoots, true);
         this.readOnlyRoots = List.of();
         this.writeGuard = writeGuard;
     }
 
+    /** 内部快路径构造：复用已解析好的真实路径集合，避免 with* 派生时重复走磁盘 realPath */
     private PathValidator(Path root, List<Path> roots, List<Path> readOnlyRoots, AgentScope scope,
                           WriteGuard writeGuard, boolean resolved) {
         this.root = root;
@@ -100,6 +106,7 @@ public class PathValidator {
             return this;
         }
 
+        // 逐个转为真实目录，已经归属可写根或重复被其他只读根覆盖的直接跳过
         List<Path> resolved = new ArrayList<>(readOnlyRoots);
         for (Path candidate : extraReadOnlyRoots) {
             Path real = candidate == null ? null : RealPaths.directory(candidate);
@@ -209,6 +216,9 @@ public class PathValidator {
         return relative.isEmpty() ? "." : relative;
     }
 
+    /**
+     * 解析原始路径字符串，相对路径默认挂到主工作区根下并做语法归一化
+     */
     private ParsedCandidate parseCandidate(String rawPath) {
         String value = Checks.isNotBlank(rawPath, "path 不能为空");
         Path given;
@@ -220,12 +230,18 @@ public class PathValidator {
         return new ParsedCandidate(value, (given.isAbsolute() ? given : root.resolve(given)).normalize());
     }
 
+    /**
+     * 校验已解析路径是否落在子 Agent 的可读白名单内（工作区根 "." 放行）
+     */
     private void enforceScope(Path resolved) {
         String relative = display(resolved);
         Checks.isTrue(scope == null || ".".equals(relative) || scope.allowsPath(relative),
                 () -> new WorkspaceViolationException(scope.denialHint(relative)));
     }
 
+    /**
+     * 写前三重拦截：禁止写只读参考目录、禁止写 .git/.pilot 元数据目录、校验子 Agent 写范围与动态守卫
+     */
     private Path checkWritable(Path resolved) {
         // 1. 必须归属于可写根目录，而非只读参考目录
         Path owningBound = boundFor(resolved, false);
@@ -256,12 +272,16 @@ public class PathValidator {
     private Path boundFor(Path candidate, boolean includeReadOnly) {
         Path match = root;
         int best = -1;
+
+        // 先在可写根目录里找层级最深（最具体）的命中根，防止嵌套目录匹配错归属
         for (Path bound : roots) {
             if (!candidate.startsWith(bound) || bound.getNameCount() <= best) continue;
             match = bound;
             best = bound.getNameCount();
         }
         if (!includeReadOnly) return match;
+
+        // 读场景再扫外部只读参考根，同样优先取最具体的那个根
         for (Path bound : readOnlyRoots) {
             if (!candidate.startsWith(bound) || bound.getNameCount() <= best) continue;
             match = bound;

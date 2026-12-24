@@ -24,6 +24,9 @@ public class AgentScope {
     private final List<String> denyCommands; // 禁止执行的命令参数前缀黑名单
     private final boolean writable; // 是否允许执行文件写入操作
 
+    /**
+     * 私有构造：把路径、工具名、命令前缀统一规整并去重，防止大小写或多余斜杠绕过校验
+     */
     private AgentScope(Collection<String> allowFiles, Collection<String> denyFiles, Collection<String> writableFiles,
                        Collection<String> allowTools, Collection<String> denyTools, Collection<String> allowCommands,
                        Collection<String> denyCommands, boolean writable) {
@@ -61,6 +64,9 @@ public class AgentScope {
                 writable);
     }
 
+    /**
+     * 配置允许和禁止调用的工具清单（禁止清单优先级高于允许清单）
+     */
     public AgentScope withTools(Collection<String> allowTools, Collection<String> denyTools) {
         return new AgentScope(allowFiles, denyFiles, writableFiles, allowTools, denyTools, allowCommands, denyCommands,
                 writable);
@@ -74,6 +80,9 @@ public class AgentScope {
                 writable);
     }
 
+    /**
+     * 返回切换了可写总开关的新权限视图，其余规则保持不变
+     */
     public AgentScope withWritable(boolean writable) {
         return new AgentScope(allowFiles, denyFiles, writableFiles, allowTools, denyTools, allowCommands, denyCommands,
                 writable);
@@ -218,6 +227,7 @@ public class AgentScope {
             return false;
         }
 
+        // 先洗掉空参数并统一转小写，避免参数大小写差异绕过命令黑白名单
         List<String> tokens = new ArrayList<>();
         for (String arg : args) {
             if (arg != null && !arg.isBlank()) {
@@ -227,6 +237,8 @@ public class AgentScope {
         if (tokens.isEmpty()) {
             return false;
         }
+
+        // 禁止清单永远优先于允许清单；白名单留空代表不额外限制
         if (denyCommands.stream().anyMatch(pattern -> ScopePatternMatcher.commandMatches(pattern, tokens))) {
             return false;
         }
@@ -238,11 +250,14 @@ public class AgentScope {
      * 生成注入子 Agent 系统提示词的权限边界说明
      */
     public String describe() {
+        // 先拼可读/禁读路径，让子代理一开始就知道自己能看哪些目录
         StringBuilder out = new StringBuilder();
         out.append(allowFiles.isEmpty() ? "- 可读文件：整个工作区" : "- 可读文件：\n" + bullets(allowFiles));
         if (!denyFiles.isEmpty()) {
             out.append("\n- 禁止访问：\n").append(bullets(denyFiles));
         }
+
+        // 再补充工具与命令的允许/禁止清单
         if (!allowTools.isEmpty()) {
             out.append("\n- 可用工具：").append(String.join(" / ", allowTools));
         }
@@ -255,6 +270,8 @@ public class AgentScope {
         if (!denyCommands.isEmpty()) {
             out.append("\n- 禁用命令：").append(String.join(" / ", denyCommands));
         }
+
+        // 最后把写入边界说死（只读 / 限定负责范围 / 全范围可写）
         out.append(writable
                 ? (writableFiles.isEmpty() ? "\n- 改动权限：可以在允许范围内修改文件" : "\n- 可写负责范围（其余文件只读）：\n" + bullets(writableFiles))
                 : "\n- 改动权限：只读，不提交任何文件改动");
@@ -301,6 +318,7 @@ public class AgentScope {
         return ScopePatternMatcher.matches(rawGlob, rawPath);
     }
 
+    /** 把多条规则格式化成缩进的无序列表，供系统提示词直接拼接 */
     private static String bullets(Collection<String> values) {
         StringBuilder out = new StringBuilder();
         for (String value : values) {
@@ -312,6 +330,7 @@ public class AgentScope {
         return out.toString();
     }
 
+    /** 组装越界拒绝文案，把触发拦截的允许/禁止范围直接亮出来方便模型纠偏 */
     private static String rangeHint(String subject, String scopeLabel, String allowLabel, List<String> allow,
                                     String denyLabel, List<String> deny) {
         List<String> parts = new ArrayList<>(2);

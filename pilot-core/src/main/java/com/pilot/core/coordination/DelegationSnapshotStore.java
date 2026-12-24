@@ -22,6 +22,7 @@ public interface DelegationSnapshotStore {
     @JsonIgnoreProperties(ignoreUnknown = true)
     record Snapshot(List<SessionDelegation> delegations, Map<String, String> masterNotifiedDigests) {
 
+        /** 冻结委派列表和已通知指纹映射，保证持久化快照不可变 */
         public Snapshot {
             delegations = Copies.list(delegations);
             masterNotifiedDigests = Copies.map(masterNotifiedDigests);

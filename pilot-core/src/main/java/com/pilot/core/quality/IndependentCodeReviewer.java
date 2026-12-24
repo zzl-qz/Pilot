@@ -115,6 +115,7 @@ public class IndependentCodeReviewer {
         this(model, null, null, workspaceRoot, prompts, cancelled, () -> ReviewEvidence.EMPTY);
     }
 
+    /** 核心私有构造，校验模型客户端与提示词库必填并兜底取消信号与证据提供器 */
     private IndependentCodeReviewer(ModelClient model, ModelClient fallbackModel, ModelProfile authorProfile,
             Path workspaceRoot, PromptLibrary prompts, BooleanSupplier cancelled,
             Supplier<ReviewEvidence> evidenceSupplier) {
@@ -213,6 +214,7 @@ public class IndependentCodeReviewer {
         return runReview(goal, changes, () -> safe);
     }
 
+    /** 执行一次完整审阅流程：采集预算内 diff -> 拼隔离证据包并调模型 -> 解析 submit_code_review 结论 */
     private ReviewOutcome runReview(String goal, Map<String, TextChange> changes, Supplier<ReviewEvidence> supplier) {
         try {
             // 1. 采集生产源码 diff 并校验变更门槛与预算渲染
@@ -262,16 +264,21 @@ public class IndependentCodeReviewer {
         }
     }
 
+    /** 先走主审阅模型，全部重试耗尽仍失败且配置了不同的兜底模型时再自动切兜底端 */
     private ModelResponse invokeModelWithRetry(List<Message> messages, List<ToolDefinition> tools) {
         ModelProfile reviewerProfile = model.profile();
         log.info("Invoking independent code review: reviewerModel={} heterogeneous={}",
                 reviewerProfile == null ? "" : reviewerProfile.model(), isHeterogeneousReview());
+
+        // 优先走主审阅模型（带重试）；没配兜底端或已取消就直接把主异常抛出去
         try {
             return invokeClientWithRetry(model, messages, tools);
         } catch (RuntimeException primaryError) {
             if (fallbackModel == null || fallbackModel == model || cancelled.getAsBoolean()) {
                 throw primaryError;
             }
+
+            // 主审阅模型挂掉时切到兜底模型继续审，不因为单端故障直接放弃质量把关
             ModelProfile fallbackProfile = fallbackModel.profile();
             log.warn("Primary independent review model failed ({}); falling back to model={}",
                     primaryError.getMessage(), fallbackProfile == null ? "" : fallbackProfile.model(), primaryError);
@@ -279,13 +286,18 @@ public class IndependentCodeReviewer {
         }
     }
 
+    /** 对单个审阅模型客户端执行线性退避重试，仅在可重试的瞬时故障时继续尝试 */
     private ModelResponse invokeClientWithRetry(ModelClient target, List<Message> messages,
             List<ToolDefinition> tools) {
         RuntimeException[] lastError = {null};
         for (int attempt = 0; attempt <= MAX_REVIEW_RETRIES; attempt++) {
             if (cancelled.getAsBoolean()) return null;
+
+            // 执行单次调用，没有异常就直接返回模型响应
             ModelResponse response = invokeClientOnce(target, messages, tools, lastError);
             if (lastError[0] == null) return response;
+
+            // 不可重试的错误或已用完重试次数立即抛出，否则按递增退避休眠后再试
             RuntimeException error = lastError[0];
             if (cancelled.getAsBoolean() || attempt >= MAX_REVIEW_RETRIES || !isRetryableReviewError(error)) {
                 throw error;
@@ -298,6 +310,7 @@ public class IndependentCodeReviewer {
         throw lastError[0];
     }
 
+    /** 在 code-review 遥测作用域内发起单次模型请求，失败时把异常记入 lastError */
     private ModelResponse invokeClientOnce(ModelClient target, List<Message> messages, List<ToolDefinition> tools,
             RuntimeException[] lastError) {
         lastError[0] = null;
@@ -309,6 +322,7 @@ public class IndependentCodeReviewer {
         }
     }
 
+    /** 执行重试前休眠；若线程被中断则先恢复中断位再抛出原异常 */
     private static void sleepRetryBackoff(long delayMs, RuntimeException error) {
         if (delayMs <= 0L) return;
         try {
@@ -319,12 +333,16 @@ public class IndependentCodeReviewer {
         }
     }
 
+    /** 判定审查异常是否属于可重试的瞬时故障（优先看结构化错误分类，兜底查常见限流/网关关键字） */
     private static boolean isRetryableReviewError(RuntimeException error) {
+        // 先认结构化的 ModelClientException 分类，最准确
         if (error instanceof ModelClientException modelError && modelError.kind() != null) {
             ModelFailureKind kind = modelError.kind();
             return kind == ModelFailureKind.TRANSIENT || kind == ModelFailureKind.NETWORK
                     || kind == ModelFailureKind.INCOMPLETE;
         }
+
+        // 兜底匹配普通异常文本里的 429/502/503/504 及常见网关过载文案
         String msg = error.getMessage();
         if (msg == null || msg.isBlank()) {
             return false;
@@ -335,6 +353,7 @@ public class IndependentCodeReviewer {
                 || lower.contains("temporarily unavailable");
     }
 
+    /** 计算第 attempt 次重试的线性退避时长，允许通过系统属性在单测里设为 0 加速 */
     private static long retryBackoffMillis(int attempt) {
         long base = Long.getLong("pilot.review.retry-backoff-ms", DEFAULT_RETRY_BASE_BACKOFF_MS);
         return Math.max(0L, base) * (attempt + 1L);

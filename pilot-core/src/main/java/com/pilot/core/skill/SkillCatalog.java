@@ -32,14 +32,17 @@ public class SkillCatalog {
     public static final long MAX_BODY_BYTES = 128L * 1024; // SKILL.md 正文最大字节数
     public static final int MAX_FILES = 200; // 技能附属文件清单最大条数
     public static final int MAX_FILE_LINES = 2000; // 单附属文件最大读取行数
-    public static final SkillCatalog EMPTY = new SkillCatalog(Map.of(), List.of());
+    public static final SkillCatalog EMPTY = new SkillCatalog(Map.of(), List.of()); // 空目录单例
 
-    private static final Pattern VALID_NAME = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
+    private static final Pattern VALID_NAME = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$"); // 合法技能目录名规则
 
     /**
      * 单个扫描来源（目录 + 层级）；roots 按优先级降序传入（项目级在前）
      */
     public record Root(Path directory, SkillSource source) {
+        /**
+         * 构造时把目录转成规范绝对路径，避免后面比对和日志展示路径不统一
+         */
         public Root {
             directory = Checks.isNotNull(directory, "directory 不能为空").toAbsolutePath().normalize();
         }
@@ -48,6 +51,9 @@ public class SkillCatalog {
     private final Map<String, Skill> skills; // 按名排序的有效技能表
     private final List<SkillProblem> invalid; // 校验或扫描失败的无效技能清单
 
+    /**
+     * 内部构造：由扫描流程汇总好有效技能表和失败清单后一次性冻结
+     */
     private SkillCatalog(Map<String, Skill> skills, List<SkillProblem> invalid) {
         this.skills = skills;
         this.invalid = invalid;
@@ -150,6 +156,9 @@ public class SkillCatalog {
         return SkillResources.isSafeFileEntry(skill, file);
     }
 
+    /**
+     * 核心扫描入口：按来源优先级逐个目录装载技能，最后按需补齐内置技能并按名排序
+     */
     private static SkillCatalog scan(List<Root> roots, int maxSkills, boolean includeBuiltins) {
         Map<String, Skill> byName = new LinkedHashMap<>();
         List<SkillProblem> problems = new ArrayList<>();
@@ -231,6 +240,9 @@ public class SkillCatalog {
         }
     }
 
+    /**
+     * 把技能表按名称字典序重排，保证每次生成的目录清单顺序稳定
+     */
     private static Map<String, Skill> ordered(Map<String, Skill> byName) {
         Map<String, Skill> sorted = new LinkedHashMap<>();
         byName.entrySet().stream()
@@ -239,6 +251,9 @@ public class SkillCatalog {
         return sorted;
     }
 
+    /**
+     * 校验并加载单个技能目录：不合法的记入 problems 跳过，合法的包装成延迟加载 Skill
+     */
     private static void load(Path dir, SkillSource source, Map<String, Skill> byName, Set<String> commands,
                              List<SkillProblem> problems, int maxSkills) {
         String dirName = dir.getFileName().toString();

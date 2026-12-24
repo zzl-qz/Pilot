@@ -23,7 +23,7 @@ final class ReuseTextSupport {
     private static final Set<String> KEEP = Set.of(
             "if", "else", "for", "while", "return", "new", "null", "true", "false",
             "try", "catch", "throw", "switch", "case", "break", "continue", "function",
-            "public", "private", "protected", "static", "class", "void", "const", "let", "var", "echo");
+            "public", "private", "protected", "static", "class", "void", "const", "let", "var", "echo"); // 骨架归一时保留的语言控制关键字
 
     private ReuseTextSupport() {
     }
@@ -36,6 +36,7 @@ final class ReuseTextSupport {
         if (text == null || text.isEmpty()) {
             return lines;
         }
+        // 按行剥掉空白与注释/导包/注解头，只留真正参与重复度统计的语句行
         for (String raw : text.split("\\R")) {
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("//") || line.startsWith("#") || line.startsWith("*")
@@ -123,6 +124,7 @@ final class ReuseTextSupport {
         int len = line.length();
         StringBuilder out = new StringBuilder(len);
         int i = 0;
+        // 遇到完整闭合的单/双引号串就替换成空串 ""，未闭合的裸引号原样保留
         while (i < len) {
             char c = line.charAt(i);
             if (c != '"' && c != '\'') {
@@ -142,9 +144,11 @@ final class ReuseTextSupport {
         return out.toString();
     }
 
+    /** 从起始引号后线性扫描匹配的闭合引号下标（含反斜杠转义跳过），未闭合返回 -1 */
     private static int findClosingQuoteEnd(String line, int openIndex, char quote) {
         int len = line.length();
         int j = openIndex + 1;
+        // 碰到反斜杠跳过其后一个字符，防止把转义引号误当成字符串结尾
         while (j < len) {
             char ch = line.charAt(j);
             if (ch == '\\') {
@@ -158,7 +162,9 @@ final class ReuseTextSupport {
         return -1;
     }
 
+    /** 用动态规划求中间差异段的最长公共子序列，把 after 中未落入 LCS 的行标为新增 */
     private static void markLcsDiff(List<String> before, List<String> after, int offset, int m, int n, boolean[] mask) {
+        // 1. 自底向上填后缀 LCS 长度表
         int[][] dp = new int[m + 1][n + 1];
         for (int i = m - 1; i >= 0; i--) {
             String left = before.get(offset + i);
@@ -167,6 +173,8 @@ final class ReuseTextSupport {
                         ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
             }
         }
+
+        // 2. 沿表正向回溯：相同行双双前进，否则优先推进旧行，落在 after 侧多出来的行标为新增
         int i = 0;
         int j = 0;
         while (i < m && j < n) {
@@ -186,8 +194,10 @@ final class ReuseTextSupport {
         }
     }
 
+    /** 超大文件退化分支：按多重集频次抵消旧行，仅把净多出来的行标为新增以控内存 */
     private static void markExcess(List<String> before, List<String> after, int offset, int bEnd, int aEnd,
             boolean[] mask) {
+        // 先统计改动前中间段每行出现次数，再扫描改动后逐次抵消，余额归零后的即标为新增
         Map<String, Integer> remaining = new HashMap<>();
         for (int i = offset; i < bEnd; i++) {
             remaining.merge(before.get(i), 1, Integer::sum);

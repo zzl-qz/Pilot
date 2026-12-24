@@ -23,11 +23,13 @@ public final class OsSandbox {
     private OsSandbox() {
     }
 
+    /** 按运行平台区分的操作系统家族 */
     public enum Family {
         MAC,
         LINUX,
         WINDOWS;
 
+        /** 返回当前宿主机的平台家族 */
         static Family current() {
             if (HostOs.isMac()) {
                 return MAC;
@@ -55,6 +57,7 @@ public final class OsSandbox {
             deleteProfileFile(profileFile);
         }
 
+        /** 进程退出时异步删除本次生成的临时 Seatbelt 规则文件 */
         public void cleanupOnExit(Process process) {
             if (profileFile == null) {
                 return;
@@ -66,6 +69,7 @@ public final class OsSandbox {
             process.onExit().whenComplete((p, err) -> deleteProfileFile(profileFile));
         }
 
+        /** 按 PID 监听进程退出并回收临时 Seatbelt 规则文件（进程已结束时立即删） */
         public void cleanupOnExit(Long pid) {
             if (profileFile == null) {
                 return;
@@ -80,23 +84,17 @@ public final class OsSandbox {
         }
     }
 
-    /**
-     * 绑定运行时持久化开关（如 SettingsStore 里的命令沙箱开关）；设为 null 恢复默认关闭
-     */
+    /** 绑定运行时持久化开关（如 SettingsStore 里的命令沙箱开关）；设为 null 恢复默认关闭 */
     public static void setEnabledSupplier(BooleanSupplier supplier) {
         runtimeEnabledSupplier = supplier;
     }
 
-    /**
-     * 绑定运行时沙箱模式（只读 / 工作区可写 / 完全访问）；设为 null 恢复默认
-     */
+    /** 绑定运行时沙箱模式（只读 / 工作区可写 / 完全访问）；设为 null 恢复默认 */
     public static void setModeSupplier(Supplier<SandboxMode> supplier) {
         runtimeModeSupplier = supplier;
     }
 
-    /**
-     * 当前生效的沙箱模式：显式系统属性与严格模式优先，其次运行时配置，最后按平台可用性回退
-     */
+    /** 当前生效的沙箱模式：显式系统属性与严格模式优先，其次运行时配置，最后按平台可用性回退 */
     public static SandboxMode currentMode() {
         String explicit = System.getProperty("pilot.os.sandbox");
         if (explicit != null && !explicit.isBlank()) {
@@ -118,10 +116,9 @@ public final class OsSandbox {
         return sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 
-    /**
-     * 当前命令沙箱是否生效：仅运行时档位显式为「完全访问」或旧开关显式关闭时返回 false
-     */
+    /** 当前命令沙箱是否生效：仅运行时档位显式为「完全访问」或旧开关显式关闭时返回 false */
     public static boolean isSandboxEnabled() {
+        // 显式系统属性与严格模式优先级最高，压过运行时设置
         String explicit = System.getProperty("pilot.os.sandbox");
         if (explicit != null && !explicit.isBlank()) {
             return Boolean.parseBoolean(explicit.strip());
@@ -129,6 +126,7 @@ public final class OsSandbox {
         if (strictMode()) {
             return true;
         }
+        // 兼容旧布尔开关，显式关闭则直接放行；否则按运行时模式档位决定
         BooleanSupplier enabled = runtimeEnabledSupplier;
         if (enabled != null && !enabled.getAsBoolean()) {
             return false;
@@ -141,9 +139,7 @@ public final class OsSandbox {
         return mode == null || mode.sandboxed();
     }
 
-    /**
-     * 返回当前操作系统平台的沙箱能力简述，供前端设置页展示跨平台状态
-     */
+    /** 返回当前操作系统平台的沙箱能力简述，供前端设置页展示跨平台状态 */
     public static String platformSandboxSummary() {
         return switch (Family.current()) {
             case MAC -> MacSeatbeltSandbox.summary();
@@ -152,23 +148,17 @@ public final class OsSandbox {
         };
     }
 
-    /**
-     * Windows 是否找到了受限令牌运行器；fail-closed 模式下决定命令能否启动
-     */
+    /** Windows 是否找到了受限令牌运行器；fail-closed 模式下决定命令能否启动 */
     public static boolean windowsRunnerPresent() {
         return WindowsTokenSandbox.runnerPresent();
     }
 
-    /**
-     * 在启动受限命令前单独完成一次幂等的 Windows 工作区与缓存 NTFS ACL 预授权
-     */
+    /** 在启动受限命令前单独完成一次幂等的 Windows 工作区与缓存 NTFS ACL 预授权 */
     public static String prepareWindowsWorkspace(Path workspace, List<Path> extraWritable, SandboxMode mode) {
         return WindowsTokenSandbox.prepareWorkspace(workspace, extraWritable, mode);
     }
 
-    /**
-     * 当前平台是否具备可用沙箱后端
-     */
+    /** 当前平台是否具备可用沙箱后端 */
     public static boolean sandboxAvailable() {
         return switch (Family.current()) {
             case WINDOWS -> WindowsTokenSandbox.isAvailable();
@@ -177,16 +167,12 @@ public final class OsSandbox {
         };
     }
 
-    /**
-     * 当前平台可提供的隔离强度：Windows 受限令牌为 partial，macOS / Linux 为 full
-     */
+    /** 当前平台可提供的隔离强度：Windows 受限令牌为 partial，macOS / Linux 为 full */
     public static String enforcement() {
         return HostOs.isWindows() ? "partial" : "full";
     }
 
-    /**
-     * 登记需禁止沙箱子进程连接的本机控制端口（如 Pilot 服务端口）
-     */
+    /** 登记需禁止沙箱子进程连接的本机控制端口（如 Pilot 服务端口） */
     public static void protectLocalPort(int port) {
         OsSandboxPolicy.protectLocalPort(port);
     }
@@ -195,9 +181,7 @@ public final class OsSandbox {
         OsSandboxPolicy.unprotectLocalPort(port);
     }
 
-    /**
-     * 登记额外需禁止沙箱子进程读取的宿主敏感文件或目录
-     */
+    /** 登记额外需禁止沙箱子进程读取的宿主敏感文件或目录 */
     public static void registerSensitivePath(Path path) {
         OsSandboxPolicy.registerSensitivePath(path);
     }
@@ -206,9 +190,7 @@ public final class OsSandbox {
         OsSandboxPolicy.unregisterSensitivePath(path);
     }
 
-    /**
-     * 当前需拦截回环访问的本机端口集合（含服务端口与运行中桌面的 CDP/控制端口）
-     */
+    /** 当前需拦截回环访问的本机端口集合（含服务端口与运行中桌面的 CDP/控制端口） */
     public static Set<Integer> protectedLocalPorts() {
         return OsSandboxPolicy.protectedLocalPorts();
     }
@@ -221,50 +203,43 @@ public final class OsSandbox {
         return wrap(command, workspace, Family.current(), networkAllowed(), extraWritable, null);
     }
 
-    /**
-     * 按会话或项目覆盖开关决定是否套用 OS 沙箱（显式系统属性与严格模式优先级更高）
-     */
+    /** 按会话或项目覆盖开关决定是否套用 OS 沙箱（显式系统属性与严格模式优先级更高） */
     public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, Boolean enabledOverride) {
         return wrap(command, workspace, Family.current(), networkAllowed(), extraWritable, enabledOverride);
     }
 
-    /**
-     * 按沙箱模式包装命令：只读不授权工作区写入，工作区可写沿用标准边界，完全访问不套沙箱
-     */
+    /** 按沙箱模式包装命令：只读不授权工作区写入，工作区可写沿用标准边界，完全访问不套沙箱 */
     public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, SandboxMode mode) {
         return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode, null);
     }
 
-    /**
-     * 带显式工作目录的模式包装（Windows 运行器自行设置子进程 cwd，需显式传递 --workdir）
-     */
+    /** 带显式工作目录的模式包装（Windows 运行器自行设置子进程 cwd，需显式传递 --workdir） */
     public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable, SandboxMode mode,
             Path workdir) {
         return wrapMode(command, workspace, Family.current(), networkAllowed(), extraWritable, mode, workdir);
     }
 
-    /**
-     * 删除单次调用生成的临时 Seatbelt 配置文件（仅限 .sb 普通文件，安全幂等）
-     */
+    /** 删除单次调用生成的临时 Seatbelt 配置文件（仅限 .sb 普通文件，安全幂等） */
     public static void deleteProfileFile(Path file) {
         MacSeatbeltSandbox.deleteProfileFile(file);
     }
 
-    /**
-     * 清理 ~/.pilot/sandbox-profiles/ 下超过 1 小时的陈旧 .sb 配置文件
-     */
+    /** 清理 ~/.pilot/sandbox-profiles/ 下超过 1 小时的陈旧 .sb 配置文件 */
     public static int pruneStaleProfiles() {
         return MacSeatbeltSandbox.pruneStaleProfiles();
     }
 
+    /** 根据 SandboxMode 解析可写根、只读锁、敏感拒读路径与受保护端口，并分发给对应平台沙箱 */
     static Launch wrapMode(List<String> command, Path workspace, Family family, boolean network,
             List<Path> extraWritable, SandboxMode mode, Path workdir) {
         if (mode == null) {
             return wrap(command, workspace, family, network, extraWritable, null);
         }
+        // 完全访问档位直接放行原命令，并在标签里明示未隔离
         if (!mode.sandboxed()) {
             return new Launch(List.copyOf(command), "隔离：已关闭（完全访问模式，命令直接在本机执行）", false);
         }
+        // 计算本次命令的真实工作区、可写集合、只读锁定点、敏感拒读集合与受保护端口，再交给平台后端
         Path root = OsSandboxPolicy.real(workspace);
         boolean writable = mode.workspaceWritable();
         List<Path> writeRoots = writable ? OsSandboxPolicy.writableRoots(root, family, extraWritable) : List.of();
@@ -285,6 +260,7 @@ public final class OsSandbox {
         return wrap(command, workspace, family, network, extraWritable, null);
     }
 
+    /** 按旧布尔开关决定是否套用工作区可写沙箱，并汇总路径/端口策略后分发给平台后端 */
     static Launch wrap(List<String> command, Path workspace, Family family, boolean network, List<Path> extraWritable,
             Boolean enabledOverride) {
         if (!enabled(enabledOverride)) {
@@ -299,6 +275,7 @@ public final class OsSandbox {
         return dispatch(family, command, root, writable, locked, sensitiveReads, blockedPorts, network, false, null);
     }
 
+    /** 读取命令沙箱是否允许出网（系统属性优先于环境变量，默认允许） */
     static boolean networkAllowed() {
         String property = System.getProperty("pilot.execution.command-network");
         if (property != null && !property.isBlank()) {
@@ -311,6 +288,7 @@ public final class OsSandbox {
         return true;
     }
 
+    /** 读取是否开启严格沙箱模式（开启后找不到沙箱后端直接拒绝启动，绝不静默裸跑） */
     static boolean strictMode() {
         String property = System.getProperty("pilot.sandbox.strict");
         if (property != null && !property.isBlank()) {
@@ -320,6 +298,7 @@ public final class OsSandbox {
         return env != null && Boolean.parseBoolean(env.strip());
     }
 
+    /** 拼装面向用户和日志的统一隔离状态标签 */
     static String label(String backend, boolean network, boolean readOnly) {
         return "隔离：已隔离，" + backend + "（" + (readOnly ? "工作区只读" : "工作区可写，构建缓存可写")
                 + "，.git/.pilot 只读，敏感凭据拒读，网络" + (network ? "允许" : "关闭") + "）";
@@ -419,6 +398,7 @@ public final class OsSandbox {
         return MacSeatbeltSandbox.escapeRawPath(raw);
     }
 
+    /** 包内委派：按目标平台路由到 Seatbelt / bubblewrap / Windows 受限令牌包装 */
     private static Launch dispatch(Family family, List<String> command, Path root, List<Path> writable,
             List<Path> locked, List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network, boolean readOnly,
             Path workdir) {
@@ -432,7 +412,9 @@ public final class OsSandbox {
         };
     }
 
+    /** 综合系统属性、严格模式、会话覆盖与运行时开关，判定本次调用是否应启用沙箱 */
     private static boolean enabled(Boolean enabledOverride) {
+        // 显式系统属性与严格模式最高优先，压过会话与设置覆盖
         String explicit = System.getProperty("pilot.os.sandbox");
         if (explicit != null && !explicit.isBlank()) {
             return !"false".equalsIgnoreCase(explicit.strip());
@@ -440,6 +422,7 @@ public final class OsSandbox {
         if (strictMode()) {
             return true;
         }
+        // 其次按单次会话覆盖 > 全局运行时开关 > 是否显式配置了 Windows 运行器依次回退
         if (enabledOverride != null) {
             return enabledOverride;
         }

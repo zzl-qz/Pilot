@@ -16,6 +16,7 @@ public class InMemoryProjectRepository implements ProjectRepository {
 
     private final ConcurrentMap<String, Project> projects = new ConcurrentHashMap<>(); // 内存项目索引（key 为项目 ID）
 
+    /** 新建项目并写入内存表，创建和更新时间取同一时刻 */
     @Override
     public Project create(String id, String name, List<String> folders, String baseCommit, Instant now) {
         Project project = new Project(id, name, folders, baseCommit, now, now);
@@ -33,6 +34,7 @@ public class InMemoryProjectRepository implements ProjectRepository {
         return projects.values().stream().sorted(Comparator.comparing(Project::updatedAt).reversed()).toList();
     }
 
+    /** 重命名已有项目；项目不存在时返回 false */
     @Override
     public boolean rename(String id, String name, Instant now) {
         Project existing = projects.get(id);
@@ -43,6 +45,7 @@ public class InMemoryProjectRepository implements ProjectRepository {
         return true;
     }
 
+    /** 整体替换项目绑定的文件夹列表；项目不存在时返回 false */
     @Override
     public boolean updateFolders(String id, List<String> folders, Instant now) {
         Project existing = projects.get(id);
@@ -53,6 +56,7 @@ public class InMemoryProjectRepository implements ProjectRepository {
         return true;
     }
 
+    /** 更新项目默认权限与沙箱预设；项目不存在时返回 false */
     @Override
     public boolean updateSecurityPreset(String id, String permissionMode, SandboxMode sandboxMode, Instant now) {
         Project existing = projects.get(id);

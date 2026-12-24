@@ -95,6 +95,7 @@ final class LintOutputFilter {
         return kept.toString().strip();
     }
 
+    /** 仅当单行诊断确实指向本次新增行时才追加到输出缓冲 */
     private static void appendIfAboutNewLine(StringBuilder kept, String line, List<String> sources,
             Map<String, Set<Integer>> addedLines, Map<String, String> addedBody) {
         if (!aboutNewLine(line, sources, addedLines, addedBody)) return;
@@ -108,6 +109,7 @@ final class LintOutputFilter {
         if (output == null || output.isBlank() || sources.isEmpty()) {
             return "";
         }
+        // 逐行扫描：命中改动文件就保留；如果像 ESLint 独立文件头，就把紧随其后的缩进明细一并带上
         StringBuilder kept = new StringBuilder();
         String activeSource = null;
         for (String raw : output.split("\n")) {
@@ -125,6 +127,7 @@ final class LintOutputFilter {
                 kept.append(line).append('\n');
                 continue;
             }
+            // 遇到顶格新行说明上一个文件块已结束，清空 activeSource 防误吞无关文件诊断
             if (!Character.isWhitespace(raw.charAt(0))) {
                 activeSource = null;
                 continue;
@@ -156,10 +159,12 @@ final class LintOutputFilter {
         return stripped.length() <= MAX_DETAIL_CHARS ? stripped : stripped.substring(0, MAX_DETAIL_CHARS);
     }
 
+    /** 判断一条 lint 诊断是否归因于本次新增行（按 file:line、ESLint 行:列 和正文数值引用三层兜底） */
     private static boolean aboutNewLine(String line, List<String> sources, Map<String, Set<Integer>> addedLines,
             Map<String, String> addedBody) {
         String normalized = line.replace('\\', '/');
         boolean sawNumber = false;
+        // 只要命中任一改动文件的新增行号就放行；无任何行号时才回退检查诊断是否引用了新增正文里的字面量
         for (String source : sources) {
             Set<Integer> fresh = addedLines.get(source);
             if (fresh == null) return true;
@@ -175,6 +180,7 @@ final class LintOutputFilter {
         return false;
     }
 
+    /** 同时尝试完整相对路径和短文件名两种前缀，匹配诊断行中的 name:行号 */
     private static int matchAnyNamedLineNumbers(String normalized, String source, Set<Integer> fresh) {
         boolean sawNumber = false;
         for (String name : names(source)) {
@@ -185,6 +191,7 @@ final class LintOutputFilter {
         return sawNumber ? -1 : 0;
     }
 
+    /** 匹配 ESLint stylish 格式开头的 `行:列` 前缀（命中新增行返回 1，旧行返回 -1，未匹配返回 0） */
     private static int matchStylishLineNumber(String normalized, Set<Integer> fresh) {
         Matcher stylish = STYLISH_LINE_COL.matcher(normalized);
         if (!stylish.find()) return 0;
@@ -199,6 +206,7 @@ final class LintOutputFilter {
         String prefix = name + ":";
         boolean sawNumber = false;
         int from = 0;
+        // 不用正则，直接逐次找 `name:` 后紧跟的连续数字，避免超长诊断行触发回溯
         while (from < normalized.length()) {
             int hit = normalized.indexOf(prefix, from);
             if (hit < 0) {
@@ -225,6 +233,7 @@ final class LintOutputFilter {
         return ch >= '0' && ch <= '9';
     }
 
+    /** 容错解析行号数字，溢出或非法格式返回 null */
     private static Integer parsePositiveInt(String digits) {
         try {
             return Integer.parseInt(digits);
@@ -233,6 +242,7 @@ final class LintOutputFilter {
         }
     }
 
+    /** 返回源码的完整相对路径与末尾短文件名，兼容不同 linter 输出路径风格 */
     private static List<String> names(String source) {
         int slash = source.lastIndexOf('/');
         if (slash < 0 || slash == source.length() - 1) {
@@ -241,6 +251,7 @@ final class LintOutputFilter {
         return List.of(source, source.substring(slash + 1));
     }
 
+    /** 诊断里没给行号时，检查它是否提到了本次新增代码里的两位及以上数字字面量 */
     private static boolean quotesNewText(String line, String body) {
         if (body.isBlank()) {
             return false;
@@ -254,6 +265,7 @@ final class LintOutputFilter {
         return false;
     }
 
+    /** 忽略大小写与路径分隔符，找出诊断行中提到的第一个改动源码路径 */
     private static String firstMentionedSource(String line, List<String> sources) {
         String lower = line.toLowerCase(Locale.ROOT).replace('\\', '/');
         for (String source : sources) {
@@ -264,6 +276,7 @@ final class LintOutputFilter {
         return null;
     }
 
+    /** 顶格且以目标源码路径结尾的行，视为类似 ESLint stylish 的独立文件头 */
     private static boolean looksLikeFileHeader(String raw, String stripped, String source) {
         if (raw.isEmpty() || Character.isWhitespace(raw.charAt(0))) {
             return false;

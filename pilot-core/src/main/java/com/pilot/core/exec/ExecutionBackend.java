@@ -7,8 +7,10 @@ import java.util.List;
  */
 public interface ExecutionBackend {
 
+    /** 后端唯一标识（如 local、container:docker） */
     String id();
 
+    /** 该后端提供的隔离级别 */
     ExecutionIsolation isolation();
 
     /**
@@ -28,6 +30,7 @@ public interface ExecutionBackend {
         return id();
     }
 
+    /** 执行单次命令请求并返回退出码、截断后输出及错误信息 */
     ExecutionResult run(ExecutionRequest request);
 
     /**

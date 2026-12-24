@@ -13,19 +13,22 @@ import java.util.List;
 final class LinuxBwrapSandbox {
 
     private static final List<String> ALLOWED_DEVICES = List.of("/dev/null", "/dev/zero", "/dev/urandom",
-            "/dev/random", "/dev/tty", "/dev/pts", "/dev/ptmx");
+            "/dev/random", "/dev/tty", "/dev/pts", "/dev/ptmx"); // 允许直通进沙箱的标准设备与伪终端设备节点
 
     private LinuxBwrapSandbox() {
     }
 
+    /** 检查宿主机 PATH 中是否安装有可用的 bwrap */
     static boolean isAvailable() {
         return findBwrap(null) != null;
     }
 
+    /** 返回面向状态面板的一句话可用性摘要 */
     static String summary() {
         return isAvailable() ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
     }
 
+    /** 把原始命令包进 bwrap 启动参数；找不到 bwrap 时严格模式直接拒跑，否则明示裸跑 */
     static OsSandbox.Launch wrap(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
             List<Path> sensitiveReads, boolean network, boolean readOnly, boolean strictMode) {
         Path bwrap = findBwrap(workspace);
@@ -65,11 +68,13 @@ final class LinuxBwrapSandbox {
         return argv;
     }
 
+    /** 在 PATH 中查找系统安装的 bwrap，刻意跳过落在当前工作区里的同名文件防恶意劫持 */
     static Path findBwrap(Path workspace) {
         String path = System.getenv("PATH");
         if (path == null || path.isBlank()) {
             return null;
         }
+        // 顺着 PATH 逐段找可执行文件，并用真实路径过滤掉工作区内部伪造的 bwrap
         Path root = workspace == null ? null : workspace.toAbsolutePath().normalize();
         for (String dir : path.split(File.pathSeparator)) {
             if (dir.isBlank()) {
@@ -88,6 +93,7 @@ final class LinuxBwrapSandbox {
         return null;
     }
 
+    /** 为白名单内的工作目录、临时目录与缓存目录追加可写 bind 挂载 */
     private static void appendWritableBinds(List<String> argv, List<Path> writable) {
         for (Path root : writable) {
             if (!Files.isDirectory(root)) {
@@ -99,7 +105,9 @@ final class LinuxBwrapSandbox {
         }
     }
 
+    /** 遮蔽敏感凭据路径：目录盖上只读空 tmpfs，单文件用 /dev/null 盖住，避免沙箱内偷读密钥 */
     private static void appendSensitiveMasks(List<String> argv, List<Path> sensitiveReads) {
+        // 先盖目录，并记下已遮蔽的父目录，防止后面重复挂载其内部子路径报错
         List<Path> maskedDirs = new ArrayList<>();
         for (Path secret : sensitiveReads) {
             if (!Files.isDirectory(secret) || maskedDirs.stream().anyMatch(secret::startsWith)) continue;
@@ -109,6 +117,8 @@ final class LinuxBwrapSandbox {
             argv.add(secret.toString());
             maskedDirs.add(secret);
         }
+
+        // 再把未被父目录覆盖到的单个敏感文件（如 ~/.netrc）用 /dev/null 只读替换
         for (Path secret : sensitiveReads) {
             if (!Files.isRegularFile(secret) || maskedDirs.stream().anyMatch(secret::startsWith)) continue;
             argv.add("--ro-bind");
@@ -117,6 +127,7 @@ final class LinuxBwrapSandbox {
         }
     }
 
+    /** 在可写工作区之上把 .git/hooks、.pilot、.mcp.json 等敏感点位重新锁成只读 */
     private static void appendLockedPaths(List<String> argv, List<Path> locked) {
         // 尚不存在的受保护配置与目录提前用只读空挂载占位，阻止沙箱内新建恶意配置或 Git hook
         for (Path path : locked) {
@@ -146,6 +157,7 @@ final class LinuxBwrapSandbox {
         }
     }
 
+    /** 透传白名单里的字符/伪终端设备，跳过符号链接防止设备路径被偷换 */
     private static void appendDeviceBinds(List<String> argv) {
         // 标准设备与伪终端设备使用 --dev-bind 保留设备节点访问权限，避免 Linux 沙箱内 PTY 分配失败
         for (String device : ALLOWED_DEVICES) {

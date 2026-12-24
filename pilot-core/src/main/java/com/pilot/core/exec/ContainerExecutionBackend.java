@@ -21,7 +21,7 @@ import java.util.UUID;
 public class ContainerExecutionBackend implements ExecutionBackend {
 
     private static final Set<String> CLI_ENV = Set.of("DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CERT_PATH",
-            "DOCKER_TLS_VERIFY", "XDG_RUNTIME_DIR", "CONTAINER_HOST");
+            "DOCKER_TLS_VERIFY", "XDG_RUNTIME_DIR", "CONTAINER_HOST"); // 调用宿主机 docker/podman CLI 允许透传的连接变量
 
     private final String runtime; // 容器运行时可执行名（docker / podman）
     private final String image; // 执行命令使用的容器镜像
@@ -31,6 +31,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
     private volatile String unavailableReason; // 探测到的不可用原因（null 表示可用）
     private volatile boolean probed; // 是否已完成运行时可用性探测
 
+    /** 构造容器执行后端，未显式传入运行时或镜像时按默认配置与本机探测补齐 */
     public ContainerExecutionBackend(String runtime, String image, String containerWorkspace, String containerUser) {
         this.runtime = runtime == null || runtime.isBlank() ? detectRuntime() : runtime.strip();
         this.image = image == null || image.isBlank() ? ExecutionSettings.DEFAULT_CONTAINER_IMAGE : image.strip();
@@ -51,6 +52,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return ExecutionIsolation.CONTAINER;
     }
 
+    /** 首次查询时懒加载实测容器守护进程是否在线 */
     @Override
     public boolean available() {
         if (!probed) {
@@ -59,6 +61,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return unavailableReason == null;
     }
 
+    /** 返回不可用原因（可用时返回空串），首次调用同样触发实测 */
     @Override
     public String unavailableReason() {
         if (!probed) {
@@ -67,6 +70,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return unavailableReason == null ? "" : unavailableReason;
     }
 
+    /** 读取本地目标镜像的真实 digest 作为缓存分区标识，镜像不存在时直接拒绝启动 */
     @Override
     public String cacheIdentity() {
         Checks.isTrue(available(), () -> new IllegalStateException("容器隔离不可用：" + unavailableReason()));
@@ -78,6 +82,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return image + "@" + inspect.output().strip();
     }
 
+    /** 在隔离容器里执行单次请求，并在结束或超时后强制回收本次创建的容器 */
     @Override
     public ExecutionResult run(ExecutionRequest request) {
         if (!available()) {
@@ -183,6 +188,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return argv;
     }
 
+    /** 输出本次容器执行的脱敏诊断说明（网络、只读根、配额、挂载与环境变量名） */
     @Override
     public List<String> describe(ExecutionRequest request) {
         Map<String, String> env = sanitizedEnv(request.env());
@@ -198,15 +204,19 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return lines;
     }
 
+    /** 实测本机 docker/podman 守护进程连通性，结果缓存在实例字段里避免每次命令都探一遍 */
     private synchronized void probe() {
         if (probed) {
             return;
         }
+        // PATH 里压根没找到容器命令行工具，直接记下排查提示
         if (runtime.isBlank()) {
             unavailableReason = "没有找到 Docker 或 Podman 可执行文件；设置 PILOT_CONTAINER_RUNTIME 指向容器运行时";
             probed = true;
             return;
         }
+
+        // 真正跑一次 `docker/podman info`，确认后台 daemon 已启动且当前用户有权访问
         ExecutionResult version = cli.run(new ExecutionRequest(
                 List.of(runtime, "info", "--format", "{{.ServerVersion}}"), "", Path.of("."), Path.of("."),
                 Map.of(), false, new ExecutionLimits(5, 10_000, 256, 0.5, 64)));
@@ -217,6 +227,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         probed = true;
     }
 
+    /** 过滤传入容器的额外环境变量，绝不把宿主机环境或凭据带进容器 */
     private static Map<String, String> sanitizedEnv(Map<String, String> extra) {
         // 容器内不透传宿主环境，仅保留显式声明且通过安全过滤的变量
         Map<String, String> result = new LinkedHashMap<>();
@@ -229,6 +240,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return result;
     }
 
+    /** 把请求转成交给容器内 sh -lc 执行的脚本文本（纯 argv 模式做单引号安全转义） */
     private static String script(ExecutionRequest request) {
         if (!request.script().isEmpty()) {
             return request.script();
@@ -237,6 +249,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
                 request.argv().stream().map(word -> "'" + word.replace("'", "'\\''") + "'").toList());
     }
 
+    /** 读取工作区在宿主机的 uid:gid，避免容器内用 root 写出一堆宿主机删不掉的文件 */
     private static String workspaceOwner(Path root) {
         try {
             Object uid = Files.getAttribute(root, "unix:uid");
@@ -248,6 +261,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         }
     }
 
+    /** 按环境变量 PILOT_CONTAINER_RUNTIME > PATH 中的 docker > podman 顺序定位容器 CLI */
     private static String detectRuntime() {
         String configured = System.getenv("PILOT_CONTAINER_RUNTIME");
         if (configured != null && !configured.isBlank()) {
@@ -261,6 +275,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return "";
     }
 
+    /** 兜底强删本次创建的命名容器；执行期间暂清线程中断位，防止任务被取消时漏删残留容器 */
     private void cleanupContainer(String name, Path root) {
         boolean interrupted = Thread.interrupted();
         try {
@@ -271,6 +286,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         }
     }
 
+    /** 挂载项目专属依赖缓存目录，并把 npm/gradle/maven 的缓存路径统一定向到 /pilot-cache */
     private static void appendDependencyCache(List<String> argv, Path dependencyCache) {
         if (dependencyCache == null) return;
         argv.add("--mount");
@@ -286,6 +302,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         }
     }
 
+    /** 检查可执行命令是否存在于当前 PATH 的任意目录里 */
     private static boolean onPath(String executable) {
         String path = System.getenv("PATH");
         if (path == null || path.isBlank()) return false;
@@ -298,6 +315,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return false;
     }
 
+    /** 在单个 PATH 目录中逐个试探候选可执行文件名 */
     private static boolean containsExecutable(String directory, List<String> names) {
         for (String name : names) {
             if (isRegularFileSafe(directory, name)) return true;
@@ -305,6 +323,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return false;
     }
 
+    /** 容错判断路径是否为普通文件，PATH 里混入非法字符时不抛异常 */
     private static boolean isRegularFileSafe(String directory, String name) {
         try {
             return Files.isRegularFile(Path.of(directory, name));
@@ -314,6 +333,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         }
     }
 
+    /** 截取错误输出的第一行作为简短提示 */
     private static String firstLine(String text) {
         String value = text == null ? "" : text.strip();
         int newline = value.indexOf('\n');

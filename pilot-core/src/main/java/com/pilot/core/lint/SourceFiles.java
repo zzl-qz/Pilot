@@ -13,10 +13,10 @@ public final class SourceFiles {
 
     private static final Set<String> CODE_EXTS = Set.of(
             "java", "kt", "kts", "js", "jsx", "ts", "tsx", "mjs", "cjs",
-            "py", "php", "go", "rs", "cs", "cpp", "cc", "c", "h", "swift");
+            "py", "php", "go", "rs", "cs", "cpp", "cc", "c", "h", "swift"); // 纳入 lint 与复制扫描的常见源码扩展名
     private static final Set<String> SKIPPED_DIRS = Set.of(
             "test", "tests", "spec", "specs", "__tests__", "fixture", "fixtures",
-            "target", "build", "dist", "out", "node_modules", ".pilot", "static", "public", "assets");
+            "target", "build", "dist", "out", "node_modules", ".pilot", "static", "public", "assets"); // 不作为生产源码统计的测试/构建/静态资源目录名
     private static final Pattern HASHED_BUNDLE = Pattern.compile(".+-[A-Za-z0-9_-]{8}\\.(?:m?js|cjs)$"); // Vite/Rollup/Webpack 哈希产物
 
     private SourceFiles() {
@@ -26,6 +26,7 @@ public final class SourceFiles {
      * 判断相对路径是否属于应进入 lint 的生产源码
      */
     public static boolean isProductionSource(String path) {
+        // 1. 排除空路径、临时草稿文件以及压缩/打包/声明产物（.min.js / .bundle.js / .d.ts / 带哈希产物）
         if (path == null || path.isBlank() || FileNames.scratchToken(path) != null) {
             return false;
         }
@@ -40,6 +41,8 @@ public final class SourceFiles {
         if (HASHED_BUNDLE.matcher(fileName).matches()) {
             return false;
         }
+
+        // 2. 扩展名必须是受支持的源码语言，且不能落在测试/构建/资源目录里
         if (!CODE_EXTS.contains(FileNames.extension(norm))) {
             return false;
         }
@@ -57,6 +60,8 @@ public final class SourceFiles {
         if (!CODE_EXTS.contains(FileNames.extension(norm))) {
             return false;
         }
+
+        // 文件名命中测试前后缀，或者任意祖先目录属于 test/tests/spec/__tests__ 即判为测试源码
         String[] parts = norm.split("/");
         if (isTestFile(parts[parts.length - 1])) {
             return true;
@@ -71,6 +76,7 @@ public final class SourceFiles {
         return false;
     }
 
+    /** 判断规范化路径是否落在需跳过目录（测试/产物/资源）或命中测试文件命名约定 */
     static boolean isTestPath(String norm) {
         String[] parts = norm.split("/");
         for (int i = 0; i < parts.length; i++) {
@@ -84,6 +90,7 @@ public final class SourceFiles {
         return false;
     }
 
+    /** 按 Java/JS/TS/Go/Python 常见命名习惯识别测试文件名（*Test / *IT / *.spec / test_* 等） */
     static boolean isTestFile(String filename) {
         int dot = filename.lastIndexOf('.');
         String stem = dot < 0 ? filename : filename.substring(0, dot);

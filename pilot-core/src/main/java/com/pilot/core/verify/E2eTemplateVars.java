@@ -74,8 +74,12 @@ public final class E2eTemplateVars {
         if (rules == null || rules.isEmpty()) {
             return;
         }
+
+        // 先拦规则总条数上限，防单步塞入过多变量撑爆上下文
         Checks.isTrue(rules.size() <= MAX_VARS,
                 fieldName + " 提取规则数超过硬上限（" + rules.size() + " > " + MAX_VARS + "）");
+
+        // 逐条核对变量名合法性与表达式非空，正则提取额外卡长度上限
         for (Map.Entry<String, String> entry : rules.entrySet()) {
             String varName = entry.getKey();
             validateVarName(varName, fieldName);
@@ -109,9 +113,12 @@ public final class E2eTemplateVars {
      * 严格单遍非递归模板插值：仅扫描输入模板中的 {{varName}} 占位符并替换，绝不对变量值二次展开；异常占位符立即 fail-fast
      */
     public static String interpolate(String template, Map<String, String> vars) {
+        // 不含占位符前缀直接原样返回，省掉无谓构造
         if (template == null || template.isEmpty() || !template.contains("{{")) {
             return template;
         }
+
+        // 用游标单遍从左往右扫原串，替换值直接 append 进结果绝不回扫，天然防递归展开炸弹
         Map<String, String> safeVars = vars == null ? Map.of() : vars;
         StringBuilder out = new StringBuilder(template.length());
         int cursor = 0;
@@ -122,6 +129,8 @@ public final class E2eTemplateVars {
                 break;
             }
             appendBounded(out, template, cursor, open);
+
+            // 找到配对的 '}}' 并做严格校验：未闭合、非法名或未定义变量全部立刻 fail-fast
             int close = template.indexOf("}}", open + 2);
             if (close < 0) {
                 throw new IllegalArgumentException("模板占位符未闭合（缺少 '}}'）: " + snippet(template, open));
@@ -133,6 +142,8 @@ public final class E2eTemplateVars {
             if (!safeVars.containsKey(rawKey)) {
                 throw new IllegalArgumentException("未定义的模板变量: {{" + rawKey + "}}");
             }
+
+            // 写入变量值（同样受总展开长度硬上限约束），游标越过 '}}' 继续往后扫
             String replacement = safeVars.get(rawKey);
             if (replacement != null) {
                 appendBounded(out, replacement, 0, replacement.length());
@@ -142,6 +153,7 @@ public final class E2eTemplateVars {
         return out.toString();
     }
 
+    /** 批量对字符串列表中的每一项执行模板插值 */
     static List<String> interpolateList(List<String> items, Map<String, String> vars) {
         if (items == null || items.isEmpty()) {
             return List.of();
@@ -153,6 +165,7 @@ public final class E2eTemplateVars {
         return resolved;
     }
 
+    /** 批量插值字符串映射；提取规则表的键是新变量名不能插值，由 interpolateKeys 控制 */
     static Map<String, String> interpolateStringMap(Map<String, String> entries, Map<String, String> vars,
                                                     boolean interpolateKeys) {
         if (entries == null || entries.isEmpty()) {
@@ -167,6 +180,7 @@ public final class E2eTemplateVars {
         return resolved;
     }
 
+    /** 批量插值 JSON 相等断言映射（键路径和嵌套期望值都支持 {{var}}） */
     static Map<String, Object> interpolateObjectMap(Map<String, Object> entries, Map<String, String> vars) {
         if (entries == null || entries.isEmpty()) {
             return Map.of();
@@ -179,6 +193,7 @@ public final class E2eTemplateVars {
         return resolved;
     }
 
+    /** 对 HTTP 场景配置里的 URL、请求头、请求体与断言期望统一执行变量插值 */
     static E2eAcceptanceSpec.HttpCheck interpolateHttp(E2eAcceptanceSpec.HttpCheck check, Map<String, String> vars) {
         return new E2eAcceptanceSpec.HttpCheck(
                 interpolate(check.url(), vars), check.method(),
@@ -191,6 +206,7 @@ public final class E2eTemplateVars {
                 interpolateStringMap(check.extractJsonPath(), vars, false));
     }
 
+    /** 对命令场景配置里的 argv、工作目录与 stdout 断言执行变量插值（extractRegex 保持原样） */
     static E2eAcceptanceSpec.CommandCheck interpolateCommand(E2eAcceptanceSpec.CommandCheck check,
                                                              Map<String, String> vars) {
         return new E2eAcceptanceSpec.CommandCheck(
@@ -199,6 +215,7 @@ public final class E2eTemplateVars {
                 interpolateList(check.expectStdoutNotContains(), vars), check.extractRegex());
     }
 
+    /** 对文件落盘场景配置里的路径与文本/JSON 断言执行变量插值 */
     static E2eAcceptanceSpec.FilePersistenceCheck interpolateFilePersistence(
             E2eAcceptanceSpec.FilePersistenceCheck check, Map<String, String> vars) {
         return new E2eAcceptanceSpec.FilePersistenceCheck(
@@ -209,6 +226,7 @@ public final class E2eTemplateVars {
                 interpolateStringMap(check.extractJsonPath(), vars, false));
     }
 
+    /** 对浏览器断言配置里的目标 URL、文本期望与全部交互步骤执行变量插值 */
     static E2eAcceptanceSpec.BrowserAssertionCheck interpolateBrowserAssertion(
             E2eAcceptanceSpec.BrowserAssertionCheck check, Map<String, String> vars) {
         List<E2eAcceptanceSpec.BrowserAction> resolvedActions = new ArrayList<>(check.actions().size());
@@ -232,10 +250,14 @@ public final class E2eTemplateVars {
         return E2eVarExtractor.extractRegexes(output, rules, vars, failures);
     }
 
+    /** 递归插值 JSON 断言期望里的字符串、列表与嵌套 Map，数字/布尔等标量原样保留 */
     private static Object interpolateJsonValue(Object value, Map<String, String> vars) {
+        // 字符串直接走单遍插值
         if (value instanceof String str) {
             return interpolate(str, vars);
         }
+
+        // 列表逐项递归插值，保持顺序不变
         if (value instanceof List<?> list) {
             List<Object> copy = new ArrayList<>(list.size());
             for (Object item : list) {
@@ -243,6 +265,8 @@ public final class E2eTemplateVars {
             }
             return copy;
         }
+
+        // Map 递归插值键与值，非容器标量（数字/布尔/null）直接透传
         if (!(value instanceof Map<?, ?> map)) return value;
         Map<String, Object> copy = new LinkedHashMap<>(map.size());
         for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -252,6 +276,7 @@ public final class E2eTemplateVars {
         return copy;
     }
 
+    /** 对单条浏览器交互动作里的选择器、输入文案、目标地址等字符串字段做变量插值 */
     private static E2eAcceptanceSpec.BrowserAction interpolateBrowserAction(E2eAcceptanceSpec.BrowserAction act,
                                                                             Map<String, String> vars) {
         if (act == null) {
@@ -265,6 +290,7 @@ public final class E2eTemplateVars {
                 interpolate(act.state(), vars), act.ms());
     }
 
+    /** 追加片段前先校验总长度不超 MAX_INTERPOLATED_LENGTH，防止拼出超大字符串打爆内存 */
     private static void appendBounded(StringBuilder out, String source, int start, int end) {
         int addLen = end - start;
         if (out.length() + addLen > MAX_INTERPOLATED_LENGTH) {

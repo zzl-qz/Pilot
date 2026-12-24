@@ -23,6 +23,7 @@ final class ScopePatternMatcher {
             return "";
         }
 
+        // 统一反斜杠为正斜杠，再剥掉开头的 ./ 和 /
         String path = raw.replace('\\', '/').strip();
         while (path.startsWith("./")) {
             path = path.substring(2);
@@ -30,6 +31,8 @@ final class ScopePatternMatcher {
         while (path.startsWith("/")) {
             path = path.substring(1);
         }
+
+        // 去掉末尾多余斜杠（保留单字符情形），确保目录和文件路径比较口径一致
         while (path.endsWith("/") && path.length() > 1) {
             path = path.substring(0, path.length() - 1);
         }
@@ -63,6 +66,8 @@ final class ScopePatternMatcher {
      */
     static String literalPrefix(String glob, boolean includeCharClasses) {
         String text = glob == null ? "" : glob.replace('\\', '/').strip();
+
+        // 找到第一个通配符出现的位置，只截取它前面那段确定的目录前缀
         int wildcard = text.length();
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
@@ -72,6 +77,7 @@ final class ScopePatternMatcher {
             }
         }
 
+        // 去掉前缀末尾挂着的斜杠，方便后续直接做目录前缀 startsWith 判断
         String prefix = text.substring(0, wildcard);
         while (prefix.endsWith("/")) {
             prefix = prefix.substring(0, prefix.length() - 1);
@@ -95,6 +101,7 @@ final class ScopePatternMatcher {
         return false;
     }
 
+    /** 检查单条规则是否与右侧规则列表中的任意一项可能重叠 */
     private static boolean overlapsAny(String candidate, List<String> patterns) {
         for (String pattern : patterns) {
             if (patternsMayOverlap(candidate, pattern)) return true;
@@ -121,6 +128,7 @@ final class ScopePatternMatcher {
             return false;
         }
 
+        // 逐个参数按前缀比对：遇到 ** 直接全放行，* 匹配任意单个参数，其余必须精确相等
         for (int i = 0; i < expected.size(); i++) {
             String part = expected.get(i);
             if ("**".equals(part)) {
@@ -144,6 +152,7 @@ final class ScopePatternMatcher {
             return List.of();
         }
 
+        // 跳过 null/空白项，归一化后用 LinkedHashSet 保序去重
         LinkedHashSet<String> seen = new LinkedHashSet<>();
         for (String value : values) {
             if (value == null || value.isBlank()) {
@@ -157,6 +166,7 @@ final class ScopePatternMatcher {
         return List.copyOf(seen);
     }
 
+    /** 保守判定两条 glob 是否可能指向重叠文件：无字面前缀按重叠算，或一方前缀落在另一方目录下 */
     private static boolean patternsMayOverlap(String a, String b) {
         String prefixA = literalPrefix(a, true);
         String prefixB = literalPrefix(b, true);
@@ -172,6 +182,7 @@ final class ScopePatternMatcher {
         return matches(a, prefixB) || matches(b, prefixA);
     }
 
+    /** 将 glob 模式编译成整串匹配的正则表达式 */
     private static Pattern compile(String glob) {
         StringBuilder regex = new StringBuilder("^");
         int index = 0;
@@ -181,6 +192,7 @@ final class ScopePatternMatcher {
         return Pattern.compile(regex.append('$').toString());
     }
 
+    /** 消费单个 glob 字符并转成对应正则片段，正则元字符逐一转义 */
     private static int appendGlobToken(String glob, int index, StringBuilder regex) {
         char current = glob.charAt(index);
         if (current == '*') return appendWildcard(glob, index, regex);
@@ -193,6 +205,7 @@ final class ScopePatternMatcher {
         return index + 1;
     }
 
+    /** 处理单星号 *（不跨目录）与双星号 **（跨多层目录）的正则转换 */
     private static int appendWildcard(String glob, int index, StringBuilder regex) {
         if (index + 1 >= glob.length() || glob.charAt(index + 1) != '*') {
             regex.append("[^/]*");

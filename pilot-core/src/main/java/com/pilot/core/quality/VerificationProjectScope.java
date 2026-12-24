@@ -44,11 +44,13 @@ final class VerificationProjectScope {
         if (root == null || directory == null) {
             return command;
         }
+        // 目标目录就在工作区根下时直接返回原命令，无需拼多余的 cd 前缀
         Path base = root.toAbsolutePath().normalize();
         Path dir = directory.toAbsolutePath().normalize();
         if (dir.equals(base)) {
             return command;
         }
+        // 子目录转成相对正斜杠路径，包含空格或特殊字符时加双引号再拼 `cd <dir> && <cmd>`
         String path = (dir.startsWith(base) ? base.relativize(dir) : dir).toString().replace('\\', '/');
         if (!path.matches("[\\p{L}\\p{N}_./-]+")) {
             path = "\"" + path.replace("\"", "\\\"") + "\"";
@@ -61,9 +63,12 @@ final class VerificationProjectScope {
      */
     static boolean coversTestScope(Path workspace, Path directory, String ecosystem, String expected,
             Collection<String> passingTests) {
+        // 先抽出期望测试命令里的 Maven 模块清单，方便下面跨多条通过命令累计拼齐覆盖
         Path root = workspace.toAbsolutePath().normalize();
         Path targetDir = directory.toAbsolutePath().normalize();
         Set<String> remaining = new HashSet<>(selectedModules(ShellCommandSupport.tokenizeQuoted(expected)));
+
+        // 逐条核对已通过的测试命令：完全一致直接放行，否则按工作目录、生态和模块包含关系判定
         for (String check : passingTests) {
             String command = VerificationCheck.commandKey(check);
             if (scopedCommand(root, directory, expected).equals(command)) {
@@ -83,6 +88,7 @@ final class VerificationProjectScope {
      * 提取单条 Maven 测试命令选中的模块列表；空列表表示当前目录下的整个反应堆
      */
     static Optional<List<String>> mavenTestModules(String command) {
+        // 只接受单段 Maven TEST 命令（不含 &&），剥掉 env 和 bash/sh 包装后抽 -pl 模块
         if (command == null || command.contains("&&")
                 || VerificationCommandClassifier.classifyCommand(command, null) != VerificationCheck.Kind.TEST) {
             return Optional.empty();
@@ -99,10 +105,13 @@ final class VerificationProjectScope {
         return matchesRunner("maven", executable) ? Optional.of(selectedModules(args)) : Optional.empty();
     }
 
+    /** 解析命令中 --prefix/--cwd/--workspace/--filter 等选项指向的实际子项目目录 */
     static Path selectedProject(Path cwd, List<String> tokens) {
         if (cwd == null) {
             return null;
         }
+
+        // 顺着参数表更新目标项目目录（支持分离参数与 flag=value 两种形式，workspace/filter 支持按包名反查）
         Path project = cwd.toAbsolutePath().normalize();
         for (int i = 1; i < tokens.size(); i++) {
             String flag = tokens.get(i);
@@ -123,11 +132,14 @@ final class VerificationProjectScope {
         return project;
     }
 
+    /** 安全读取指定项目 package.json 中 scripts.<scriptName> 的实际命令体（受体积上限保护） */
     @SuppressWarnings("unchecked")
     static String readPackageJsonScript(Path projectDir, String scriptName) {
         if (projectDir == null || scriptName == null || scriptName.isBlank()) {
             return "";
         }
+
+        // 限制文件体积防大文件拖慢，读失败或非合法 JSON 时安全返回空串回退到脚本名推断
         Path packageJson = projectDir.resolve("package.json");
         try {
             if (!Files.isRegularFile(packageJson) || Files.size(packageJson) > MAX_PACKAGE_JSON_BYTES) {
@@ -143,6 +155,7 @@ final class VerificationProjectScope {
         }
     }
 
+    /** 从 scripts 映射里查找脚本正文，优先精确匹配，找不到再忽略大小写兜底 */
     private static String findScriptValue(Map<?, ?> scripts, String scriptName) {
         Object val = scripts.get(scriptName);
         if (val != null) return String.valueOf(val).strip();
@@ -154,9 +167,12 @@ final class VerificationProjectScope {
         return "";
     }
 
+    /** 沿 && 链回放单条通过命令的目录变化与测试段，核对其是否命中目标目录、生态和剩余 Maven 模块 */
     private static boolean commandCoversScope(Path root, Path targetDir, String ecosystem, String command,
             Set<String> remaining) {
         Path cwd = root;
+
+        // 逐段跟踪 cd 切换，只有真正属于目标生态的 TEST 段且命中 targetDir 才算覆盖（Maven 还需消掉全部待测模块）
         for (String segment : ShellCommandSupport.splitAndChain(command).orElse(List.of())) {
             if (cwd == null) break;
             List<String> tokens = ShellCommandSupport.stripEnvPrefix(
@@ -183,6 +199,7 @@ final class VerificationProjectScope {
         return false;
     }
 
+    /** 安全解析 cd 切换后的目录，非法路径返回 null */
     private static Path resolveCdSafely(Path cwd, String target) {
         try {
             return cwd.resolve(target).normalize();
@@ -199,6 +216,7 @@ final class VerificationProjectScope {
         }
     }
 
+    /** 从参数里抽出 -pl/--projects 指定的 Maven 模块清单；空列表表示全反应堆 */
     private static List<String> selectedModules(List<String> tokens) {
         for (int i = 0; i < tokens.size(); i++) {
             String arg = tokens.get(i);
@@ -212,6 +230,7 @@ final class VerificationProjectScope {
         return List.of();
     }
 
+    /** 判定可执行文件是否属于预期项目生态（maven/gradle/node/python/rust/ruby 等） */
     private static boolean matchesRunner(String ecosystem, String executable) {
         return switch (ecosystem) {
             case "maven" -> "mvn".equals(executable) || "mvnw".equals(executable);
@@ -225,6 +244,7 @@ final class VerificationProjectScope {
         };
     }
 
+    /** 把项目选择器解析成实际目录：路径不存在且允许按包名查找时，再扫描子目录匹配 package.json#name */
     private static Path resolveProjectSelector(Path cwd, String rawSelector, boolean allowPackageNameLookup) {
         String selector = stripPackageEllipsis(rawSelector.strip(), allowPackageNameLookup);
         Path direct = cwd.resolve(selector).toAbsolutePath().normalize();
@@ -235,12 +255,14 @@ final class VerificationProjectScope {
         return matchedByName != null ? matchedByName : direct;
     }
 
+    /** 剥掉 pnpm filter 常用的前导/尾随 `...` 依赖图修饰符，还原真实包名 */
     private static String stripPackageEllipsis(String selector, boolean allowPackageNameLookup) {
         if (!allowPackageNameLookup) return selector;
         String trimmed = selector.endsWith("...") ? selector.substring(0, selector.length() - 3) : selector;
         return trimmed.startsWith("...") ? trimmed.substring(3) : trimmed;
     }
 
+    /** 在工作区前两层子目录中按 package.json#name 查找匹配的子包目录 */
     private static Path findWorkspacePackageByName(Path root, String packageName) {
         if (root == null || packageName == null || packageName.isBlank() || !Files.isDirectory(root)) {
             return null;
@@ -252,10 +274,13 @@ final class VerificationProjectScope {
         return scanPackagesInDir(root, packageName, 2, checked);
     }
 
+    /** 有界深度与目录数上限的递归扫描，防止在超大 monorepo 里全盘遍历卡死 */
     private static Path scanPackagesInDir(Path dir, String packageName, int remainingDepth, int[] checked) {
         if (remainingDepth <= 0 || checked[0] >= MAX_PACKAGE_SCAN_DIRS) {
             return null;
         }
+
+        // 按字典序遍历可见子目录，命中 package.json#name 立即返回，否则向下一层递归
         for (Path child : listEligibleSubdirs(dir)) {
             if (checked[0]++ >= MAX_PACKAGE_SCAN_DIRS) {
                 return null;
@@ -271,6 +296,7 @@ final class VerificationProjectScope {
         return null;
     }
 
+    /** 列出当前目录下可扫描的非隐藏子目录，跳过 node_modules/target/.git 等无关目录 */
     private static List<Path> listEligibleSubdirs(Path dir) {
         try (Stream<Path> stream = Files.list(dir)) {
             return stream.filter(Files::isDirectory).filter(p -> {
@@ -287,6 +313,7 @@ final class VerificationProjectScope {
         return Files.isRegularFile(pkg) && packageName.equals(readPackageJsonName(pkg));
     }
 
+    /** 读取 package.json 的 name 字段；文件过大或格式异常时返回空串 */
     @SuppressWarnings("unchecked")
     private static String readPackageJsonName(Path packageJson) {
         try {

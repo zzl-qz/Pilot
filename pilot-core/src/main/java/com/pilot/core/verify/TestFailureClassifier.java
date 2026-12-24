@@ -75,8 +75,10 @@ public final class TestFailureClassifier {
             "172.16.", "172.17.", "172.18.", "172.19.", "172.20.", "172.21.", "172.22.", "172.23.",
             "172.24.", "172.25.", "172.26.", "172.27.", "172.28.", "172.29.", "172.30.", "172.31."); // 远端/局域网地址特征
 
+    /** 确定性环境限制描述：记录限制类型、原因及可直接落地的替代动作 */
     public record EnvironmentConstraint(String kind, String reason, String alternativeAction) {
 
+        /** 构造时统一裁掉各文本字段前后空白 */
         public EnvironmentConstraint {
             kind = Copies.trimmed(kind);
             reason = Copies.trimmed(reason);
@@ -91,13 +93,16 @@ public final class TestFailureClassifier {
         }
     }
 
+    /** 失败根因五大分类：端口冲突、环境依赖、编译语法、异步超时与真实代码回归 */
     public enum Category {
         PORT_OR_SERVICE_COLLISION, ENVIRONMENT_OR_DEPENDENCY, COMPILATION_OR_SYNTAX, TIMEOUT_OR_FLAKY_ASYNC,
         CODE_REGRESSION
     }
 
+    /** 分类结论：包含根因类别、说明、处置建议及提取出的冲突端口列表 */
     public record Classification(Category category, String reason, String guidance, List<Integer> conflictingPorts) {
 
+        /** 构造时兜底默认分类为 CODE_REGRESSION 并不可变拷贝端口列表 */
         public Classification {
             category = category == null ? Category.CODE_REGRESSION : category;
             reason = Copies.trimmed(reason);
@@ -117,6 +122,7 @@ public final class TestFailureClassifier {
     private TestFailureClassifier() {
     }
 
+    /** 按“端口冲突 -> 确定性环境约束 -> 编译错误 -> 命令缺失 -> 环境依赖 -> 异步超时 -> 代码回归”顺序归类失败根因 */
     public static Classification classify(String adapter, String checkSummary, String rawOutput,
             List<TestFailureDetail> failures) {
         String lower = buildCombinedText(checkSummary, rawOutput, failures).toLowerCase(Locale.ROOT);
@@ -183,6 +189,7 @@ public final class TestFailureClassifier {
         return new ArrayList<>(ports);
     }
 
+    /** 在小写文本中查找某个端口前导标记后面紧跟的合法端口号，最多收集 6 个防噪声 */
     private static void collectPortsForPrefix(String lowerText, String prefix, Set<Integer> ports) {
         int pos = 0;
         while (ports.size() < 6) {
@@ -195,6 +202,7 @@ public final class TestFailureClassifier {
         }
     }
 
+    /** 把检查摘要、原始输出与结构化失败明细拼成一段待扫描文本 */
     private static String buildCombinedText(String checkSummary, String rawOutput, List<TestFailureDetail> failures) {
         StringBuilder sb = new StringBuilder();
         if (checkSummary != null && !checkSummary.isBlank()) sb.append(checkSummary).append('\n');
@@ -206,6 +214,7 @@ public final class TestFailureClassifier {
         return sb.toString();
     }
 
+    /** 判断是否端口绑定失败，或本地已运行服务导致“期望不可达却连上了”的冲突 */
     private static boolean isPortOrServiceCollision(String lower) {
         if (containsAny(lower, PORT_BIND_MARKERS)) {
             return true;
@@ -213,6 +222,7 @@ public final class TestFailureClassifier {
         return containsAny(lower, LIVE_SERVICE_ADDRESS_MARKERS) && containsAny(lower, LIVE_SERVICE_COLLISION_MARKERS);
     }
 
+    /** 判断是否属于可执行命令不存在（含 shell 127 退出码、Windows 未识别命令与 execvp ENOENT） */
     private static boolean isMissingExecutableFailure(String lower) {
         if (lower.contains("command not found") || lower.contains("enoent: missing binary")
                 || lower.contains("is not recognized as an internal or external command")
@@ -228,19 +238,27 @@ public final class TestFailureClassifier {
                 && (lower.contains("execvp") || lower.contains("no such file"));
     }
 
+    /** 按优先级依次识别嵌套沙箱/PTY、离线缺包、JDK/Node 版本错配、网络隔离四类硬环境限制 */
     private static Optional<EnvironmentConstraint> detectEnvironmentConstraintLower(String lower) {
+        // 1. 嵌套沙箱 / Electron Helper / PTY 分配受限：原样重试必挂，必须切替代路径
         if (isNestedSandboxOrPtyFailure(lower)) {
             return Optional.of(new EnvironmentConstraint("nested-sandbox", "嵌套 OS 沙箱、Electron Helper 沙箱或 PTY 分配受限",
                     "禁止原样重试嵌套沙箱、Electron 或 PTY 命令；改跑无嵌套沙箱的定向单测、为 Electron/Chromium 附加 --no-sandbox 或改用非 PTY 批处理模式，并在交付中说明外层沙箱限制。"));
         }
+
+        // 2. 离线构建缺少本地缓存包
         if (isOfflineDependencyMissing(lower)) {
             return Optional.of(new EnvironmentConstraint("offline-dependency", "离线模式缺少本地依赖缓存（Maven -o / npm offline）",
                     "离线缓存缺少该依赖包，原样重跑离线构建不会恢复；请检查本机依赖缓存目录（~/.m2、pnpm/npm cache）、切回在线拉取或改跑已有缓存的定向模块测试，勿误改业务代码。"));
         }
+
+        // 3. 宿主机 JDK 或 Node 版本与工程要求不匹配
         if (isRuntimeVersionMismatch(lower)) {
             return Optional.of(new EnvironmentConstraint("runtime-version-mismatch", "JDK 或 Node 运行时版本与项目要求不匹配",
                     "该失败属于宿主机 JDK/Node 版本不匹配而非业务代码缺陷；请核对 java -version / JAVA_HOME 或 node -v，切换到项目要求的工具链版本后再验证，勿原样重试或误改业务代码。"));
         }
+
+        // 4. 沙箱/容器禁用外网或 LAN 网络隔离
         if (isNetworkOrLanIsolated(lower)) {
             return Optional.of(new EnvironmentConstraint("network-isolation", "LAN 或外网网络隔离受限",
                     "当前环境处于网络/LAN 隔离受限状态，原样重连不会恢复；请改用离线模式、本地镜像/Mock 或工作区内已有依赖验证，确需受控访问请说明受限地址与原因。"));
@@ -248,6 +266,7 @@ public final class TestFailureClassifier {
         return Optional.empty();
     }
 
+    /** 检测嵌套沙箱或伪终端（PTY）分配受限特征 */
     private static boolean isNestedSandboxOrPtyFailure(String lower) {
         if (containsAny(lower, NESTED_SANDBOX_DIRECT_MARKERS) || containsAny(lower, PTY_DIRECT_MARKERS)) {
             return true;
@@ -255,6 +274,7 @@ public final class TestFailureClassifier {
         return isOsSandboxNestedBlocked(lower) || isElectronOrPtyBlocked(lower);
     }
 
+    /** 识别 macOS sandbox-exec、Linux bwrap 与 Chromium namespace 嵌套沙箱拒绝 */
     private static boolean isOsSandboxNestedBlocked(String lower) {
         boolean seatbelt = lower.contains("sandbox-exec") && (lower.contains("operation not permitted")
                 || lower.contains("sandbox_apply") || lower.contains("sandbox_init"));
@@ -266,6 +286,7 @@ public final class TestFailureClassifier {
         return seatbelt || bwrap || chromium;
     }
 
+    /** 识别 Electron Helper 沙箱崩溃以及 posix_openpt/openpty 等 PTY 系统调用权限报错 */
     private static boolean isElectronOrPtyBlocked(String lower) {
         boolean electronHelper = lower.contains("electron") && lower.contains("helper") && (lower.contains("sandbox")
                 || lower.contains("operation not permitted") || lower.contains("sigtrap") || lower.contains("sigabrt"));
@@ -273,6 +294,7 @@ public final class TestFailureClassifier {
         return electronHelper || ptyApi;
     }
 
+    /** 识别 Maven/npm/pnpm/Cargo 离线模式下本地缓存缺包报错 */
     private static boolean isOfflineDependencyMissing(String lower) {
         if (containsAny(lower, OFFLINE_DEP_DIRECT_MARKERS)) {
             return true;
@@ -286,20 +308,27 @@ public final class TestFailureClassifier {
                         || lower.contains("requires an internet connection"));
     }
 
+    /** 综合判断是否属于 JDK 或 Node 版本不匹配 */
     private static boolean isRuntimeVersionMismatch(String lower) {
         return isJdkVersionMismatch(lower) || isNodeVersionMismatch(lower);
     }
 
+    /** 识别字节码版本不兼容、maven-enforcer 校验失败及 javac --release/source/target 不支持等 JDK 错配 */
     private static boolean isJdkVersionMismatch(String lower) {
+        // 先匹配直白错误文案（UnsupportedClassVersionError、无效发行版本等）
         if (containsAny(lower, JDK_MISMATCH_MARKERS)) {
             return true;
         }
+
+        // 再匹配 Maven enforcer 插件的 requireJavaVersion 校验报错
         if (lower.contains("maven-enforcer-plugin") && lower.contains("requirejavaversion")) {
             return true;
         }
         if (lower.contains("detected jdk version") && lower.contains("not in the allowed range")) {
             return true;
         }
+
+        // 最后匹配 javac 对 --release / -source / -target 不支持的组合报错
         if (lower.contains("release version") && lower.contains("not supported")) {
             return true;
         }
@@ -307,6 +336,7 @@ public final class TestFailureClassifier {
                 && lower.contains("is no longer supported");
     }
 
+    /** 识别 EBADENGINE、pnpm unsupported engine 等 Node 运行时版本错配 */
     private static boolean isNodeVersionMismatch(String lower) {
         if (containsAny(lower, NODE_MISMATCH_MARKERS)) {
             return true;
@@ -319,6 +349,7 @@ public final class TestFailureClassifier {
                 && (lower.contains("is not supported") || lower.contains("required") || lower.contains("expected"));
     }
 
+    /** 识别沙箱禁网、DNS 不可达、访问远端仓库/私网被拒等网络隔离报错 */
     private static boolean isNetworkOrLanIsolated(String lower) {
         if (containsAny(lower, NETWORK_ISOLATION_DIRECT_MARKERS)) {
             return true;
@@ -330,6 +361,7 @@ public final class TestFailureClassifier {
         return refusedRemote || lanBlocked;
     }
 
+    /** 线性判断文本是否包含候选特征列表里的任意一条 */
     private static boolean containsAny(String haystack, List<String> needles) {
         for (String needle : needles) {
             if (haystack.contains(needle)) {
@@ -339,6 +371,7 @@ public final class TestFailureClassifier {
         return false;
     }
 
+    /** 从指定下标向前读最多 5 位数字并校验合法端口范围（1..65535），紧跟字母数字的假端口一律丢弃 */
     private static int parsePortAt(String text, int start) {
         int end = start;
         while (end < text.length() && end - start < 5 && Character.isDigit(text.charAt(end))) {
@@ -354,6 +387,7 @@ public final class TestFailureClassifier {
         return value >= 1 && value <= 65535 ? value : -1;
     }
 
+    /** 把端口列表拼成 `:8080, :5173` 形式用于提示文案 */
     private static String joinPorts(List<Integer> ports) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < ports.size(); i++) {

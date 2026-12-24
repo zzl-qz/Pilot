@@ -33,12 +33,14 @@ public class CodeIndex implements AutoCloseable {
     private boolean fullScanCompleted; // 是否已完成至少一次全盘扫描
     private boolean closed; // 索引是否已关闭
 
+    /** 使用默认提取器链构造索引：优先 tree-sitter 原生解析，失败时按语言回退到内置提取器 */
     public CodeIndex(Path workspaceRoot) {
         this(workspaceRoot,
                 List.of(new TreeSitterSymbolExtractor(), new JavaSymbolExtractor(), new TypeScriptSymbolExtractor(),
                         new PythonSymbolExtractor(), new GoSymbolExtractor(), new RustSymbolExtractor()));
     }
 
+    /** 使用自定义符号提取器链构造索引，并把工作区根目录解析成真实路径防软链接越界 */
     public CodeIndex(Path workspaceRoot, List<LanguageSymbolExtractor> extractors) {
         Checks.isTrue(workspaceRoot != null && Files.isDirectory(workspaceRoot), "工作区根目录必须是已存在的目录");
         Checks.isTrue(extractors != null && !extractors.isEmpty(), "符号提取器列表不能为空");
@@ -82,6 +84,7 @@ public class CodeIndex implements AutoCloseable {
         }
     }
 
+    /** 判断是否仍在冷却期内；未过冷却就尝试只消费原生监听增量，否则返回 -1 走全量扫描 */
     private int tryRefreshInCooldownLocked(boolean positiveCooldown, Duration cooldown) {
         if (!positiveCooldown || lastRefreshNanos == 0L
                 || (System.nanoTime() - lastRefreshNanos) >= cooldown.toNanos()) {
@@ -94,9 +97,12 @@ public class CodeIndex implements AutoCloseable {
      * 在冷却窗口内消费原生监听增量；返回非负数表示可直接复用结果，返回 -1 表示需要回退全量重扫
      */
     private int tryDrainWatcherInCooldownLocked() {
+        // 还没跑过全扫或没挂上监听器，直接按 0 改动跳过冷却期内的重复扫描
         if (!fullScanCompleted || nativeWatcher == null) {
             return 0;
         }
+
+        // 拉取监听积压事件；监听器异常断掉或事件队列溢出都必须退回全量重扫，避免漏文件
         PilotNativeWatcher.DrainResult drained = nativeWatcher.drain();
         if (!drained.active()) {
             closeWatcherLocked();
@@ -115,12 +121,15 @@ public class CodeIndex implements AutoCloseable {
      * 应用监听增量变更；若忽略规则文件本身变更则返回 -1 触发全量重扫
      */
     private int applyWatcherDeltaLocked(List<String> changedPaths) {
+        // 顺序不能乱：只要本次变更动了 .gitignore 或敏感忽略规则，可见集可能大变，必须先退回全扫
         for (String rel : changedPaths) {
             String normalized = CodeIndexDiskReader.normalizeRelativeKey(rel);
             if (CodeIndexDiskReader.isIgnoreRuleFile(normalized)) {
                 return -1;
             }
         }
+
+        // 逐个处理变更路径：已删除的清子树，变成敏感文件或非普通文件的删快照，正常源码则增量重索引
         int updated = 0;
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(workspaceRoot);
         for (String rel : changedPaths) {
@@ -147,6 +156,7 @@ public class CodeIndex implements AutoCloseable {
         return updated;
     }
 
+    /** 关闭索引并释放原生文件监听句柄，防止长生命周期资源泄漏 */
     @Override
     public void close() {
         synchronized (refreshLock) {
@@ -155,6 +165,7 @@ public class CodeIndex implements AutoCloseable {
         }
     }
 
+    /** 在持锁状态下安全关闭并清空原生文件监听器 */
     private void closeWatcherLocked() {
         if (nativeWatcher != null) {
             nativeWatcher.close();
@@ -223,17 +234,20 @@ public class CodeIndex implements AutoCloseable {
         return workspaceRoot;
     }
 
+    /** 全盘扫描访问器：跳过构建目录与敏感路径，逐文件触发增量索引 */
     private class WorkspaceIndexVisitor extends SimpleFileVisitor<Path> {
 
         private final Set<String> seenPaths; // 本次扫描已见的可见相对路径集合
         private final SensitiveFileGuard.WorkspaceGuard sensitiveGuard; // 工作区敏感文件守卫
         private int reindexedCount; // 本次扫描实际更新的快照计数
 
+        /** 绑定本次扫描的可见路径集合与敏感目录守卫 */
         WorkspaceIndexVisitor(Set<String> seenPaths, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
             this.seenPaths = seenPaths;
             this.sensitiveGuard = sensitiveGuard;
         }
 
+        /** 进入目录前先剪枝：跳过构建缓存目录与敏感守卫拦截的目录 */
         @Override
         public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
             if (!directory.equals(workspaceRoot) && (CodeIndexDiskReader.isSkippedDirectory(directory)
@@ -243,6 +257,7 @@ public class CodeIndex implements AutoCloseable {
             return FileVisitResult.CONTINUE;
         }
 
+        /** 过滤普通源码文件并做软链接越界与敏感规则复核，通过后计入 seenPaths 并刷新索引 */
         @Override
         public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
             boolean isEligible = attributes.isRegularFile()
@@ -255,6 +270,7 @@ public class CodeIndex implements AutoCloseable {
             return FileVisitResult.CONTINUE;
         }
 
+        /** 遇到权限不足或并发消失的文件只打告警，不中断整轮工作区扫描 */
         @Override
         public FileVisitResult visitFileFailed(Path file, IOException exception) {
             log.warn("跳过不可读文件 {}", file, exception);
@@ -262,6 +278,7 @@ public class CodeIndex implements AutoCloseable {
         }
     }
 
+    /** 对单个普通源码文件执行索引更新，读取异常就地消化避免拖垮全盘扫描 */
     private int indexRegularFile(Path file, String relativePath, boolean canUseMetadataFastPath) {
         LanguageSymbolExtractor extractor = findExtractor(file);
         if (extractor == null) {
@@ -275,17 +292,23 @@ public class CodeIndex implements AutoCloseable {
         }
     }
 
+    /** 按 realpath 校验边界后刷新单文件快照：全扫走 mtime/size 快路径，内容确实变了才重解析入库 */
     private int refreshRegularFileSnapshot(Path file, String relativePath, LanguageSymbolExtractor extractor,
             boolean canUseMetadataFastPath) throws IOException {
+        // 先校验真实路径落在工作区内，超限大文件直接清掉旧快照不再索引
         Path realFile = file.toRealPath();
         assertInsideWorkspace(realFile);
         if (Files.size(realFile) > CodeIndexDiskReader.MAX_INDEXABLE_BYTES) {
             return store.removeSnapshot(relativePath) ? 1 : 0;
         }
+
+        // 全盘扫描允许用 mtime + size 快速跳过未改文件；精准刷新则跳过快路径直接算哈希兜底
         FileIndexSnapshot existing = store.getSnapshot(relativePath);
         if (canUseMetadataFastPath && CodeIndexDiskReader.isMetadataUnchanged(realFile, existing)) {
             return 0;
         }
+
+        // 读盘算 SHA-256 并在内容有变时解析符号，拿到新快照后写回倒排存储
         LanguageSymbolExtractor fallback = findFallbackExtractor(realFile, extractor);
         FileIndexSnapshot updated =
                 CodeIndexDiskReader.readIfChanged(realFile, relativePath, extractor, fallback, existing);
@@ -296,6 +319,7 @@ public class CodeIndex implements AutoCloseable {
         return 1;
     }
 
+    /** 按优先级找到第一个支持该文件后缀的符号提取器 */
     private LanguageSymbolExtractor findExtractor(Path file) {
         for (LanguageSymbolExtractor extractor : extractors) {
             if (extractor.canExtractFile(file)) {
@@ -305,6 +329,7 @@ public class CodeIndex implements AutoCloseable {
         return null;
     }
 
+    /** 当主提取器是 tree-sitter 时，为其挑出同语言的纯 Java 兜底提取器 */
     private LanguageSymbolExtractor findFallbackExtractor(Path file, LanguageSymbolExtractor primary) {
         if (!(primary instanceof TreeSitterSymbolExtractor)) {
             return null;
@@ -317,10 +342,12 @@ public class CodeIndex implements AutoCloseable {
         return null;
     }
 
+    /** 断言规范化后的路径必须落在工作区根目录下 */
     private void assertInsideWorkspace(Path path) {
         Checks.isTrue(path.startsWith(workspaceRoot), "文件路径超出工作区范围");
     }
 
+    /** 解析文件真实路径并判断是否仍在工作区内，防软链接逃逸或失效链接报错 */
     private boolean isRealPathInsideWorkspace(Path file) {
         try {
             return file.toRealPath().startsWith(workspaceRoot);

@@ -21,7 +21,9 @@ import java.util.function.LongSupplier;
  */
 public class E2eSpecRunner {
 
+    /** 单次受限命令场景的执行结果快照 */
     public record CommandExecutionResult(int exitCode, String stdout, String stderr, boolean timedOut, String error) {
+        /** 把 null 文本字段兜底成空串，省得下游判空 */
         public CommandExecutionResult {
             stdout = stdout == null ? "" : stdout;
             stderr = stderr == null ? "" : stderr;
@@ -29,14 +31,17 @@ public class E2eSpecRunner {
         }
     }
 
+    /** 受限命令场景执行器函数式接口（无 shell 拼接，直接传 argv） */
     @FunctionalInterface
     public interface CommandExecutor {
         CommandExecutionResult execute(Path workingDir, List<String> argv, Duration timeout);
     }
 
+    /** 浏览器运行态断言的执行结果快照，含页面文本、控制台/页面/网络错计数与布局/刷新持久化标记 */
     public record BrowserAssertionResult(boolean available, boolean reachable, String pageText, int consoleErrors,
                                          int pageErrors, int failedRequests, boolean layoutPassed,
                                          boolean reloadPersisted, String detail) {
+        /** 兜底文本空值并把错误计数钳制在非负范围 */
         public BrowserAssertionResult {
             pageText = pageText == null ? "" : pageText;
             consoleErrors = Math.max(0, consoleErrors);
@@ -45,12 +50,14 @@ public class E2eSpecRunner {
             detail = detail == null ? "" : detail;
         }
 
+        /** 构造浏览器执行器不可用的快捷结果（如未安装 Playwright 或环境受限） */
         public static BrowserAssertionResult unavailable(String reason) {
             return new BrowserAssertionResult(false, false, "", 0, 0, 0, false, false,
                     reason == null || reason.isBlank() ? "浏览器断言执行器不可用" : reason);
         }
     }
 
+    /** 浏览器运行态断言执行器函数式接口 */
     @FunctionalInterface
     public interface BrowserAssertionExecutor {
         BrowserAssertionResult execute(E2eAcceptanceSpec.BrowserAssertionCheck check, Duration timeout);
@@ -60,15 +67,18 @@ public class E2eSpecRunner {
     private final BrowserAssertionExecutor browserExecutor; // 浏览器运行态断言执行器
     private final LongSupplier nanosSource; // 单调纳秒时钟源（便于单测确定性注入）
 
+    /** 使用默认命令/浏览器执行器与系统单调时钟构造运行引擎 */
     public E2eSpecRunner() {
         this(E2eScenarioExecutors::defaultCommandExecutor, E2eScenarioExecutors::defaultBrowserExecutor,
                 System::nanoTime);
     }
 
+    /** 使用自定义命令/浏览器执行器与系统默认时钟构造运行引擎 */
     public E2eSpecRunner(CommandExecutor commandExecutor, BrowserAssertionExecutor browserExecutor) {
         this(commandExecutor, browserExecutor, System::nanoTime);
     }
 
+    /** 全参构造：任意参数传 null 时回退到默认实现，方便单测注入假时钟验证超时熔断 */
     public E2eSpecRunner(CommandExecutor commandExecutor, BrowserAssertionExecutor browserExecutor,
                          LongSupplier nanosSource) {
         this.commandExecutor = commandExecutor == null ? E2eScenarioExecutors::defaultCommandExecutor : commandExecutor;
@@ -183,6 +193,7 @@ public class E2eSpecRunner {
         return E2eJsonPath.evaluate(root, rawPath);
     }
 
+    /** 按场景失败清单算出稳定 12 位指纹并封装成 FAIL 报告项，便于跨轮去重 */
     static E2eSpecReport.ScenarioResult failResult(String id, String name, E2eAcceptanceSpec.ScenarioType type,
                                                    long durationMs, List<String> failures, String detail) {
         String sig = Sha256.hex(id + "\n" + String.join("\n", failures)).substring(0, 12);
@@ -190,10 +201,12 @@ public class E2eSpecRunner {
                 id, name, type, E2eSpecReport.Status.FAIL, durationMs, sig, failures, detail);
     }
 
+    /** 按场景类型分发到对应执行器，并兜底捕获所有运行时异常转成单条失败结果不中断整套件 */
     private E2eSpecReport.ScenarioResult runScenario(E2eScenarioExecutors.ScenarioContext ctx,
                                                      E2eAcceptanceSpec.Scenario scenario,
                                                      E2eScenarioExecutors.ScenarioMeta meta) {
         try {
+            // 按四类验收场景分别路由到对应执行器
             return switch (scenario.type()) {
                 case HTTP -> E2eScenarioExecutors.executeHttp(ctx, scenario.http(), meta, nanosSource);
                 case COMMAND -> E2eScenarioExecutors.executeCommand(
@@ -204,6 +217,7 @@ public class E2eSpecRunner {
                         ctx, scenario.browserAssertion(), meta, browserExecutor, nanosSource);
             };
         } catch (RuntimeException e) {
+            // 单个场景抛异常（如变量未定义、路径越界）只记该场景 FAIL，保留后续场景与整份报告
             String msg = e.getMessage() == null || e.getMessage().isBlank()
                     ? e.getClass().getSimpleName()
                     : e.getMessage();

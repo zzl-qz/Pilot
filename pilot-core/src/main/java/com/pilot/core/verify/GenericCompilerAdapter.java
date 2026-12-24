@@ -30,8 +30,10 @@ public class GenericCompilerAdapter implements VerifyAdapter {
         return workspace != null;
     }
 
+    /** 依次套用常见编译器错误正则，抽不出明细但退出码非零时兜底补一条失败记录 */
     @Override
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode) {
+        // 先把几类主流编译器（gcc/go/javac/tsc/rustc）的报错行全扫一遍
         String output = Copies.text(rawOutput);
         List<TestFailureDetail> diagnostics = new ArrayList<>();
         collectMatches(COLON_ERROR_PATTERN, output, diagnostics);
@@ -39,15 +41,19 @@ public class GenericCompilerAdapter implements VerifyAdapter {
         collectMatches(TSC_ERROR_PATTERN, output, diagnostics);
         RustDiagnostics.collectCompilerErrors(output, diagnostics);
 
+        // 进程非零退出却没匹配到具体报错行时，塞一条兜底错误防止误判通过
         boolean isPassed = exitCode == 0 && diagnostics.isEmpty();
         if (!isPassed && diagnostics.isEmpty()) {
             diagnostics.add(new TestFailureDetail("compiler", "", "", 0, "Command exited with code " + exitCode));
         }
+
+        // 汇总通过数与一句话摘要
         int passedCount = isPassed ? 1 : 0;
         String summary = isPassed ? "Compiler check passed" : "Compiler reported " + diagnostics.size() + " error(s)";
         return new VerifyReport(getAdapterName(), isPassed, passedCount, diagnostics.size(), 0, diagnostics, summary);
     }
 
+    /** 按指定正则提取“文件、行号、错误文案”三元组，统一追加到诊断列表 */
     private static void collectMatches(Pattern pattern, String output, List<TestFailureDetail> target) {
         Matcher matcher = pattern.matcher(output);
         while (matcher.find()) {
@@ -57,6 +63,7 @@ public class GenericCompilerAdapter implements VerifyAdapter {
         }
     }
 
+    /** 安全解析行号，防止超长数字溢出把整次解析打断 */
     private static int parseLineNumberSafe(String rawLineNumber) {
         try {
             return Integer.parseInt(rawLineNumber);

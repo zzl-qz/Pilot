@@ -39,6 +39,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
     private static final Pattern UNSAFE_SPEC_NAME_CHARS = Pattern.compile("[^a-zA-Z0-9._-]"); // 契约文件名非法字符
     private static final Pattern MULTI_DASH = Pattern.compile("-{2,}"); // 连续短横线折叠
 
+    /** 构造时兜底默认套件名并固化场景列表与初始变量表 */
     public E2eAcceptanceSpec {
         name = name == null || name.isBlank() ? "e2e-suite" : name.strip();
         description = description == null ? "" : description.strip();
@@ -53,6 +54,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         this(name, description, suiteTimeoutMs, scenarios, Map.of());
     }
 
+    /** 支持的四类确定性验收场景枚举 */
     public enum ScenarioType {
         HTTP("http"),
         COMMAND("command"),
@@ -61,6 +63,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
 
         private final String wire; // JSON 协议字段值
 
+        /** 绑定 JSON 序列化协议名 */
         ScenarioType(String wire) {
             this.wire = wire;
         }
@@ -70,6 +73,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
             return wire;
         }
 
+        /** 兼容蛇形、短横线与枚举大写名的场景类型反序列化入口 */
         @JsonCreator
         public static ScenarioType fromWire(String raw) {
             if (raw == null || raw.isBlank()) {
@@ -85,6 +89,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** HTTP 回环接口验收配置（含状态码、文本/JSON 断言、重定向策略与变量提取） */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record HttpCheck(String url, String method, Map<String, String> headers, String body, Integer expectStatus,
@@ -92,6 +97,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
                             List<String> expectBodyNotContains, Map<String, Object> expectJsonPathEquals,
                             List<String> expectJsonPathExists, Boolean followRedirects,
                             @JsonAlias("extract_json_path") Map<String, String> extractJsonPath) {
+        /** 兜底默认 GET 方法并对各断言集合做不可变拷贝 */
         public HttpCheck {
             url = url == null ? "" : url.strip();
             method = method == null || method.isBlank() ? "GET" : method.strip().toUpperCase(Locale.ROOT);
@@ -103,6 +109,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
             extractJsonPath = E2eTemplateVars.copyStringMap(extractJsonPath, "http.extractJsonPath");
         }
 
+        /** 未显式指定时默认跟随重定向；但若明确断言 3xx 状态码则不跟随，以便直接验 3xx 响应 */
         public boolean shouldFollowRedirects() {
             if (followRedirects != null) {
                 return followRedirects;
@@ -111,11 +118,13 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** 受限命令验收配置（无 shell 拼接，直接传 argv 与退出码/stdout 断言） */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record CommandCheck(List<String> argv, String workingDir, Integer expectExitCode,
                                List<String> expectStdoutContains, List<String> expectStdoutNotContains,
                                @JsonAlias("extract_regex") Map<String, String> extractRegex) {
+        /** 构造时固化 argv、文本期望与正则提取表 */
         public CommandCheck {
             argv = argv == null ? List.of() : List.copyOf(argv);
             workingDir = workingDir == null ? "" : workingDir.strip();
@@ -137,12 +146,14 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** 工作区文件落盘验收配置（校验存在性、文本/JSON 断言与变量提取） */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record FilePersistenceCheck(String path, Boolean expectExists, List<String> expectContains,
                                        List<String> expectNotContains, Map<String, Object> expectJsonPathEquals,
                                        List<String> expectJsonPathExists,
                                        @JsonAlias("extract_json_path") Map<String, String> extractJsonPath) {
+        /** 构造时规范化路径并不可变拷贝各类断言集合 */
         public FilePersistenceCheck {
             path = path == null ? "" : path.strip();
             expectContains = expectContains == null ? List.of() : List.copyOf(expectContains);
@@ -175,6 +186,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
     public record BrowserAction(String action, String selector, @JsonAlias("target_text") String targetText,
                                 String role, Boolean exact, String text, String key, List<String> values,
                                 String url, String state, Integer ms) {
+        /** 构造时统一动作名小写、裁掉定位参数空白并钳制 wait 毫秒数 */
         public BrowserAction {
             action = action == null ? "" : action.strip().toLowerCase(Locale.ROOT);
             selector = selector == null ? null : selector.strip();
@@ -202,12 +214,14 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** 浏览器运行态与多步交互验收配置 */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record BrowserAssertionCheck(String url, List<String> expectVisibleText, List<String> expectAbsentText,
                                         Boolean requireZeroConsoleErrors, Boolean requireZeroPageErrors,
                                         Boolean requireZeroFailedRequests, Boolean requireLayoutPassed,
                                         Boolean verifyReloadPersistence, List<BrowserAction> actions) {
+        /** 构造时规范化目标地址并固化文本期望与交互动作列表 */
         public BrowserAssertionCheck {
             url = url == null ? "" : url.strip();
             expectVisibleText = expectVisibleText == null ? List.of() : List.copyOf(expectVisibleText);
@@ -251,11 +265,13 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** 单条验收场景定义：按 type 关联对应的四选一检查配置 */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Scenario(String id, String name, ScenarioType type, Long timeoutMs, HttpCheck http,
                            CommandCheck command, @JsonAlias("file_persistence") FilePersistenceCheck filePersistence,
                            @JsonAlias("browser_assertion") BrowserAssertionCheck browserAssertion) {
+        /** 构造时裁掉 id 和 name 前后空白 */
         public Scenario {
             id = id == null ? "" : id.strip();
             name = name == null ? "" : name.strip();
@@ -269,6 +285,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
             return name.isBlank() ? effectiveId(index) : name;
         }
 
+        /** 返回钳制在 [MIN_STEP_TIMEOUT_MS, MAX_STEP_TIMEOUT_MS] 内的单步有效超时 */
         public long effectiveTimeoutMs() {
             if (timeoutMs == null || timeoutMs <= 0L) {
                 return DEFAULT_STEP_TIMEOUT_MS;
@@ -277,6 +294,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** 返回钳制在 [MIN_SUITE_TIMEOUT_MS, MAX_SUITE_TIMEOUT_MS] 内的整套件有效硬超时 */
     public long effectiveSuiteTimeoutMs() {
         if (suiteTimeoutMs == null || suiteTimeoutMs <= 0L) {
             return DEFAULT_SUITE_TIMEOUT_MS;
@@ -311,6 +329,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** 反序列化 JSON 字符串为契约对象并立即执行完整合法性校验 */
     public static E2eAcceptanceSpec parse(String json) {
         String text = Checks.isNotBlank(json, "E2E 验收契约 JSON 不能为空");
         E2eAcceptanceSpec spec = Jsons.mapper().readValue(text, E2eAcceptanceSpec.class);
@@ -319,6 +338,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         return spec;
     }
 
+    /** 将工具入参 Map 转换为契约对象并立即执行完整合法性校验 */
     public static E2eAcceptanceSpec fromMap(Map<String, Object> raw) {
         Checks.isNotNull(raw, "E2E 验收契约对象不能为空");
         E2eAcceptanceSpec spec = Jsons.mapper().convertValue(raw, E2eAcceptanceSpec.class);
@@ -331,11 +351,13 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
      * 将契约名称规范化为安全文件名（拒绝路径遍历与特殊字符）
      */
     public static String sanitizeSpecName(String raw) {
+        // 先剥掉可选 .json 后缀，并直接拒绝含斜杠或 `..` 的路径遍历输入
         String text = Checks.isNotBlank(raw, "契约名称不能为空");
         String base = text.endsWith(".json") ? text.substring(0, text.length() - 5) : text;
         Checks.isTrue(!base.contains("/") && !base.contains("\\") && !base.contains(".."),
                 "契约名称不得包含路径分隔符或上级目录引用: " + raw);
 
+        // 非白名单字符压成单个短横线，再剥掉首尾点号/横线防止生成隐藏文件或非法文件名
         String cleaned = MULTI_DASH.matcher(UNSAFE_SPEC_NAME_CHARS.matcher(base).replaceAll("-")).replaceAll("-");
         while (cleaned.startsWith("-") || cleaned.startsWith(".")) {
             cleaned = cleaned.substring(1);
@@ -348,9 +370,11 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         return result;
     }
 
+    /** 按场景类型校验对应子配置块非空，并复核变量提取表或浏览器动作列表合法性 */
     private static void validateScenario(Scenario scenario, String label) {
         Checks.isNotNull(scenario, label + " 不能为空");
         Checks.isNotNull(scenario.type(), label + " 缺少有效 type");
+        // 按四类场景分别核对必填配置块、变量提取规则及语义冲突（如 expectExists=false 不得提取变量）
         switch (scenario.type()) {
             case HTTP -> {
                 HttpCheck http = Checks.isNotNull(scenario.http(), label + " 类型为 http 但缺少 http 配置");
@@ -377,6 +401,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         }
     }
 
+    /** 校验单条浏览器动作属于白名单且具备该动作对应的必填定位符或参数 */
     private static void validateSingleBrowserAction(BrowserAction action, String label) {
         Checks.isNotNull(action, label + " 不能为空");
         String type = action.action();

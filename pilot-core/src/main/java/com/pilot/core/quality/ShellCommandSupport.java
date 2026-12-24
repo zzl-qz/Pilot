@@ -49,6 +49,8 @@ final class ShellCommandSupport {
         StringBuilder current = new StringBuilder();
         char quote = 0;
         boolean escaped = false;
+
+        // 逐字符维护引号和反斜杠转义状态，只把引号外的 && 当作合法分段点；遇到 |、;、单个 & 一律拒认
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
             if (escaped) {
@@ -84,6 +86,8 @@ final class ShellCommandSupport {
             }
             current.append(ch);
         }
+
+        // 收尾最后一段，末尾挂着空段（比如以 && 结尾）同样拒认
         String tail = current.toString().strip();
         if (tail.isEmpty()) {
             return Optional.empty();
@@ -92,6 +96,7 @@ final class ShellCommandSupport {
         return Optional.of(segments);
     }
 
+    /** 把当前攒好的子命令压进列表；遇到空段返回 false 表示语法异常 */
     private static boolean flushAndSegment(List<String> segments, StringBuilder current) {
         String part = current.toString().strip();
         if (part.isEmpty()) return false;
@@ -109,6 +114,8 @@ final class ShellCommandSupport {
         boolean inToken = false;
         char quote = 0;
         boolean escaped = false;
+
+        // 按 Shell 规则切分参数：保留引号内部空白与空引号参数（通过 inToken 标记），单引号内不处理反斜杠转义
         for (int i = 0; i < segment.length(); i++) {
             char ch = segment.charAt(i);
             if (escaped) {
@@ -144,6 +151,8 @@ final class ShellCommandSupport {
             current.append(ch);
             inToken = true;
         }
+
+        // 末尾挂着孤立反斜杠时原样保留，最后把最后一个参数冲进结果集
         if (escaped) {
             current.append('\\');
         }
@@ -151,6 +160,7 @@ final class ShellCommandSupport {
         return tokens;
     }
 
+    /** 结束并冲出当前正在拼接的参数 token，重置缓冲区 */
     private static boolean flushToken(List<String> tokens, StringBuilder current, boolean inToken) {
         if (!inToken) return false;
         tokens.add(current.toString());
@@ -170,6 +180,7 @@ final class ShellCommandSupport {
         return tokens.subList(index, tokens.size());
     }
 
+    /** 判断并跳过前导 env/cross-env 包装器；若后面带了 -S 之类选项则返回 -1 拒认 */
     private static int skipEnvWrapper(List<String> tokens) {
         if (tokens.isEmpty() || !ENV_WRAPPERS.contains(bare(tokens.getFirst().toLowerCase(Locale.ROOT)))) {
             return 0;
@@ -202,6 +213,7 @@ final class ShellCommandSupport {
         return colon >= 0 ? task.substring(colon + 1) : task;
     }
 
+    /** 判断参数列表里是否命中了给定标志集合中的任意一项 */
     static boolean hasAnyFlag(List<String> args, Set<String> flags) {
         for (String arg : args) {
             if (flags.contains(arg)) {

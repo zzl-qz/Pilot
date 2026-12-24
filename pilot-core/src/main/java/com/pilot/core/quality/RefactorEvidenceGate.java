@@ -72,6 +72,7 @@ public class RefactorEvidenceGate {
         return intent;
     }
 
+    /** 从用户目标文本中识别是否包含代码清理、性能优化或边界加固的动工意图（纯只读/咨询一律放行） */
     public static Intent classify(String goal) {
         if (goal == null || goal.isBlank()) {
             return Intent.NONE;
@@ -86,8 +87,10 @@ public class RefactorEvidenceGate {
         return cleanup || perf || boundary ? new Intent(cleanup, perf, boundary) : Intent.NONE;
     }
 
+    /** 核查本轮交付是否缺硬证据：要求补边界却没动测试，或宣称性能提升却拿不出测试/量化数据 */
     public String evaluate(Path workspaceRoot, Set<String> changedFiles, Map<String, TextChange> qualityChanges,
             boolean hasPassingVerification, String candidateAnswer) {
+        // 先判断需不需要介入：既没命中重构/性能/边界意图，答复里也没吹性能提升就直接放行
         boolean perfClaimed = claimsPerformanceGain(candidateAnswer);
         if (!intent.active() && !perfClaimed) {
             return null;
@@ -99,6 +102,7 @@ public class RefactorEvidenceGate {
             return null;
         }
 
+        // 收集两类硬缺口：要求加固边界却未改任何测试文件；宣称性能收益却缺验证记录或量化依据
         List<String> gaps = new ArrayList<>();
         if (intent.boundary() && prodChanged && !testChanged) {
             gaps.add("目标要求完善边界情况，但本轮只改了业务代码，未新增或更新任何边界单元测试作为证据；请补充覆盖空值/极值/异常路径的测试并跑通");
@@ -107,6 +111,8 @@ public class RefactorEvidenceGate {
         if (gaps.isEmpty()) {
             return null;
         }
+
+        // 把缺口整理成编号清单回灌给模型补证据
         StringBuilder nudge = new StringBuilder("[防糊弄硬证据核验] 当前交付尚缺可机器核实的优化证据：\n");
         for (int i = 0; i < gaps.size(); i++) {
             nudge.append(i + 1).append(". ").append(gaps.get(i)).append('\n');
@@ -115,6 +121,7 @@ public class RefactorEvidenceGate {
         return nudge.toString();
     }
 
+    /** 判断路径是否属于可执行语言的测试源码文件（排除纯测试资源和文档） */
     public static boolean isTestCodePath(String path) {
         if (path == null || path.isBlank()) {
             return false;
@@ -126,6 +133,7 @@ public class RefactorEvidenceGate {
         return SourceFiles.isTestSource(path);
     }
 
+    /** 检查候选答复里是否出现了“性能提升/耗时降低/提速”等收益宣称 */
     static boolean claimsPerformanceGain(String text) {
         if (text == null || text.isBlank()) {
             return false;
@@ -133,6 +141,7 @@ public class RefactorEvidenceGate {
         return containsAny(text.toLowerCase(Locale.ROOT), PERF_CLAIM_HINTS);
     }
 
+    /** 核查性能任务或性能宣称是否既跑过验证又给出了具体量化/复杂度证据 */
     private static void collectPerformanceGap(boolean checkPerf, boolean hasPassingVerification,
             String candidateAnswer, List<String> gaps) {
         if (!checkPerf) return;
@@ -145,6 +154,7 @@ public class RefactorEvidenceGate {
         }
     }
 
+    /** 判断候选答复是否缺少具体数字、复杂度推导或如实的“未做压测”声明 */
     private static boolean lacksConcretePerfProof(String candidateAnswer) {
         if (candidateAnswer == null || candidateAnswer.isBlank()) {
             return false;
@@ -152,6 +162,7 @@ public class RefactorEvidenceGate {
         return !CONCRETE_PERF_PROOF.matcher(candidateAnswer).find();
     }
 
+    /** 识别只读任务或纯咨询提问（只要没带“直接重构/请修复”等明确动工词就按咨询放行） */
     private static boolean isConsultationOrReadOnly(String lower) {
         if (containsAny(lower, READ_ONLY_HINTS)) {
             return true;
@@ -163,6 +174,7 @@ public class RefactorEvidenceGate {
         return !hasDirectEdit && containsAny(lower, CONSULT_HINTS);
     }
 
+    /** 判断小写文本是否包含任一关键词 */
     private static boolean containsAny(String lowerText, List<String> keywords) {
         for (String kw : keywords) {
             if (lowerText.contains(kw)) {

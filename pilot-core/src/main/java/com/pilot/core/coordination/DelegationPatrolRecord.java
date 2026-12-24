@@ -14,6 +14,7 @@ public record DelegationPatrolRecord(Instant timestamp, long durationMs, int swe
     int deadlocksDetected, int stalledSessionsDetected, int delegationsChecked, int nudgesSent,
     int autoRetriesTriggered, int masterWakeupsTriggered, String summary) {
 
+    /** 校验巡检时间非空，对各项计数做非负兜底并截断过长摘要 */
     public DelegationPatrolRecord {
         Checks.isNotNull(timestamp, "timestamp 不能为空");
         durationMs = Math.max(0L, durationMs);

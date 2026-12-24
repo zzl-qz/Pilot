@@ -11,6 +11,7 @@ import java.util.List;
 public record ImpactReport(String symbolName, List<SymbolEntry> definitions, List<String> referencingFiles,
         List<String> affectedTestFiles) {
 
+    /** 校验符号名非空并冻结三个结果列表，防调用方修改 */
     public ImpactReport {
         symbolName = Checks.isNotBlank(symbolName, "符号名不能为空");
         definitions = Copies.list(definitions);

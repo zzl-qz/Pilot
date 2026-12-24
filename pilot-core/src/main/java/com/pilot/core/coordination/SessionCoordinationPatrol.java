@@ -80,12 +80,15 @@ class SessionCoordinationPatrol {
         Instant now = state.now();
         ProjectCoordinationScope callerScope = state.resolveScope(caller);
 
+        // 只筛出与调用方共享同一协调范围的会话，并顺带算出每个会话的停滞状态
         List<CoordinationSessionView> visibleSessions = new ArrayList<>();
         for (Session candidate : state.getSessions().list()) {
             if (state.shares(callerScope, candidate)) {
                 visibleSessions.add(toSessionView(candidate, now));
             }
         }
+
+        // 按调用方范围过滤路径占用、协作请求和任务交接，防不同项目间串数据
         List<CoordinationClaim> visibleClaims = state.getClaims().stream()
             .filter(claim -> claimVisible(callerScope, claim))
             .toList();
@@ -95,12 +98,15 @@ class SessionCoordinationPatrol {
         List<CoordinationHandoff> visibleHandoffs = state.getHandoffs().stream()
             .filter(entry -> partiesVisible(caller, callerScope, entry.fromSessionId(), entry.toSessionId()))
             .toList();
+
+        // 只在可见子图内重算死锁与停滞依赖告警，不泄漏隐藏会话信息
         List<CoordinationAlert> visibleAlerts = CoordinationDiagnostics.analyze(visibleSessions, visibleRequests,
             visibleHandoffs);
         return new CoordinationSnapshot(callerScope.projectId(), visibleSessions, visibleClaims, visibleRequests,
             visibleHandoffs, visibleAlerts);
     }
 
+    /** 清理已过期或所属会话已消失/异常终止的幽灵路径占用，并追加释放事件 */
     private boolean sweepClaims(Instant now, List<WorkspaceEventDraft> out) {
         boolean changed = false;
         for (Iterator<CoordinationClaim> iterator = state.getClaims().iterator(); iterator.hasNext();) {
@@ -114,6 +120,7 @@ class SessionCoordinationPatrol {
         return changed;
     }
 
+    /** 判定单条占用的清理原因（到期、会话已删或异常停止）；仍有效时返回 null */
     private String expireReason(CoordinationClaim claim, Instant now) {
         if (claim.expiredAt(now)) {
             return SessionCoordinationService.LEASE_EXPIRED;
@@ -128,6 +135,7 @@ class SessionCoordinationPatrol {
         return null;
     }
 
+    /** 把超时的未关闭协作请求推进为 EXPIRED，并生成更新事件 */
     private boolean sweepRequests(Instant now, List<WorkspaceEventDraft> out) {
         boolean changed = false;
         List<CoordinationRequest> requests = state.getRequests();
@@ -143,6 +151,7 @@ class SessionCoordinationPatrol {
         return changed;
     }
 
+    /** 把超时的未关闭任务交接推进为 EXPIRED，并生成完结事件 */
     private boolean sweepHandoffs(Instant now, List<WorkspaceEventDraft> out) {
         boolean changed = false;
         List<CoordinationHandoff> handoffs = state.getHandoffs();
@@ -157,11 +166,13 @@ class SessionCoordinationPatrol {
         return changed;
     }
 
+    /** 判断占用所属会话是否已进入失败、取消或中断这类不会再主动释放锁的异常终态 */
     private static boolean isAbortedOwner(SessionStatus status) {
         return status == SessionStatus.FAILED || status == SessionStatus.CANCELLED
             || status == SessionStatus.INTERRUPTED;
     }
 
+    /** 把会话领域对象投影成协调视图，附带在线状态和运行停滞判定 */
     private CoordinationSessionView toSessionView(Session candidate, Instant now) {
         Instant lastActivity = candidate.updatedAt();
         boolean stalled = candidate.status() == SessionStatus.RUNNING && lastActivity != null
@@ -171,6 +182,7 @@ class SessionCoordinationPatrol {
             stalled);
     }
 
+    /** 校验某条路径占用是否属于调用方可见项目且路径落在其范围内 */
     private boolean claimVisible(ProjectCoordinationScope callerScope, CoordinationClaim claim) {
         if (claim.projectId() != null && callerScope.projectId() != null
             && !claim.projectId().equals(callerScope.projectId())) {
@@ -179,6 +191,7 @@ class SessionCoordinationPatrol {
         return callerScope.includes(state.toPath(claim.path()));
     }
 
+    /** 校验请求/交接双方是否对调用方可见（调用方自己参与的直接可见，否则要求双方都在同一范围内） */
     private boolean partiesVisible(Session caller, ProjectCoordinationScope callerScope, String fromSessionId,
         String toSessionId) {
         if (caller.id().equals(fromSessionId) || caller.id().equals(toSessionId)) {

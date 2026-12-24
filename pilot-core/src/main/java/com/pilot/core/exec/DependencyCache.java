@@ -19,10 +19,10 @@ import java.util.Set;
  */
 public class DependencyCache implements AutoCloseable {
 
-    private static final long MAX_MANIFEST_BYTES = 32L * 1024 * 1024;
+    private static final long MAX_MANIFEST_BYTES = 32L * 1024 * 1024; // 单个依赖清单允许参与哈希的最大体积，防超大文件拖垮内存
     private static final Set<String> MANIFEST_NAMES = Set.of("pom.xml", "package.json", "package-lock.json",
             "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "build.gradle", "build.gradle.kts",
-            "gradle.lockfile", "gradle-wrapper.properties", "maven-wrapper.properties");
+            "gradle.lockfile", "gradle-wrapper.properties", "maven-wrapper.properties"); // 决定依赖缓存分区键的清单文件名
 
     private final Path path; // 可挂载进容器的缓存内容目录
     private final FileChannel channel; // 缓存独占锁对应的文件通道
@@ -38,6 +38,9 @@ public class DependencyCache implements AutoCloseable {
         return path;
     }
 
+    /**
+     * 为当前工作区与构建镜像获取并锁定独立依赖缓存目录；未启用缓存根时返回空句柄。
+     */
     public static DependencyCache acquire(Path cacheRoot, Path workspace, String image, Path snapshot)
             throws IOException {
         if (cacheRoot == null) {
@@ -89,6 +92,7 @@ public class DependencyCache implements AutoCloseable {
         }
     }
 
+    /** 校验待挂载的缓存目录不是符号链接，且和工作副本彼此完全隔离不重叠 */
     static void validateMount(Path path, Path workspace) throws IOException {
         Path normalized = path.toAbsolutePath().normalize();
         // 系统临时目录的 /var -> /private/var 是合法祖先别名，但入口目录自身不能是符号链接
@@ -99,6 +103,7 @@ public class DependencyCache implements AutoCloseable {
         Checks.isTrue(!real.startsWith(work) && !work.startsWith(real), () -> new IOException("依赖缓存不能与工作副本重叠"));
     }
 
+    /** 释放缓存目录独占锁并关闭底层文件通道 */
     @Override
     public void close() throws IOException {
         try {

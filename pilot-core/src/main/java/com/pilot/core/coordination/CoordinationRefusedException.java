@@ -15,6 +15,7 @@ public class CoordinationRefusedException extends RuntimeException {
     private final String ownerSessionId; // 当前占用方或相关会话标识（无则为 null）
     private final String resource; // 冲突或受限的资源路径（无则为 null）
 
+    /** 组装结构化拒绝异常，附带机器可读原因码、冲突方会话及受影响资源 */
     public CoordinationRefusedException(String code, String ownerSessionId, String resource, String message) {
         super(message);
         this.code = code;

@@ -28,9 +28,9 @@ final class ProjectLintDiscovery {
             ".eslintrc.yml", "ruff.toml", ".ruff.toml", ".golangci.yml", ".golangci.yaml", ".golangci.toml",
             "phpcs.xml", "phpcs.xml.dist", ".rubocop.yml", ".rubocop.yaml", "analysis_options.yaml",
             "clippy.toml", ".clippy.toml", "deno.json", "deno.jsonc",
-            "config/quality/rules.json", "config/java/checkstyle-strict.xml");
+            "config/quality/rules.json", "config/java/checkstyle-strict.xml"); // 纳入防篡改守卫的 lint 与门禁规则文件白名单
     private static final List<String> PYPROJECT_LINT_SECTIONS = List.of(
-            "[tool.ruff", "[tool.mypy", "[tool.flake8", "[tool.pylint", "[tool.pyright", "[tool.isort", "[tool.black");
+            "[tool.ruff", "[tool.mypy", "[tool.flake8", "[tool.pylint", "[tool.pyright", "[tool.isort", "[tool.black"); // pyproject.toml 中受监控的 lint 配置段前缀
     // 根目录清单探测顺序：靠前优先，命中即用，顺序变化会改变发现行为
     private static final List<MarkerProbe> ROOT_MARKERS = List.of(
             new MarkerProbe(root -> exists(root, "scripts/quality-gate.mjs") && exists(root, "config/quality/rules.json"),
@@ -123,6 +123,7 @@ final class ProjectLintDiscovery {
         if (root == null || lint == null) {
             return "";
         }
+        // 1. 记录冻结命令、脚本正文、各受保护规则文件以及 pyproject.toml 的 lint 段落
         StringBuilder out = new StringBuilder();
         out.append(lint.command()).append('\n').append(lint.source()).append('\n');
         out.append("script=").append(scriptBody(root, lint.source())).append('\n');
@@ -130,6 +131,8 @@ final class ProjectLintDiscovery {
             out.append(name).append('=').append(readSmall(root.resolve(name))).append('\n');
         }
         out.append("pyproject.lint=").append(pyprojectLintSections(root)).append('\n');
+
+        // 2. 命令直接调用了仓库内自定义脚本（如 scripts/quality-gate.mjs）时，也把它并入摘要防中途改空
         for (String token : lint.command().split("\\s+")) {
             if (token.contains("/") || token.endsWith(".js") || token.endsWith(".mjs") || token.endsWith(".cjs")
                     || token.endsWith(".py") || token.endsWith(".sh")) {
@@ -139,12 +142,14 @@ final class ProjectLintDiscovery {
         return out.toString();
     }
 
+    /** 从根 package.json 提取 scripts.lint 或像 lint 的 scripts.check，并按锁文件匹配包管理器 */
     private static ProjectLint fromPackageJson(Path root, int timeout) {
         Path file = root.resolve("package.json");
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
         try {
+            // 读取 scripts 字段；scripts.lint 无条件采纳，scripts.check 必须长得像 linter 才采纳以免误跑全量构建
             Map<?, ?> json = Jsons.readMapFile(file);
             Object scripts = json == null ? null : json.get("scripts");
             if (!(scripts instanceof Map<?, ?> map)) {
@@ -168,6 +173,7 @@ final class ProjectLintDiscovery {
         return null;
     }
 
+    /** 判断 package.json 的 check 脚本正文里是否真的调用了常见静态检查工具 */
     private static boolean looksLikeLint(String script) {
         String lower = script.toLowerCase(Locale.ROOT);
         return lower.contains("eslint") || lower.contains("biome") || lower.contains("ruff")
@@ -176,6 +182,7 @@ final class ProjectLintDiscovery {
                 || lower.contains("checkstyle") || lower.contains("detekt") || lower.contains("clippy");
     }
 
+    /** 根据仓库根目录锁文件选择 pnpm / yarn / bun / npm 来运行 package.json 脚本 */
     private static String runner(Path root, String script) {
         if (Files.isRegularFile(root.resolve("pnpm-lock.yaml"), LinkOption.NOFOLLOW_LINKS)) {
             return "pnpm run " + script + " --";
@@ -190,6 +197,7 @@ final class ProjectLintDiscovery {
         return "npm run " + script + " --";
     }
 
+    /** 按 ROOT_MARKERS 固定优先级顺序匹配第一个命中的仓库 lint 工具 */
     private static ProjectLint fromMarker(Path root, int timeout) {
         for (MarkerProbe probe : ROOT_MARKERS) {
             if (probe.getPresent().test(root)) {
@@ -199,6 +207,7 @@ final class ProjectLintDiscovery {
         return null;
     }
 
+    /** 检查根目录 pyproject.toml 是否包含指定工具节标记（如 [tool.ruff]） */
     private static boolean pyprojectHas(Path root, String marker) {
         Path file = root.resolve("pyproject.toml");
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -215,6 +224,7 @@ final class ProjectLintDiscovery {
         return Files.isRegularFile(root.resolve(name), LinkOption.NOFOLLOW_LINKS);
     }
 
+    /** 检查根目录是否存在候选文件名中的任意一个普通文件（不跟随符号链接） */
     private static boolean anyExisting(Path root, String... names) {
         for (String name : names) {
             if (exists(root, name)) {
@@ -224,6 +234,7 @@ final class ProjectLintDiscovery {
         return false;
     }
 
+    /** 读取 package.json 中对应脚本的原始正文，用于冻结命令与篡改检测 */
     private static String scriptBody(Path root, String source) {
         if (source == null || !source.startsWith("package.json scripts.")) {
             return "";
@@ -233,6 +244,7 @@ final class ProjectLintDiscovery {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return "";
         }
+        // 解析 scripts 字典并取出目标脚本文本，文件损坏时返回空串
         try {
             Map<?, ?> json = Jsons.readMapFile(file);
             Object scripts = json == null ? null : json.get("scripts");
@@ -253,6 +265,7 @@ final class ProjectLintDiscovery {
         if (text.isBlank()) {
             return "";
         }
+        // 逐行按 TOML 的 [section] 头切换状态，只把属于 lint/格式工具的段拼进摘要
         StringBuilder out = new StringBuilder();
         boolean insideLint = false;
         for (String line : text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
@@ -268,6 +281,7 @@ final class ProjectLintDiscovery {
         return out.toString();
     }
 
+    /** 不跟随符号链接有界读取单个配置文件文本，超过 20000 字符截断 */
     private static String readSmall(Path file) {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return "";
@@ -280,10 +294,12 @@ final class ProjectLintDiscovery {
         }
     }
 
+    /** 读取工作区 .pilot/settings.json 中的 quality.command 与 timeoutSeconds 配置 */
     private static Settings readSettings(Path file) {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return Settings.ABSENT;
         }
+        // 解析 quality 子对象；缺失、格式非法或超时不合法时回退默认值
         try {
             Map<?, ?> root = Jsons.readMapFile(file);
             Object quality = root == null ? null : root.get("quality");
@@ -298,25 +314,29 @@ final class ProjectLintDiscovery {
         }
     }
 
+    /** 工作区 .pilot/settings.json 的 quality 配置快照 */
     @Getter
     private static class Settings {
-        static final Settings ABSENT = new Settings("", DEFAULT_TIMEOUT_SECONDS);
+        static final Settings ABSENT = new Settings("", DEFAULT_TIMEOUT_SECONDS); // 未配置时的默认空快照
 
         private final String command; // quality.command 显式命令
         private final int timeoutSeconds; // quality.timeoutSeconds 超时秒数
 
+        /** 构造显式 lint 配置项 */
         Settings(String command, int timeoutSeconds) {
             this.command = command;
             this.timeoutSeconds = timeoutSeconds;
         }
     }
 
+    /** 根目录单条 lint 标记探针定义 */
     @Getter
     private static class MarkerProbe {
         private final Predicate<Path> present; // 根目录命中判定条件
         private final String command; // 命中后对应的 lint 命令模板
         private final String source; // 发现来源说明
 
+        /** 构造根目录探测项 */
         MarkerProbe(Predicate<Path> present, String command, String source) {
             this.present = present;
             this.command = command;

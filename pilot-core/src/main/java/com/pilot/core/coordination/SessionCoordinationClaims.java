@@ -110,6 +110,7 @@ class SessionCoordinationClaims {
         return null;
     }
 
+    /** 尝试原地续租调用方已持有的覆盖占用；命中直接延长租约并落盘，避免缩小原有目录锁范围 */
     private CoordinationClaim tryRenewCoveringClaim(String callerId, String canonicalPath, boolean caseInsensitive,
         Instant expiresAt) {
         List<CoordinationClaim> claims = state.getClaims();

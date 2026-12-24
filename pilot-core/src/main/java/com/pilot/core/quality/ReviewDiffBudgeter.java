@@ -35,6 +35,8 @@ final class ReviewDiffBudgeter {
         if (changes == null || changes.isEmpty()) {
             return false;
         }
+
+        // 先按规范路径去重并剔除纯空白改动，2 个及以上生产文件直接达门槛
         Map<String, TextChange> deduplicated = deduplicateSubstantiveChanges(changes);
         if (deduplicated.isEmpty()) {
             return false;
@@ -42,6 +44,8 @@ final class ReviewDiffBudgeter {
         if (deduplicated.size() >= IndependentCodeReviewer.MIN_CODE_FILES) {
             return true;
         }
+
+        // 单文件改动看新增或删除行数的较大值，避免等行数大重写逃过审查
         Map.Entry<String, TextChange> single = deduplicated.entrySet().iterator().next();
         String patch = UnifiedDiff.create(single.getKey(), single.getValue().before(), single.getValue().after());
         if (patch.isBlank()) {
@@ -51,6 +55,7 @@ final class ReviewDiffBudgeter {
         return Math.max(counts[0], counts[1]) >= IndependentCodeReviewer.MIN_ADDED_CODE_LINES;
     }
 
+    /** 校验已采集的 diff 列表是否达到触发审查的文件数或单文件行数门槛 */
     static boolean meetsThreshold(List<FileDiff> diffs) {
         if (diffs.isEmpty()) {
             return false;
@@ -66,6 +71,7 @@ final class ReviewDiffBudgeter {
      * 采集并按路径排序所有实质生产源码 diff；先完整脱敏再进入后续预算截断，防止截断边界劈开多行凭据
      */
     static List<FileDiff> collectProductionDiffs(Map<String, TextChange> changes) {
+        // 先去重再逐文件生成 unified diff，并趁整块文本完整时立刻脱敏，防截断把密钥拦腰劈开
         Map<String, TextChange> unique = deduplicateSubstantiveChanges(changes);
         List<FileDiff> diffs = new ArrayList<>(unique.size());
         for (Map.Entry<String, TextChange> entry : unique.entrySet()) {
@@ -78,6 +84,8 @@ final class ReviewDiffBudgeter {
             int[] counts = UnifiedDiff.countChanges(rawPatch);
             diffs.add(new FileDiff(path, SecretScrubber.scrub(rawPatch), counts[0], counts[1]));
         }
+
+        // 按路径字典序稳定排序，保证送审顺序确定
         diffs.sort(Comparator.comparing(FileDiff::getPath));
         return diffs;
     }
@@ -136,6 +144,7 @@ final class ReviewDiffBudgeter {
         return body.toString();
     }
 
+    /** 规整路径分隔符并剥掉前导 ./，用于改动去重和统一展示 */
     static String normalizePath(String path) {
         if (path == null) {
             return "";
@@ -151,8 +160,11 @@ final class ReviewDiffBudgeter {
         return text.replace("\r\n", "\n").replace('\r', '\n');
     }
 
+    /** 过滤掉非生产代码和纯空白格式化改动，并按规范化路径去重（同文件保留最新快照） */
     private static Map<String, TextChange> deduplicateSubstantiveChanges(Map<String, TextChange> changes) {
         Map<String, TextChange> unique = new LinkedHashMap<>();
+
+        // 只收录有实质内容变化的生产源码，避免格式化或测试文件挤占审查预算
         for (Map.Entry<String, TextChange> entry : changes.entrySet()) {
             String rawPath = entry.getKey();
             TextChange change = entry.getValue();
@@ -168,6 +180,7 @@ final class ReviewDiffBudgeter {
         return unique;
     }
 
+    /** 总长未超预算时直接用换行拼接全部文件 patch */
     private static String joinPatches(List<FileDiff> diffs, int totalLength) {
         StringBuilder out = new StringBuilder(totalLength);
         for (int i = 0; i < diffs.size(); i++) {
@@ -187,11 +200,14 @@ final class ReviewDiffBudgeter {
                 + diff.getAdded() + " / -" + diff.getRemoved() + " 行）";
     }
 
+    /** 在剩余字符预算内拼出未完整展开文件的清单，防止提示词里漏报截断事实引发模型瞎猜 */
     private static String boundedCoverageSummary(List<String> notes, int budget) {
         String header = "\n\n[Diff 覆盖说明：以下文件未完整展开，严禁臆测未展示行]";
         if (budget < header.length()) {
             return "";
         }
+
+        // 逐条追加未展开文件说明，预留 36 字符给末尾“另有 N 个文件”汇总行
         StringBuilder out = new StringBuilder(header);
         int tailReserve = 36;
         int included = 0;
@@ -205,6 +221,8 @@ final class ReviewDiffBudgeter {
             out.append(line);
             included++;
         }
+
+        // 若还有文件放不下，在预算允许时补一句省略计数收尾
         int omitted = notes.size() - included;
         if (omitted <= 0) return out.toString();
         String tail = "\n- …（另有 " + omitted + " 个文件未完整展开）";
@@ -212,6 +230,7 @@ final class ReviewDiffBudgeter {
         return out.toString();
     }
 
+    /** Max-Min 水填充分配各文件字符配额：按 patch 从小到大先让小文件吃饱，再把余量均摊给大文件 */
     private static int[] allocateDiffBudgets(List<FileDiff> diffs, int totalBudget) {
         int count = diffs.size();
         int[] allocations = new int[count];
@@ -244,6 +263,7 @@ final class ReviewDiffBudgeter {
         return allocations;
     }
 
+    /** 人均配额跌破最小展开门槛时，只挑前几个能拿到完整最小片段的文件展开，避免全员截成碎渣 */
     private static void allocateMinimumSlices(List<FileDiff> diffs, Integer[] order, int pos, int remainingFiles,
             int remainingBudget, int[] allocations) {
         int expandable = Math.min(remainingFiles, remainingBudget / MIN_FILE_DIFF_CHARS);
@@ -258,6 +278,7 @@ final class ReviewDiffBudgeter {
         }
     }
 
+    /** 将剩余预算均匀分摊给剩下的大文件（余数按顺序逐个补 1 字符） */
     private static void allocateEvenShare(List<FileDiff> diffs, Integer[] order, int pos, int remainingFiles,
             int remainingBudget, int[] allocations) {
         int base = remainingBudget / remainingFiles;
@@ -269,6 +290,7 @@ final class ReviewDiffBudgeter {
         }
     }
 
+    /** 在不超过 maxChars 的前提下尽量退回换行边界截断，并避开 UTF-16 代理对中间切坏字符 */
     private static String truncateAtLineBoundary(String text, int maxChars) {
         if (text.length() <= maxChars) {
             return text;
@@ -298,6 +320,7 @@ final class ReviewDiffBudgeter {
         return canonicalNonEmptyLines(before, indentSensitive).equals(canonicalNonEmptyLines(after, indentSensitive));
     }
 
+    /** 抽出全部非空行做归一化对比；缩进敏感语言保留行首空白，其余语言去首尾空白 */
     private static List<String> canonicalNonEmptyLines(String text, boolean preserveLeadingIndent) {
         String normalized = normalizeLineEndings(text);
         List<String> lines = new ArrayList<>();

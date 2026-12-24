@@ -9,6 +9,7 @@ import java.nio.file.Path;
  */
 public interface LintRunner {
 
+    /** 在指定工作区目录执行单条 lint 命令并限时返回退出码与输出 */
     LintResult run(Path workspace, String command, int timeoutSeconds);
 
     /**
@@ -20,6 +21,7 @@ public interface LintRunner {
             output = Copies.text(output);
         }
 
+        /** 构造进程压根没能启动时的失败结果（started=false） */
         public static LintResult failedToStart(String message) {
             return new LintResult(-1, Copies.text(message), false, false);
         }

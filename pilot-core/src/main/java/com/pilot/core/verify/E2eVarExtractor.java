@@ -69,11 +69,14 @@ final class E2eVarExtractor {
         if (rules == null || rules.isEmpty()) {
             return List.of();
         }
+
+        // 先对原始输出做长度截断，避免超大日志把正则匹配拖垮
         String safeOutput = output == null ? "" : output;
         String boundedInput = safeOutput.length() > E2eTemplateVars.MAX_REGEX_INPUT_CHARS
                 ? safeOutput.substring(0, E2eTemplateVars.MAX_REGEX_INPUT_CHARS)
                 : safeOutput;
 
+        // 逐条规则提取并暂存，防止中途某条失败时半成品变量污染上下文
         Map<String, String> staged = new LinkedHashMap<>();
         int projectedCount = vars.size();
         for (Map.Entry<String, String> entry : rules.entrySet()) {
@@ -84,6 +87,8 @@ final class E2eVarExtractor {
                 projectedCount = stageExtractedVar(varName, extracted, vars, staged, projectedCount, failures);
             }
         }
+
+        // 全部规则都成功才原子提交到共享变量表
         if (!failures.isEmpty()) {
             return List.of();
         }
@@ -91,6 +96,7 @@ final class E2eVarExtractor {
         return List.copyOf(staged.keySet());
     }
 
+    /** 把待提取文本解析为 JSON 树，空内容或语法损坏时写入失败明细并返回 null */
     private static JsonNode parseJsonForExtraction(String rawJson, String subject, List<String> failures) {
         try {
             JsonNode root = Jsons.readTree(rawJson == null ? "" : rawJson);
@@ -105,6 +111,7 @@ final class E2eVarExtractor {
         }
     }
 
+    /** 校验变量名与正则合法性后，在有界回溯保护下提取单个正则值（有捕获组取 group(1)，否则取整段） */
     private static String matchSingleRegex(String varName, String regex, String boundedInput, List<String> failures) {
         if (!E2eTemplateVars.VAR_NAME_PATTERN.matcher(varName).matches()) {
             failures.add("变量提取失败：非法变量名 " + varName);
@@ -146,13 +153,17 @@ final class E2eVarExtractor {
         }
     }
 
+    /** 校验提取值长度与上下文变量总数上限，达标后写入暂存区并返回最新预计变量个数 */
     private static int stageExtractedVar(String varName, String value, Map<String, String> existingVars,
                                          Map<String, String> staged, int projectedCount, List<String> failures) {
+        // 先拦超长变量值，避免把整段大响应塞进后续插值模板
         if (value.length() > E2eTemplateVars.MAX_VAR_LENGTH) {
             failures.add("变量提取失败（" + varName + "）：提取值长度超过硬上限（" + value.length()
                     + " > " + E2eTemplateVars.MAX_VAR_LENGTH + "）");
             return projectedCount;
         }
+
+        // 覆盖已有键不涨总数，新增键则按硬上限校验后再暂存
         boolean isNewKey = !existingVars.containsKey(varName) && !staged.containsKey(varName);
         int nextCount = isNewKey ? projectedCount + 1 : projectedCount;
         if (nextCount > E2eTemplateVars.MAX_VARS) {
@@ -163,6 +174,7 @@ final class E2eVarExtractor {
         return nextCount;
     }
 
+    /** 内部熔断异常：正则访问字符步数超限时抛出以强制终止匹配 */
     private static class RegexStepLimitException extends RuntimeException {
 
         private static final long serialVersionUID = 1L;
@@ -178,10 +190,12 @@ final class E2eVarExtractor {
         private final int end; // 当前切片结束偏移
         private final int[] remainingSteps; // 跨子切片共享的剩余步数计数器
 
+        /** 用原始输入和步数上限创建根字符序列 */
         BoundedCharSequence(CharSequence delegate, int maxSteps) {
             this(delegate, 0, delegate.length(), new int[]{maxSteps});
         }
 
+        /** 构造子切片，复用同一个步数计数器防止切片绕过步数上限 */
         private BoundedCharSequence(CharSequence delegate, int start, int end, int[] remainingSteps) {
             this.delegate = delegate;
             this.start = start;
@@ -194,6 +208,7 @@ final class E2eVarExtractor {
             return end - start;
         }
 
+        /** 每次读取字符扣减一步预算，耗尽立即抛 RegexStepLimitException 熔断 */
         @Override
         public char charAt(int index) {
             if (index < 0 || index >= length()) {

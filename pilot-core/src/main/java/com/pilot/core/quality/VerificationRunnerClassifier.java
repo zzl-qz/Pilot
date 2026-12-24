@@ -48,6 +48,7 @@ final class VerificationRunnerClassifier {
         return JS_PACKAGE_MANAGERS.contains(executable);
     }
 
+    /** 按常见 Makefile 目标名（test/build/lint 等）粗分验证等级 */
     static Kind classifyMakeTarget(String target) {
         if (SCRIPT_TESTS.contains(target)) {
             return Kind.TEST;
@@ -65,6 +66,7 @@ final class VerificationRunnerClassifier {
      * 分类 `npx/pnpx/bunx`、`node`、`tsc`、`biome`、`prettier` 以及独立测试运行器与静态分析器
      */
     static Kind classifyDirectRunnerOrAnalyzer(String executable, List<String> tokens, List<String> args) {
+        // 先判 npx/node/tsc/biome 等特有规则，再统一走独立测试运行器或静态分析器集合
         if (JS_EXEC_RUNNERS.contains(executable)) {
             return classifyRunner(args);
         }
@@ -88,11 +90,14 @@ final class VerificationRunnerClassifier {
      * 分类 `npm` / `pnpm` / `yarn` / `bun` 命令，并在提供工作目录时结合 `package.json` 脚本体递归判定
      */
     static Kind classifyPackageManager(List<String> args, List<String> origTokens, Path workingDir, int depth) {
+        // 1. 跳过 --prefix/--filter/--silent 等包管理器前置参数，并解开 yarn workspace(s) 壳
         int index = skipPackageManagerFlags(args);
         if (index < 0 || index >= args.size() || args.get(index).startsWith("-")) {
             return Kind.OTHER;
         }
         List<String> command = unwrapWorkspaceSubcommand(args.subList(index, args.size()));
+
+        // 2. 优先识别 exec/dlx 或直接跟的测试运行器名（如 pnpm vitest）
         if ("exec".equals(command.getFirst()) || "dlx".equals(command.getFirst())) {
             return classifyRunner(command.subList(1, command.size()));
         }
@@ -100,6 +105,8 @@ final class VerificationRunnerClassifier {
         if (directRunner != Kind.OTHER) {
             return directRunner;
         }
+
+        // 3. 落到 package.json 脚本名：有工作目录就读真实脚本体递归定级，读不到再按脚本名启发式兜底
         int scriptIndex = "run".equals(command.getFirst()) ? 1 : 0;
         if (scriptIndex >= command.size()) {
             return Kind.OTHER;
@@ -109,10 +116,13 @@ final class VerificationRunnerClassifier {
         return fromManifest != Kind.OTHER ? fromManifest : classifyPackageScript(rawScript);
     }
 
+    /** 跳过包管理器前置选项并返回子命令起始下标；带值选项缺值时返回 -1 */
     private static int skipPackageManagerFlags(List<String> args) {
         if (args.isEmpty()) {
             return -1;
         }
+
+        // 依次吃掉带值选择器、等号形式选项和布尔标志，直到遇到真正子命令
         int index = 0;
         while (index < args.size()) {
             String option = args.get(index);
@@ -127,11 +137,13 @@ final class VerificationRunnerClassifier {
         return index;
     }
 
+    /** 判断是否为 `--prefix=xxx` 等带等号的包管理器前置选项 */
     private static boolean hasEqualsPrefixFlag(String option) {
         return PM_EQUALS_FLAGS.stream()
                 .anyMatch(flag -> option.startsWith(flag + "=") && option.length() > flag.length() + 1);
     }
 
+    /** 剥掉 `yarn workspace <pkg>` 或 `yarn workspaces run` 子命令外壳 */
     private static List<String> unwrapWorkspaceSubcommand(List<String> command) {
         if ("workspace".equals(command.getFirst()) && command.size() >= 3) {
             return command.subList(2, command.size());
@@ -142,6 +154,7 @@ final class VerificationRunnerClassifier {
         return command;
     }
 
+    /** 从目标目录的 package.json 读取脚本实际内容并递归定级（受最大递归深度保护防循环调用） */
     private static Kind resolveScriptFromManifest(String rawScript, List<String> origTokens, Path workingDir,
             int depth) {
         if (workingDir == null || depth >= MAX_SCRIPT_RESOLVE_DEPTH) {
@@ -152,6 +165,7 @@ final class VerificationRunnerClassifier {
         return body.isBlank() ? Kind.OTHER : classifyScriptBody(rawScript, body, targetDir, depth + 1);
     }
 
+    /** 结合脚本名与脚本正文定级：明显静态检查脚本先归 STATIC_ANALYSIS，其余交给主分类器递归分析 */
     private static Kind classifyScriptBody(String rawScript, String body, Path targetDir, int depth) {
         if (isStaticNamedScript(rawScript)) {
             return Kind.STATIC_ANALYSIS;
@@ -165,10 +179,13 @@ final class VerificationRunnerClassifier {
         return VerificationCommandClassifier.classifyCommandInternal(body, targetDir, depth);
     }
 
+    /** 读不到 package.json 时按脚本命名习惯启发式定级（test/build/check:domain/lint 等） */
     private static Kind classifyPackageScript(String rawScript) {
         String[] parts = rawScript.split(":", 2);
         String prefix = parts[0];
         String suffix = parts.length > 1 ? parts[1] : "";
+
+        // 先认明确的测试脚本名和构建脚本名
         if (SCRIPT_TESTS.contains(prefix) || prefix.startsWith("test-") || prefix.startsWith("test_")
                 || prefix.endsWith("-test") || prefix.endsWith("_test")
                 || prefix.endsWith("-tests") || prefix.endsWith("_tests")) {
@@ -178,6 +195,8 @@ final class VerificationRunnerClassifier {
                 || prefix.endsWith("-build") || prefix.endsWith("_build")) {
             return Kind.BUILD;
         }
+
+        // check/verify 带域后缀时区分静态域（如 check:types）与行为测试域（如 verify:e2e）
         if (("check".equals(prefix) || "verify".equals(prefix)) && !suffix.isEmpty()) {
             return isStaticDomainSuffix(suffix) ? Kind.STATIC_ANALYSIS : Kind.TEST;
         }
@@ -197,6 +216,7 @@ final class VerificationRunnerClassifier {
         return Kind.OTHER;
     }
 
+    /** 判断脚本名本身是否直接指向静态类型/格式/schema 检查域 */
     private static boolean isStaticNamedScript(String rawScript) {
         String[] parts = rawScript.split(":", 2);
         String prefix = parts[0];
@@ -207,10 +227,13 @@ final class VerificationRunnerClassifier {
         return STATIC_TOOL_PREFIXES.contains(prefix) && !suffix.isEmpty();
     }
 
+    /** 检查脚本后缀分词里是否命中静态检查领域词（如 types/lint/schema/docs） */
     private static boolean isStaticDomainSuffix(String suffix) {
         if (suffix == null || suffix.isBlank()) {
             return true;
         }
+
+        // 按冒号、下划线或连字符切开后逐词比对静态域词表
         String[] tokens = suffix.split("[:_-]+");
         boolean hasToken = false;
         for (String tok : tokens) {
@@ -225,10 +248,13 @@ final class VerificationRunnerClassifier {
         return !hasToken;
     }
 
+    /** 分类独立测试运行器与静态分析工具（拦截 --list/dry-run 空跑，区分 prettier --check） */
     private static Kind classifyRunner(List<String> args) {
         if (args.isEmpty()) {
             return Kind.OTHER;
         }
+
+        // 先处理有特定子命令要求的工具（playwright test / cypress run / biome check / tsc）
         String runner = ShellCommandSupport.bare(args.getFirst());
         List<String> runnerArgs = args.subList(1, args.size());
         if ("playwright".equals(runner)) {
@@ -244,6 +270,8 @@ final class VerificationRunnerClassifier {
         if ("tsc".equals(runner)) {
             return Kind.BUILD;
         }
+
+        // 其余通用测试运行器需过滤只列不跑的标志，prettier --check 归格式检查，其余分析器归静态分析
         if (TEST_RUNNERS.contains(runner)) {
             if (runnerArgs.contains("--list")
                     || ShellCommandSupport.hasAnyFlag(runnerArgs, ShellCommandSupport.PYTEST_DRY_RUN_FLAGS)) {
@@ -257,7 +285,9 @@ final class VerificationRunnerClassifier {
         return ANALYZERS.contains(runner) ? Kind.STATIC_ANALYSIS : Kind.OTHER;
     }
 
+    /** 分类直接 `node ...` 调用：先认 --test/--check 和内置运行器，再按脚本文件名兜底判断 */
     private static Kind classifyNode(List<String> args) {
+        // node --test 是内置测试运行器，node --check 是语法检查
         if (args.contains("--test") || args.stream().anyMatch(token -> token.startsWith("--test="))) {
             return Kind.TEST;
         }
@@ -267,6 +297,8 @@ final class VerificationRunnerClassifier {
         if (args.isEmpty()) {
             return Kind.OTHER;
         }
+
+        // 再看 node 后面直接跟的是不是已知运行器（如 node ./node_modules/.bin/jest），否则按脚本主干名推断
         Kind runnerKind = classifyRunner(args);
         if (runnerKind != Kind.OTHER) {
             return runnerKind;

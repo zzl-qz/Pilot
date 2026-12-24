@@ -39,6 +39,7 @@ class SessionCoordinationState {
     private final List<CoordinationHandoff> handoffs = new ArrayList<>(); // 任务交接台账
     private final Set<String> announcedAlerts = new HashSet<>(); // 已广播的活跃告警签名
 
+    /** 校验基础依赖并在启动时把上次落盘的持久协调条目恢复回内存台账 */
     SessionCoordinationState(SessionRepository sessions, CoordinationScopeResolver scopes,
         WorkspaceEventPublisher events, CoordinationSnapshotStore store, CoordinationSettings settings) {
         this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
@@ -68,6 +69,7 @@ class SessionCoordinationState {
         return UUID.randomUUID().toString();
     }
 
+    /** 查找必填会话，不存在直接抛 NOT_FOUND 拒绝异常 */
     Session requireSession(String sessionId) {
         return sessions.find(sessionId)
             .orElseThrow(() -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null,
@@ -82,18 +84,21 @@ class SessionCoordinationState {
         return callerScope.sharesCoordinationWith(scopes.resolve(candidate));
     }
 
+    /** 校验两个会话共享协调范围，跨项目或目录无交集直接抛 OUT_OF_SCOPE */
     void requireSharedScope(Session from, Session to) {
         Checks.isTrue(scopes.resolve(from).sharesCoordinationWith(scopes.resolve(to)),
             () -> new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, to.id(), null,
                 "目标会话不在你的协调范围内：" + to.id()));
     }
 
+    /** 校验路径非空并归一化为真实路径字符串，作为路径占用比较的唯一基准 */
     String canonicalPath(String path) {
         String clean = Checks.isNotBlank(path,
             () -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null, "路径不能为空"));
         return ProjectCoordinationScope.canonical(toPath(clean)).toString();
     }
 
+    /** 把路径字符串解析为 Path，非法字符直接转成业务拒绝异常 */
     Path toPath(String path) {
         try {
             return Path.of(path);
@@ -103,6 +108,7 @@ class SessionCoordinationState {
         }
     }
 
+    /** 统计当前仍处于活跃状态的占用、待处理请求与待处理交接总数（供巡检算清理条数） */
     int countActiveEntries() {
         return claims.size() + (int) requests.stream().filter(entry -> entry.status().open()).count()
             + (int) handoffs.stream().filter(entry -> entry.status().open()).count();
@@ -124,6 +130,7 @@ class SessionCoordinationState {
         }
     }
 
+    /** 构造“路径已占用”事件草稿 */
     WorkspaceEventDraft claimCreatedEvent(Session caller, CoordinationClaim claim) {
         return WorkspaceEventDraft
             .of(WorkspaceEventType.FILE_CLAIMED, caller.id(), claim.path(), "占用 " + claim.path())
@@ -133,6 +140,7 @@ class SessionCoordinationState {
             .withDetail("expiresAt", claim.expiresAt().toString());
     }
 
+    /** 构造“路径已释放”事件草稿，附带释放或过期原因 */
     WorkspaceEventDraft releaseEvent(CoordinationClaim claim, String reason) {
         return WorkspaceEventDraft
             .of(WorkspaceEventType.FILE_RELEASED, claim.sessionId(), claim.path(), "释放 " + claim.path())
@@ -141,6 +149,7 @@ class SessionCoordinationState {
             .withDetail("reason", reason);
     }
 
+    /** 构造“发起协作请求”事件草稿 */
     WorkspaceEventDraft requestCreatedEvent(Session from, Session to, CoordinationRequest request) {
         return WorkspaceEventDraft
             .of(WorkspaceEventType.COORDINATION_REQUESTED, from.id(), from.workspace(), "协作请求 → " + to.id())
@@ -151,6 +160,7 @@ class SessionCoordinationState {
             .withDetail("taskId", request.taskId());
     }
 
+    /** 构造“协作请求状态变更”事件草稿，超时场景额外带上 reason 字段 */
     WorkspaceEventDraft requestUpdatedEvent(String actorSessionId, CoordinationRequest request, String summary,
         String reason) {
         WorkspaceEventDraft draft = WorkspaceEventDraft
@@ -163,6 +173,7 @@ class SessionCoordinationState {
         return reason == null ? draft : draft.withDetail("reason", reason);
     }
 
+    /** 构造“任务交接创建或完结”事件草稿 */
     WorkspaceEventDraft handoffEvent(CoordinationHandoff handoff, String decision, Session actor) {
         String sessionId = actor == null ? handoff.toSessionId() : actor.id();
         WorkspaceEventType eventType = decision.equals("created")
@@ -176,6 +187,7 @@ class SessionCoordinationState {
             .withDetail("to", handoff.toSessionId());
     }
 
+    /** 构造看门狗风险告警事件草稿，并反查首个涉事会话的项目标识用于隔离路由 */
     WorkspaceEventDraft alertEvent(CoordinationAlert alert) {
         String subjectSession = alert.sessionIds().isEmpty() ? null : alert.sessionIds().getFirst();
         String projectId = subjectSession == null ? null

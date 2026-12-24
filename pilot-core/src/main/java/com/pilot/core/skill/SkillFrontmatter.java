@@ -18,9 +18,9 @@ import java.util.regex.Pattern;
  */
 final class SkillFrontmatter {
 
-    private static final Pattern COMMAND = Pattern.compile("^/[a-z][a-z0-9_-]{0,31}$");
+    private static final Pattern COMMAND = Pattern.compile("^/[a-z][a-z0-9_-]{0,31}$"); // 快捷指令格式（/ 开头小写词）
     private static final int MAX_DESCRIPTION_CHARS = 2048; // 接受略长于建议的生态描述，仍保留上下文上限
-    private static final int MAX_HEADER_CHARS = Frontmatter.MAX_HEADER_CHARS;
+    private static final int MAX_HEADER_CHARS = Frontmatter.MAX_HEADER_CHARS; // YAML 头部最大字符数上限
 
     private SkillFrontmatter() {
     }
@@ -40,6 +40,9 @@ final class SkillFrontmatter {
         private final boolean eager; // 是否声明默认常驻目录
         private final String body; // 技能指引正文
 
+        /**
+         * 封装解析完成的 frontmatter 字段和正文
+         */
         Parsed(String name, String description, String command, String argumentHint, List<String> allowedTools,
                List<String> requires, List<String> requiresOptional, boolean eager, String body) {
             this.name = name;
@@ -54,6 +57,9 @@ final class SkillFrontmatter {
         }
     }
 
+    /**
+     * 拆分并校验 SKILL.md 的 YAML 头部与正文；任一字段不合规直接抛 IllegalArgumentException
+     */
     static Parsed parse(String text) {
         Frontmatter.Split split = Frontmatter.split(text, "SKILL.md");
         String header = String.join("\n", split.headerLines());
@@ -109,6 +115,9 @@ final class SkillFrontmatter {
                 eager, split.body());
     }
 
+    /**
+     * 读取可选布尔字段；缺省当 false，类型不对就报错
+     */
     private static boolean bool(Map<?, ?> values, String key) {
         Object value = values.get(key);
         if (value == null) {
@@ -134,6 +143,9 @@ final class SkillFrontmatter {
         return List.copyOf(items);
     }
 
+    /**
+     * 读取字符串字段并去掉首尾空白；必填项为空时直接拦截
+     */
     private static String string(Map<?, ?> values, String key, boolean required) {
         Object value = values.get(key);
         Checks.isTrue(value == null || value instanceof String, key + " 必须是文本");
@@ -145,6 +157,9 @@ final class SkillFrontmatter {
         return result;
     }
 
+    /**
+     * 把 YAML 列表逐项校验并提取为非空字符串列表
+     */
     private static List<String> strings(List<?> values) {
         List<String> result = new ArrayList<>();
         for (Object value : values) {

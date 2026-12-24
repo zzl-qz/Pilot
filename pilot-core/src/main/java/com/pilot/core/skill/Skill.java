@@ -20,6 +20,9 @@ public class Skill {
     private volatile String cachedBody; // 已加载的正文缓存
     private volatile List<String> cachedFiles; // 已加载的附属资源清单缓存
 
+    /**
+     * 立即加载版构造：正文和附属文件清单已经在手头，直接缓存下来，不再额外触发延迟加载
+     */
     public Skill(SkillManifest manifest, String body, List<String> files) {
         this.manifest = Checks.isNotNull(manifest, "manifest 不能为空");
         this.cachedBody = body == null ? "" : body;
@@ -28,6 +31,9 @@ public class Skill {
         this.filesLoader = () -> this.cachedFiles;
     }
 
+    /**
+     * 延迟加载内部构造：只把 loader 存起来，等真正用到正文或文件清单时再读盘
+     */
     private Skill(SkillManifest manifest, Supplier<String> bodyLoader, Supplier<List<String>> filesLoader) {
         this.manifest = Checks.isNotNull(manifest, "manifest 不能为空");
         this.bodyLoader = Checks.isNotNull(bodyLoader, "bodyLoader 不能为空");
@@ -45,9 +51,15 @@ public class Skill {
         return manifest;
     }
 
+    /**
+     * 获取技能正文；首次调用才触发按需加载，之后走缓存
+     */
     public String body() {
+        // 先走无锁快路径，已经加载过就直接返回
         String value = cachedBody;
         if (value != null) return value;
+
+        // 双重检查加锁，保证并发首次读取只加载一次
         synchronized (this) {
             if (cachedBody != null) return cachedBody;
             String loaded = bodyLoader.get();
@@ -56,9 +68,15 @@ public class Skill {
         }
     }
 
+    /**
+     * 获取附属资源文件清单；首次调用才去遍历目录或读索引，之后走缓存
+     */
     public List<String> files() {
+        // 先走无锁快路径，已加载过直接返回缓存
         List<String> value = cachedFiles;
         if (value != null) return value;
+
+        // 双重检查加锁，保证并发首次读取只遍历一次目录
         synchronized (this) {
             if (cachedFiles != null) return cachedFiles;
             List<String> loaded = filesLoader.get();
@@ -81,6 +99,9 @@ public class Skill {
         return cachedBody != null;
     }
 
+    /**
+     * 按清单、正文和附属文件三项比对技能是否等价（注意会触发延迟加载）
+     */
     @Override
     public boolean equals(Object other) {
         if (this == other) {

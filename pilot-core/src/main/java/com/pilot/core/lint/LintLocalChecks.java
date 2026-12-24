@@ -98,6 +98,7 @@ final class LintLocalChecks {
         if (workspace == null || relative == null || relative.isBlank()) {
             return "";
         }
+        // 校验解析后的路径仍在工作区内且不是符号链接，防路径穿越读到外部文件
         Path root = workspace.normalize();
         Path file = root.resolve(relative).normalize();
         if (!file.startsWith(root) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -111,10 +112,12 @@ final class LintLocalChecks {
         }
     }
 
+    /** 读取同目录下同扩展名的生产源码作为复制扫描对照组（跳过自身、测试、符号链接与超大文件） */
     private static List<String> siblings(Path workspace, String relative) {
         if (workspace == null || relative == null) {
             return List.of();
         }
+        // 1. 校验父目录仍在工作区内，并限量枚举同目录文件条目
         Path root = workspace.normalize();
         Path file = root.resolve(relative).normalize();
         if (!file.startsWith(root) || file.getParent() == null) {
@@ -127,6 +130,8 @@ final class LintLocalChecks {
         } catch (Exception ignored) {
             return List.of();
         }
+
+        // 2. 筛出同语言、非测试、体积在上限内的兄弟生产源码，最多采集 12 份
         List<String> texts = new ArrayList<>();
         for (Path candidate : candidates) {
             if (texts.size() >= MAX_SIBLING_TEXTS || candidate.equals(file)
@@ -141,6 +146,7 @@ final class LintLocalChecks {
         return texts;
     }
 
+    /** 往汇总缓冲追加一行诊断，自动在非空时补换行 */
     private static void appendLine(StringBuilder out, String line) {
         if (!out.isEmpty()) out.append('\n');
         out.append(line);

@@ -20,6 +20,7 @@ public enum ExecutionIsolation {
         return wireName;
     }
 
+    /** 按配置串反查隔离级别，空值或未知值默认回退到本地执行 */
     public static ExecutionIsolation parse(String value) {
         if (value == null || value.isBlank()) {
             return LOCAL;

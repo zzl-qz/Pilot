@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
  */
 public class ProcessLintRunner implements LintRunner {
 
-    public static final ProcessLintRunner INSTANCE = new ProcessLintRunner();
+    public static final ProcessLintRunner INSTANCE = new ProcessLintRunner(); // 无状态全局单例执行器
 
     private static final int MAX_OUTPUT_CHARS = 16_000; // 解码后保留的最大字符数
     private static final int MAX_OUTPUT_BYTES = 64 * 1024; // 原始字节截断上限，避免按字符截断切断 UTF-8 多字节序列
@@ -29,6 +29,7 @@ public class ProcessLintRunner implements LintRunner {
     private ProcessLintRunner() {
     }
 
+    /** 在工作区根目录执行 lint 命令，带本地 node_modules/.bin PATH 注入、有界排空和超时整树终止 */
     @Override
     public LintResult run(Path workspace, String command, int timeoutSeconds) {
         if (workspace == null || command == null || command.isBlank()) {
@@ -68,6 +69,7 @@ public class ProcessLintRunner implements LintRunner {
         }
     }
 
+    /** 按宿主操作系统包装 shell 参数（Windows 用 cmd /d /s /c，其余平台用 sh -c） */
     static List<String> shell(String command) {
         if (HostOs.isWindows()) {
             return List.of("cmd.exe", "/d", "/s", "/c", command);
@@ -87,6 +89,8 @@ public class ProcessLintRunner implements LintRunner {
         if (!Files.isDirectory(localBin)) {
             return;
         }
+
+        // 兼容 Windows 大小写不敏感的环境变量键名（如 Path vs PATH），避免写入重复键
         String pathKey = "PATH";
         for (String key : env.keySet()) {
             if ("PATH".equalsIgnoreCase(key)) {
@@ -94,6 +98,8 @@ public class ProcessLintRunner implements LintRunner {
                 break;
             }
         }
+
+        // 已经在 PATH 里就不重复前置，否则插到最前让项目本地 eslint/biome 压过全局版本
         String binDir = localBin.toString();
         String existing = env.get(pathKey);
         if (existing == null || existing.isBlank()) {
@@ -120,6 +126,7 @@ public class ProcessLintRunner implements LintRunner {
         }
     }
 
+    /** 持续读空子进程输出流，前 64KB 写入缓冲，超出部分直接丢弃但照常排空防死锁 */
     private static void drainStream(InputStream input, ByteArrayOutputStream output) throws IOException {
         byte[] buf = new byte[4096];
         int n;
@@ -135,6 +142,7 @@ public class ProcessLintRunner implements LintRunner {
         return ProcessSupport.decode(output.toByteArray());
     }
 
+    /** 统一换行符并按最大字符数裁剪输出，防巨型报错刷爆提示词 */
     private static String clip(String text) {
         String normalized = text.replace("\r\n", "\n").strip();
         return normalized.length() <= MAX_OUTPUT_CHARS ? normalized : normalized.substring(0, MAX_OUTPUT_CHARS);

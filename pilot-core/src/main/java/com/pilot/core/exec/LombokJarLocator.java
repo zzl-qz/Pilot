@@ -17,15 +17,16 @@ import java.util.stream.Stream;
  */
 final class LombokJarLocator {
 
-    private static final long MAX_BUILD_MANIFEST_BYTES = 256L * 1024;
+    private static final long MAX_BUILD_MANIFEST_BYTES = 256L * 1024; // 构建清单读取上限（256KB），防误读超大文件
     private static final Pattern POM_LOMBOK_VERSION = Pattern
-            .compile("<lombok\\.version>\\s*([0-9][0-9A-Za-z._-]*)\\s*</lombok\\.version>");
+            .compile("<lombok\\.version>\\s*([0-9][0-9A-Za-z._-]*)\\s*</lombok\\.version>"); // pom.xml 属性里的 lombok 版本
     private static final Pattern GRADLE_LOMBOK_VERSION = Pattern
-            .compile("org\\.projectlombok:lombok:([0-9][0-9A-Za-z._-]*)");
+            .compile("org\\.projectlombok:lombok:([0-9][0-9A-Za-z._-]*)"); // Gradle 坐标里的 lombok 版本
 
     private LombokJarLocator() {
     }
 
+    /** 使用当前用户默认的 ~/.m2 和 ~/.gradle 缓存定位项目所需的 lombok.jar */
     static Path findLombokJar(Path projectRoot) {
         String home = System.getProperty("user.home", "");
         if (home.isBlank()) {
@@ -39,6 +40,7 @@ final class LombokJarLocator {
         }
     }
 
+    /** 先确认项目真的用到了 Lombok，再依次去 Maven 本地仓库和 Gradle 缓存里找对应 JAR */
     static Path findLombokJar(Path projectRoot, Path m2Repo, Path gradleCache) {
         String version = detectProjectLombokVersion(projectRoot);
         if (version == null) return null;
@@ -47,6 +49,7 @@ final class LombokJarLocator {
         return findInGradleCache(gradleCache, version);
     }
 
+    /** 优先按精确版本定位 ~/.m2 下的 lombok JAR，找不到时退化为目录下最新版本 */
     private static Path findInM2Repo(Path m2Repo, String version) {
         if (m2Repo == null) return null;
         Path base = m2Repo.resolve("org/projectlombok/lombok");
@@ -55,6 +58,7 @@ final class LombokJarLocator {
         return findLatestLombokJarInDir(base, 2);
     }
 
+    /** 按 Gradle modules-2 缓存布局先找精确版本，找不到再放宽到最新版本 */
     private static Path findInGradleCache(Path gradleCache, String version) {
         if (gradleCache == null) return null;
         Path base = gradleCache.resolve("modules-2/files-2.1/org.projectlombok/lombok");
@@ -62,6 +66,7 @@ final class LombokJarLocator {
         return exact != null ? exact : findLatestLombokJarInDir(base, 3);
     }
 
+    /** 扫描根构建文件判断是否依赖 Lombok：返回版本号，确认依赖但版本未写死时返回空串，未依赖返回 null */
     private static String detectProjectLombokVersion(Path projectRoot) {
         if (projectRoot == null || !Files.isDirectory(projectRoot)) return null;
         boolean found = false;
@@ -75,6 +80,7 @@ final class LombokJarLocator {
         return found ? "" : null;
     }
 
+    /** 从构建脚本文本提取字面量版本号；遇到 ${...} 占位符等无法静态确定的情况返回 null */
     private static String extractLombokVersion(String manifestName, String text) {
         Matcher matcher = ("pom.xml".equals(manifestName) ? POM_LOMBOK_VERSION : GRADLE_LOMBOK_VERSION).matcher(text);
         if (matcher.find()) return matcher.group(1).strip();
@@ -86,10 +92,12 @@ final class LombokJarLocator {
         return !ver.isEmpty() && !ver.startsWith("${") ? ver : null;
     }
 
+    /** 在指定缓存目录有限深度内挑出文件名最大的主 JAR，排除 sources/javadoc 附件包 */
     private static Path findLatestLombokJarInDir(Path dir, int maxDepth) {
         if (dir == null || !Files.isDirectory(dir)) {
             return null;
         }
+        // 只保留标准 lombok-<ver>.jar，按字典序取最新版本作为兜底
         try (Stream<Path> walk = Files.walk(dir, maxDepth)) {
             return walk.filter(Files::isRegularFile)
                     .filter(p -> {
@@ -106,6 +114,7 @@ final class LombokJarLocator {
         }
     }
 
+    /** 有界读取单个构建清单文本，文件不存在或超出大小上限时返回空串 */
     private static String readManifestBounded(Path file) {
         try {
             return Files.isRegularFile(file) && Files.size(file) <= MAX_BUILD_MANIFEST_BYTES

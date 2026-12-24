@@ -49,6 +49,7 @@ public class VerifyCoordinator implements AutoCloseable {
                 List.of(new MavenSurefireAdapter(), new NodeTestAdapter(), new GenericCompilerAdapter()));
     }
 
+    /** 使用给定适配器列表构造协调器，要求至少提供一个适配器 */
     public VerifyCoordinator(List<VerifyAdapter> adapters) {
         Checks.isTrue(adapters != null && !adapters.isEmpty(), "验证适配器列表不能为空");
         this.adapters = List.copyOf(adapters);
@@ -65,6 +66,7 @@ public class VerifyCoordinator implements AutoCloseable {
         return testCheck(command, exitCode, output, freshXml, null, null);
     }
 
+    /** 综合命令退出码、控制台输出、新鲜 Surefire XML 和占位脚本检测，拦截“退出码 0 实则失败或空跑”的假绿灯 */
     public static String testCheck(String command, int exitCode, String output, VerifyReport freshXml, Path directory,
             String invocation) {
         String check = command + " → exit " + exitCode;
@@ -127,6 +129,7 @@ public class VerifyCoordinator implements AutoCloseable {
         return List.copyOf(matched);
     }
 
+    /** 判断单个适配器是否命中本次改动受影响的语言生态（通用编译器适配器始终按工作区兜底） */
     private static boolean matchesScopedAdapter(VerifyAdapter adapter, Path workspace, boolean needsMaven,
             boolean needsNode) {
         return switch (adapter.getAdapterName()) {
@@ -157,6 +160,7 @@ public class VerifyCoordinator implements AutoCloseable {
      */
     public List<String> suggestIncrementalTests(Path workspace, Collection<String> changedRelativePaths,
             int maxResults) {
+        // 入口兜底：工作区不可用、改动列表为空或上限非正数时直接返回空清单
         if (workspace == null || !Files.isDirectory(workspace) || changedRelativePaths == null
                 || changedRelativePaths.isEmpty() || maxResults <= 0) {
             return List.of();
@@ -165,6 +169,8 @@ public class VerifyCoordinator implements AutoCloseable {
         if (normalizedPaths.isEmpty()) {
             return List.of();
         }
+
+        // 刷新工作区代码索引后用依赖图推导关联测试，索引出错按 Fail-Open 返回空列表不阻塞主流程
         try {
             CodeIndex codeIndex = refreshWorkspaceIndex(workspace.toAbsolutePath().normalize());
             List<String> planned = planIncrementalTests(new CodeGraph(codeIndex), normalizedPaths);
@@ -198,6 +204,7 @@ public class VerifyCoordinator implements AutoCloseable {
         return recommendTargetedCommands(workspace, changedFiles, HostOs.isWindows());
     }
 
+    /** 指定目标平台（Windows / POSIX）推导本次改动对应的跨生态定向测试命令 */
     public List<String> recommendTargetedCommands(Path workspace, Collection<String> changedFiles, boolean windows) {
         if (workspace == null || !Files.isDirectory(workspace) || changedFiles == null || changedFiles.isEmpty()) {
             return List.of();
@@ -242,6 +249,7 @@ public class VerifyCoordinator implements AutoCloseable {
         ledger.appendEntry(new LedgerEntry.VerificationEntry(report.toToolOutcome(), sourceVersion, Instant.now()));
     }
 
+    /** 关闭并释放缓存的工作区代码索引句柄 */
     @Override
     public void close() {
         synchronized (indexLock) {
@@ -253,6 +261,7 @@ public class VerifyCoordinator implements AutoCloseable {
         }
     }
 
+    /** 在同步锁下按冷却窗口增量刷新工作区代码索引 */
     private CodeIndex refreshWorkspaceIndex(Path normalizedWorkspace) throws IOException {
         synchronized (indexLock) {
             ensureWorkspaceIndex(normalizedWorkspace);
@@ -261,6 +270,7 @@ public class VerifyCoordinator implements AutoCloseable {
         }
     }
 
+    /** 确保缓存索引指向当前工作区；切工作区时先关闭旧索引防句柄泄漏 */
     private void ensureWorkspaceIndex(Path normalizedWorkspace) throws IOException {
         if (cachedIndex != null && normalizedWorkspace.equals(cachedWorkspace)) return;
         if (cachedIndex != null) cachedIndex.close();
@@ -268,6 +278,7 @@ public class VerifyCoordinator implements AutoCloseable {
         cachedIndex = new CodeIndex(normalizedWorkspace);
     }
 
+    /** 优先选用显式指定的适配器，否则取工作区自动探测的首个适配器（都没命中则回退末尾通用编译器） */
     private VerifyAdapter selectAdapter(Path workspace, String preferredAdapterName) {
         if (!Texts.isBlank(preferredAdapterName)) {
             return findNamedAdapter(preferredAdapterName.strip());
@@ -276,6 +287,7 @@ public class VerifyCoordinator implements AutoCloseable {
         return detected.isEmpty() ? adapters.getLast() : detected.getFirst();
     }
 
+    /** 按精确名称查找已注册适配器，找不到时列出所有可用名直接报错 */
     private VerifyAdapter findNamedAdapter(String targetName) {
         VerifyAdapter matched = adapters.stream()
                 .filter(adapter -> adapter.getAdapterName().equals(targetName))

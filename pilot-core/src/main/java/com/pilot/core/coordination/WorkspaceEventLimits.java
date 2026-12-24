@@ -8,6 +8,7 @@ import com.pilot.kit.util.Checks;
 public record WorkspaceEventLimits(int maxEvents, long maxBytes, int maxEventBytes, int maxSubscribers, int queueItems,
     int replayPageSize) {
 
+    /** 校验所有容量与背压上限为正数，单条事件上限不低于 128 字节以免连信封都放不下 */
     public WorkspaceEventLimits {
         Checks.isTrue(maxEvents >= 1 && maxBytes >= 1 && maxEventBytes >= 128 && maxSubscribers >= 1 && queueItems >= 1
             && replayPageSize >= 1, "工作区事件上限必须为正数，且单条事件上限至少 128 字节");

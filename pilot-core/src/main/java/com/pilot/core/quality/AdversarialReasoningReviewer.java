@@ -57,6 +57,7 @@ public class AdversarialReasoningReviewer {
     /** 审查模型只能提出实验，实际执行情况由主循环从工具的结构化结果核对 */
     public record Experiment(String requirement, String target, String trigger, String expected, String testCommand) {
 
+        /** 判断这条反例实验是否适用于当前任务与改动，避免在纯文档或例行 git 任务里误触发 */
         public boolean appliesTo(String goal, Collection<String> changes, Collection<String> checks) {
             if (goal == null || !goal.contains(requirement) || VerificationCheck.isRoutineVcsTask(goal)) {
                 return false;
@@ -71,10 +72,14 @@ public class AdversarialReasoningReviewer {
                             .noneMatch(line -> VerificationCheck.passingKind(line) == VerificationCheck.Kind.TEST));
         }
 
+        /** 拼出给主 Agent 的反例复现指引，按当前可用工具提示优先走独立复测还是主线定向命令 */
         public String guidance(Set<String> available) {
+            // 先写清楚待复现的用户诉求、观察目标、触发条件和预期行为
             StringBuilder out = new StringBuilder("【待复现反例】尚未证实问题，先用当前版本测试，不能仅凭猜测修改实现。\n");
             out.append("用户要求「").append(requirement).append("」。观察 ").append(target)
                     .append("，触发条件为 ").append(trigger).append("，预期 ").append(expected).append("。\n");
+
+            // 根据手头能用的工具给执行路径建议：能派 verifier 就隔离复测，否则用 run_command 定向跑
             if (available.contains(ToolNames.SPAWN_AGENT)) {
                 out.append("用户允许委派时，优先用 spawn_agent(agent=\"verifier\", mode=\"read\", background=false) 在当前工作区独立复测。")
                         .append("确需补测试且有授权时，用隔离 worktree 的 worker 并用 owned_paths 限定测试文件，合入后在主工作区复测。\n");
@@ -82,6 +87,8 @@ public class AdversarialReasoningReviewer {
             if (available.contains(ToolNames.RUN_COMMAND)) {
                 out.append("也可用 run_command 在主工作区定向复测，如实标明主线执行。\n");
             }
+
+            // 末尾把候选测试命令和“禁止放宽断言”的红线交代清楚
             return out.append("候选测试 ").append(testCommand)
                     .append("。先核对命令、目标和权限，保留原始输出，尽量对照修复前、修复后与正常输入。")
                     .append("禁止放宽断言。无法运行时说明缺口和原因。").toString();
@@ -118,6 +125,7 @@ public class AdversarialReasoningReviewer {
             this(goal, reasoningSummary, toolResults, changedFiles, checks, "");
         }
 
+        /** 补充可用工具与脱敏后的候选代码 diff，供需要提出复现实验的增强审查使用 */
         public EvidencePacket forBoost(Map<String, TextChange> changes, Set<String> available) {
             StringBuilder candidate = new StringBuilder();
             candidate.append("可用工具　").append(available.stream().sorted().toList()).append('\n');
@@ -137,6 +145,7 @@ public class AdversarialReasoningReviewer {
     private final ModelClient modelClient; // 审查调用模型客户端
     private final BooleanSupplier cancelled; // 外部取消信号查询函数
 
+    /** 创建异步对抗审查器，取消查询为空时默认永不取消 */
     public AdversarialReasoningReviewer(ModelClient modelClient, BooleanSupplier cancelled) {
         this.modelClient = Checks.isNotNull(modelClient, "模型客户端不能为空");
         this.cancelled = cancelled == null ? () -> false : cancelled;
@@ -167,11 +176,13 @@ public class AdversarialReasoningReviewer {
     /**
      * 从本轮消息中仅提取任务目标、推理结论摘要与客观工具输出，绝不混入主对话历史
      */
+    /** 附带待复核假设笔记构建证据包，交给 Codec 统一截断装配 */
     public static EvidencePacket buildPacket(String goal, String candidateAnswer, String reasoning,
             List<Message> runMessages, Collection<String> changedFiles, Collection<String> checks) {
         return buildPacket(goal, candidateAnswer, reasoning, runMessages, changedFiles, checks, "");
     }
 
+    /** 附带待复核假设笔记构建证据包，交给 Codec 统一截断装配 */
     public static EvidencePacket buildPacket(String goal, String candidateAnswer, String reasoning,
             List<Message> runMessages, Collection<String> changedFiles, Collection<String> checks,
             String hypothesisNotes) {
@@ -199,6 +210,7 @@ public class AdversarialReasoningReviewer {
         return CompletableFuture.supplyAsync(() -> review(packet, isCancelled, callerScope), ASYNC_POOL);
     }
 
+    /** 同步执行一次对抗审查，沿用当前线程的模型请求上下文 */
     public ReviewOutcome review(EvidencePacket packet) {
         return review(packet, cancelled, ModelRequestScope.current());
     }
@@ -211,17 +223,24 @@ public class AdversarialReasoningReviewer {
         return AdversarialReviewCodec.parseResponse(rawContent);
     }
 
+    /**
+     * 实际发起干净上下文审查调用：构造极简双消息、降档推理强度，遇到瞬时网络/限流错最多重试一次
+     */
     private ReviewOutcome review(EvidencePacket packet, BooleanSupplier isCancelled,
             ModelRequestScope.State callerScope) {
         if (packet == null || isCancelled.getAsBoolean()) {
             return ReviewOutcome.skipped("cancelled_or_empty");
         }
+
+        // 只喂系统提示词和客观证据包，彻底隔绝主对话里的自我说服历史；推理强度降到 medium 防止超时
         List<Message> cleanMessages = List.of(
                 Message.system(SYSTEM_PROMPT),
                 Message.user(AdversarialReviewCodec.renderPacket(packet)));
         String sessionId = callerScope == null ? "" : callerScope.sessionId();
         String runId = callerScope == null ? "" : callerScope.runId();
         String effort = resolveReviewerEffort(callerScope == null ? "" : callerScope.reasoningEffort());
+
+        // 最多跑两次，只有确认是网络/限流/5xx 这类瞬时错才短退避重试，否则立刻 fail-open 放行
         RuntimeException[] lastError = {null};
         for (int attempt = 0; attempt < 2; attempt++) {
             if (isCancelled.getAsBoolean()) return ReviewOutcome.skipped("cancelled");
@@ -234,6 +253,7 @@ public class AdversarialReasoningReviewer {
         return ReviewOutcome.failed(lastError[0] == null ? "unknown" : lastError[0].getMessage());
     }
 
+    /** 执行单次模型调用并解析 JSON 结论，异常先存进 lastError 交由外层决定是否重试 */
     private ReviewOutcome runSingleAttempt(List<Message> cleanMessages, String sessionId, String runId,
             String effort, BooleanSupplier isCancelled, RuntimeException[] lastError) {
         try {
@@ -247,6 +267,7 @@ public class AdversarialReasoningReviewer {
         }
     }
 
+    /** 重试前短暂休眠 500ms；被中断时立刻恢复线程中断标记并通知上层放弃 */
     private static boolean sleepRetryDelay() {
         try {
             Thread.sleep(500L);
@@ -271,6 +292,7 @@ public class AdversarialReasoningReviewer {
         return lower;
     }
 
+    /** 沿异常链排查是否属于网络抖动或服务端瞬时故障，决定值不值得重试 */
     private static boolean isTransientReviewerFailure(RuntimeException error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof ModelClientException client && isTransientModelClientError(client)) return true;
@@ -279,6 +301,7 @@ public class AdversarialReasoningReviewer {
         return false;
     }
 
+    /** 判断模型客户端异常是否可重试（可重试类型、408 超时、429 限流或 5xx 服务端错误） */
     private static boolean isTransientModelClientError(ModelClientException client) {
         if (client.kind().retryable()) return true;
         int status = client.statusCode();

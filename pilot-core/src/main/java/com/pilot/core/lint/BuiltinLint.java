@@ -67,12 +67,14 @@ final class BuiltinLint {
         return List.copyOf(out);
     }
 
+    /** 提取本次改写中相对原文新增的非空行文本（按出现次数做多重集差集） */
     static List<String> addedLines(String before, String after) {
         List<String> added = new ArrayList<>();
         diffAdded(before, after, key -> !key.isEmpty(), (number, key) -> added.add(key));
         return added;
     }
 
+    /** 提取本次改写中相对原文新增的非空行 1-based 行号集合 */
     static Set<Integer> addedLineNumbers(String before, String after) {
         Set<Integer> numbers = new LinkedHashSet<>();
         diffAdded(before, after, key -> !key.isEmpty(), (number, key) -> numbers.add(number));
@@ -83,6 +85,7 @@ final class BuiltinLint {
      * 按多重集差集遍历本次新增行（1-based 行号与去首尾空白文本），过滤条件由调用方决定
      */
     static void diffAdded(String before, String after, Predicate<String> include, BiConsumer<Integer, String> onAdded) {
+        // 1. 先统计改动前每行文本出现的次数，作为后续抵消旧行的基数表
         Map<String, Integer> existing = new LinkedHashMap<>();
         for (String line : lines(before)) {
             String key = line.strip();
@@ -90,6 +93,8 @@ final class BuiltinLint {
                 existing.merge(key, 1, Integer::sum);
             }
         }
+
+        // 2. 顺序扫描改动后的每一行：基数表还有余量就扣减一次，扣光之后的就是本次新增行
         int number = 0;
         for (String line : lines(after)) {
             number++;
@@ -106,12 +111,14 @@ final class BuiltinLint {
         }
     }
 
+    /** 粗筛常见单行或块注释行，避免把注释里的版本号/日期当成业务裸数字误报 */
     private static boolean isComment(String line) {
         String trimmed = line.strip();
         return trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")
                 || trimmed.startsWith("/*");
     }
 
+    /** 按跨平台换行符（\r\n / \n / \r）把文本切分成行列表 */
     static List<String> lines(String text) {
         if (text == null || text.isEmpty()) {
             return List.of();

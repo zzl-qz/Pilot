@@ -36,6 +36,7 @@ final class VerificationCommandClassifier {
         return classifyCommandInternal(command, workingDir, 0);
     }
 
+    /** 按 && 拆开单行命令链，边跟踪前导 cd 切换的工作目录边给每段定级，取最高有效验证等级 */
     static Kind classifyCommandInternal(String command, Path workingDir, int depth) {
         if (command == null || command.isBlank()) {
             return Kind.OTHER;
@@ -70,6 +71,7 @@ final class VerificationCommandClassifier {
         return best;
     }
 
+    /** 安全解析 cd 目标目录，路径语法非法时返回 null 表示不再追踪目录 */
     private static Path resolveCdDir(Path currentDir, String target) {
         try {
             return currentDir.resolve(target).toAbsolutePath().normalize();
@@ -82,7 +84,9 @@ final class VerificationCommandClassifier {
         return classifyTokens(tokens, tokens, null, 0);
     }
 
+    /** 对单段命令分词定级：先剥环境变量前缀与版本/帮助探针，再剥 uv/bundle/shell 壳并分发到各工具链 */
     private static Kind classifyTokens(List<String> tokens, List<String> origTokens, Path workingDir, int depth) {
+        // 剥掉前导 env 和 KEY=VAL 赋值，并同步裁剪保留大小写的 origTokens（给 package.json 查找用）
         int rawSize = tokens.size();
         tokens = ShellCommandSupport.stripEnvPrefix(tokens);
         int strippedOffset = rawSize - tokens.size();
@@ -91,11 +95,13 @@ final class VerificationCommandClassifier {
         if (tokens.isEmpty()) {
             return Kind.OTHER;
         }
+        // 版本/帮助等纯探测参数直接判 OTHER，防 `mvn --version` 蒙混过关
         String executable = ShellCommandSupport.bare(tokens.getFirst());
         List<String> args = tokens.subList(1, tokens.size());
         if (hasInspectionProbe(executable, args)) {
             return Kind.OTHER;
         }
+        // 依次解开 bash/sh、uv/poetry/pipenv run、bundle exec 与 JS 包管理器，最后交给直连工具分类
         if (ShellCommandSupport.isShellWrapper(executable)) {
             return classifyShellWrapper(args);
         }
@@ -119,17 +125,20 @@ final class VerificationCommandClassifier {
         return classifyDirectExecutable(executable, tokens, args);
     }
 
+    /** 二次兜底拦截：识别带 --list/--collect-only/--no-run/skipTests/vitest list 等“挂羊头不跑测试”的命令 */
     private static boolean doesNotExecuteTests(List<String> tokens) {
         List<String> invocation = ShellCommandSupport.stripEnvPrefix(tokens);
         if (invocation.isEmpty()) {
             return false;
         }
+        // 先查通用只发现不执行的标志与 Maven 跳测标志
         String executable = ShellCommandSupport.bare(invocation.getFirst());
         if (invocation.stream().anyMatch(arg -> DISCOVERY_FLAGS.contains(arg)
                 || (arg.endsWith("=true") && DISCOVERY_FLAGS.contains(arg.substring(0, arg.length() - 5)))
                 || ShellCommandSupport.matchesSkipTestsPattern(arg))) {
             return true;
         }
+        // 再补查 Go(-list/-c)、CTest(-n) 和 Vitest(list) 各自的特有空跑写法
         if ("go".equals(executable)
                 && invocation.stream().anyMatch(a -> "-list".equals(a) || a.startsWith("-list=") || "-c".equals(a))) {
             return true;
@@ -145,6 +154,7 @@ final class VerificationCommandClassifier {
         return false;
     }
 
+    /** 检查是否带有 --version/--help 等探测参数（pytest 和 go test 的 -v 是详细输出，不能误伤） */
     private static boolean hasInspectionProbe(String executable, List<String> args) {
         boolean verboseTest = "pytest".equals(executable)
                 || ("go".equals(executable) && args.contains("test"))
@@ -159,9 +169,11 @@ final class VerificationCommandClassifier {
         if (args.isEmpty()) {
             return Kind.OTHER;
         }
+        // `bash -n script.sh` 只做语法检查不执行脚本，归入静态分析
         if ("-n".equals(args.getFirst()) && args.size() >= 2 && !args.get(1).startsWith("-")) {
             return Kind.STATIC_ANALYSIS;
         }
+        // 拒绝 `-c` / `-lc` 和任意自定义脚本，只放行直接包装 mvnw/gradlew 的标准构建命令
         if (args.getFirst().startsWith("-")) {
             return Kind.OTHER;
         }
@@ -172,7 +184,9 @@ final class VerificationCommandClassifier {
         return classifyTokens(args);
     }
 
+    /** 分类直接调用的构建/测试工具：先认 E2E、Maven、Gradle、JS 运行器，再落到原生与杂项工具 */
     private static Kind classifyDirectExecutable(String executable, List<String> tokens, List<String> args) {
+        // 先处理 E2E 工具、JVM 构建工具和独立 JS/测试分析器
         if (ToolNames.RUN_E2E_SPEC.equals(executable)) {
             return Kind.TEST;
         }
@@ -192,7 +206,9 @@ final class VerificationCommandClassifier {
         return classifyNativeAndMiscTools(executable, args);
     }
 
+    /** 分类 Python/Go/Rust/.NET/Swift/Bazel/CMake/Deno/Make/Git 等原生与多语言工具 */
     private static Kind classifyNativeAndMiscTools(String executable, List<String> args) {
+        // 按可执行文件名精确分派到对应生态的子命令定级规则
         return switch (executable) {
             case "pytest" -> ShellCommandSupport.hasAnyFlag(args, ShellCommandSupport.PYTEST_DRY_RUN_FLAGS)
                     ? Kind.OTHER : Kind.TEST;
@@ -213,6 +229,7 @@ final class VerificationCommandClassifier {
         };
     }
 
+    /** 通用首参二分助手：匹配 test 子命令判 TEST，匹配 build 子命令判 BUILD */
     private static Kind firstArgKind(List<String> args, String testArg, String buildArg) {
         if (args.isEmpty()) {
             return Kind.OTHER;
@@ -223,7 +240,9 @@ final class VerificationCommandClassifier {
         return buildArg.equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
     }
 
+    /** 分类 Maven 生命周期目标；带 -DskipTests 时把 test 降为 OTHER、verify 降为 BUILD */
     private static Kind classifyMaven(List<String> args) {
+        // 先检查有没有跳测开关，再遍历所有非选项 goal 取最高验证等级
         boolean testsSkipped = ShellCommandSupport.hasMavenSkipTestFlag(args);
         Kind best = Kind.OTHER;
         for (String arg : args) {
@@ -248,7 +267,9 @@ final class VerificationCommandClassifier {
         return best;
     }
 
+    /** 分类 Gradle 任务；-m(dry-run) 直接判 OTHER，-x test 时不把 test 算作真实测试 */
     private static Kind classifyGradle(List<String> args) {
+        // -m 是 dry-run 直接拒绝；同时检查 test 是否被 -x 排除
         if (args.contains("-m")) {
             return Kind.OTHER;
         }
@@ -275,7 +296,9 @@ final class VerificationCommandClassifier {
         return best;
     }
 
+    /** 检查 Gradle 命令里是否用 -x / --exclude-task 排除了指定任务（兼容紧贴和等号写法） */
     private static boolean isGradleTaskExcluded(List<String> args, String targetTask) {
+        // 兼容 `-x test`、`-xtest`、`--exclude-task test`、`--exclude-task=test` 四种写法
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
             if (("-x".equals(arg) || "--exclude-task".equals(arg)) && i + 1 < args.size()
@@ -294,6 +317,7 @@ final class VerificationCommandClassifier {
         return false;
     }
 
+    /** 判断归一化后的 Gradle 任务名是否属于测试任务（含常见前后缀与 Android 变体测试） */
     private static boolean isGradleTestTask(String task) {
         if ("test".equals(task)) {
             return true;
@@ -305,6 +329,7 @@ final class VerificationCommandClassifier {
         return task.startsWith("test") && GRADLE_VARIANT_TEST_SUFFIXES.stream().anyMatch(task::endsWith);
     }
 
+    /** 分类 `python -m <module>` 调用，识别 pytest、unittest、编译和静态检查模块 */
     private static Kind classifyPython(List<String> args) {
         if (args.size() < 2 || !"-m".equals(args.getFirst())) return Kind.OTHER;
         String module = args.get(1);
@@ -318,6 +343,7 @@ final class VerificationCommandClassifier {
         return PYTHON_ANALYZER_MODULES.contains(module) ? Kind.STATIC_ANALYSIS : Kind.OTHER;
     }
 
+    /** 分类 deno test/compile/check/lint/fmt --check 子命令 */
     private static Kind classifyDeno(List<String> args) {
         if (args.isEmpty()) {
             return Kind.OTHER;
@@ -331,6 +357,7 @@ final class VerificationCommandClassifier {
         };
     }
 
+    /** 分类 go test/build/vet；遇到 -list 或 -run ^$ 这种不跑用例的写法判 OTHER */
     private static Kind classifyGo(List<String> args) {
         if (args.isEmpty()) {
             return Kind.OTHER;
@@ -343,6 +370,7 @@ final class VerificationCommandClassifier {
         };
     }
 
+    /** 检查 go test 是否带了仅列举(-list)或跳过全部用例(-run ^$)的参数 */
     private static boolean isGoTestSkippedOrListed(List<String> args) {
         for (int i = 1; i < args.size(); i++) {
             String arg = args.get(i);
@@ -356,6 +384,7 @@ final class VerificationCommandClassifier {
         return false;
     }
 
+    /** 分类 cargo test/build/check/clippy/fmt；cargo test --no-run 降级为 BUILD */
     private static Kind classifyCargo(List<String> args) {
         if (args.isEmpty()) {
             return Kind.OTHER;
@@ -369,6 +398,7 @@ final class VerificationCommandClassifier {
         };
     }
 
+    /** 分类 dotnet test/build/format --verify-no-changes */
     private static Kind classifyDotnet(List<String> args) {
         if (args.isEmpty()) {
             return Kind.OTHER;
@@ -381,6 +411,7 @@ final class VerificationCommandClassifier {
         };
     }
 
+    /** 从 make 参数里找第一个可识别的目标名定级（如 test/build/lint） */
     private static Kind classifyMake(List<String> args) {
         for (String arg : args) {
             if (arg.startsWith("-")) {
@@ -394,6 +425,7 @@ final class VerificationCommandClassifier {
         return Kind.OTHER;
     }
 
+    /** 定义验证命令等级优先级：TEST(4) > BUILD(3) > STATIC_ANALYSIS(2) > FORMAT_CHECK(1) > OTHER(0) */
     private static int priority(Kind kind) {
         return switch (kind) {
             case TEST -> 4;

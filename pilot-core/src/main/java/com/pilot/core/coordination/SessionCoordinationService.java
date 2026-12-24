@@ -39,6 +39,7 @@ public class SessionCoordinationService {
     private final SessionCoordinationClaims claims; // 文件与目录路径占用管理
     private final SessionCoordinationWorkflows workflows; // 协作请求与任务交接工作流
 
+    /** 完整装配构造器：初始化共享状态并挂载巡检、路径占用与工作流三个协作者 */
     public SessionCoordinationService(SessionRepository sessions, CoordinationScopeResolver scopes,
         WorkspaceEventPublisher events, CoordinationSnapshotStore store, CoordinationSettings settings) {
         this.state = new SessionCoordinationState(sessions, scopes, events, store, settings);
@@ -191,6 +192,7 @@ public class SessionCoordinationService {
         return report;
     }
 
+    /** 统一在互斥锁内先清过期条目再执行业务操作，解锁后再批量发布事件，防事件回调反冲死锁 */
     private <T> T runInLock(Function<List<WorkspaceEventDraft>, T> action) {
         List<WorkspaceEventDraft> out = new ArrayList<>();
         T result;

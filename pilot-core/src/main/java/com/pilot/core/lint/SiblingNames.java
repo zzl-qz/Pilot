@@ -28,9 +28,9 @@ final class SiblingNames {
     private static final int LIST_LIMIT = 40; // 同目录最多枚举条目数
     private static final Pattern CONSTANT = Pattern.compile("\\b([A-Z][A-Z0-9_]{2,40})\\b\\s*="); // 大写常量声明
     private static final Pattern METHOD = Pattern.compile(
-            "\\b(?:public|protected)\\s+(?:static\\s+)?[\\w<>,.?\\[\\]]+\\s+([a-z][A-Za-z0-9]{1,40})\\s*\\(");
+            "\\b(?:public|protected)\\s+(?:static\\s+)?[\\w<>,.?\\[\\]]+\\s+([a-z][A-Za-z0-9]{1,40})\\s*\\("); // Java/Kotlin 公开或受保护方法名
     private static final Pattern EXPORTED = Pattern.compile(
-            "^\\s*export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|const|class|type|interface|enum)\\s+([A-Za-z_]\\w{0,40})");
+            "^\\s*export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|const|class|type|interface|enum)\\s+([A-Za-z_]\\w{0,40})"); // JS/TS export 符号名
     private static final Pattern PYTHON = Pattern.compile("^def\\s+([a-z_]\\w{1,40})\\s*\\("); // Python 顶层函数
     private static final Pattern GO = Pattern.compile("^func\\s+(?:\\([^)]{0,80}\\)\\s+)?([A-Z]\\w{1,40})\\s*\\("); // Go 导出函数
 
@@ -48,10 +48,12 @@ final class SiblingNames {
         }
     }
 
+    /** 在工作区边界内枚举同目录其他生产源码，逐个抽取导出名并拼成一行对照文本 */
     private static String scan(Path workspace, String relativePath) throws IOException {
         if (workspace == null || relativePath == null || !SourceFiles.isProductionSource(relativePath)) {
             return "";
         }
+        // 1. 校验目标文件与父目录都在工作区内，且父目录不是符号链接
         Path root = workspace.toAbsolutePath().normalize();
         Path file = root.resolve(relativePath.replace('\\', '/')).normalize();
         if (!file.startsWith(root)) {
@@ -61,6 +63,8 @@ final class SiblingNames {
         if (dir == null || !dir.startsWith(root) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
             return "";
         }
+
+        // 2. 限量列出同目录文件，挑出体积受控的兄弟生产源码并汇总它们的导出名
         List<Path> candidates;
         try (Stream<Path> list = Files.list(dir)) {
             candidates = list.limit(LIST_LIMIT).toList();
@@ -81,6 +85,7 @@ final class SiblingNames {
         return String.join("；", rows);
     }
 
+    /** 扫描单个兄弟源码的前 500 行短行，抽取 JS/Python/Go/Java 的公开导出名与常量名 */
     private static List<String> namesIn(Path file) {
         List<String> lines;
         try {
@@ -88,6 +93,7 @@ final class SiblingNames {
         } catch (IOException e) {
             return List.of();
         }
+        // 跳过超长压缩行与注释行，单文件最多收集 MAX_NAMES_PER_FILE 个不重复符号
         Set<String> names = new LinkedHashSet<>();
         int seen = 0;
         for (String raw : lines) {
@@ -104,6 +110,7 @@ final class SiblingNames {
         return List.copyOf(names);
     }
 
+    /** 若未达单文件上限且正则命中，把第一捕获组记入符号集合 */
     private static void collect(Matcher matcher, Set<String> names) {
         if (names.size() >= MAX_NAMES_PER_FILE) {
             return;

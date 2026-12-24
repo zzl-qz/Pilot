@@ -104,6 +104,7 @@ final class VerificationFailureFormatter {
         return containsAny(lower, SIGKILL_OOM_MARKERS) || containsStandaloneToken(lower, "sigkill");
     }
 
+    /** 判断文本是否包含任意一个给定标记子串 */
     static boolean containsAny(String haystack, List<String> markers) {
         for (String marker : markers) {
             if (haystack.contains(marker)) {
@@ -120,11 +121,15 @@ final class VerificationFailureFormatter {
         if (testName == null || testName.isBlank()) {
             return "";
         }
+
+        // 先去掉末尾 :行号，如果已经带 '#' 就直接剥掉前面的包名保留 Class#method
         String normalized = LINE_SUFFIX.matcher(testName.strip()).replaceAll("");
         if (normalized.contains("#")) {
             int lastDot = normalized.lastIndexOf('.', normalized.indexOf('#'));
             return lastDot >= 0 ? normalized.substring(lastDot + 1) : normalized;
         }
+
+        // 否则按最后一个点拆出“类名.方法名”，且要求简单类名首字母大写以防把普通路径误当测试名
         int methodDot = normalized.lastIndexOf('.');
         if (methodDot <= 0 || methodDot + 1 >= normalized.length()) {
             return "";
@@ -139,8 +144,9 @@ final class VerificationFailureFormatter {
         return simpleClass + "#" + methodPart;
     }
 
-    // 剥离行号、路径分隔符差异、随机 ID、耗时与事件转储，避免编辑漂移或重跑时间差伪造“新错误”
+    /** 剥离行号、路径分隔符差异、随机 ID、耗时与事件转储，避免编辑漂移或重跑时间差伪造“新错误” */
     private static String normalizeForSignature(TestFailureDetail item) {
+        // 统一路径斜杠并裁掉测试名里的行号，以及消息尾部自带的动态“已发事件：”转储
         String file = item.filePath().replace('\\', '/');
         String test = LINE_SUFFIX.matcher(item.testName().replace('\\', '/')).replaceAll("");
         String msg = item.message();
@@ -148,6 +154,8 @@ final class VerificationFailureFormatter {
         if (dumpIdx >= 0) {
             msg = msg.substring(0, dumpIdx);
         }
+
+        // 把每次重跑都会变的 UUID、运行 ID、时间戳、对象哈希、耗时数字统一替换成固定占位符
         msg = DYNAMIC_UUID.matcher(msg).replaceAll("<uuid>");
         msg = DYNAMIC_IDS.matcher(msg).replaceAll("<id>");
         msg = ISO_TIMESTAMP.matcher(msg).replaceAll("<ts>");
@@ -155,12 +163,15 @@ final class VerificationFailureFormatter {
         msg = DURATION_TOKEN.matcher(msg).replaceAll("<dur>");
         msg = LINE_SUFFIX.matcher(msg).replaceAll("");
         msg = MULTI_SPACE.matcher(msg).replaceAll(" ").strip();
+
+        // 截断超长报错尾部，防止后面噪声干扰签名稳定性
         if (msg.length() > SIGNATURE_MSG_MAX_CHARS) {
             msg = msg.substring(0, SIGNATURE_MSG_MAX_CHARS);
         }
         return file + '|' + test + '|' + msg;
     }
 
+    /** 根据退出码（137/-9）或日志关键字判断是否触发了系统 SIGKILL 或内存溢出 */
     private static boolean hasSigkillOrOomSignal(int exitCode, String text) {
         if (exitCode == EXIT_SIGKILL_POSIX || exitCode == EXIT_SIGKILL_NEGATIVE) {
             return true;
@@ -171,6 +182,7 @@ final class VerificationFailureFormatter {
         return hasSigkillOrOomMarker(text.toLowerCase(Locale.ROOT));
     }
 
+    /** 按整词边界查找 token，避免子串误命中（例如在长标识符里误撞 sigkill） */
     private static boolean containsStandaloneToken(String text, String token) {
         int len = token.length();
         int from = 0;
@@ -190,6 +202,7 @@ final class VerificationFailureFormatter {
         return Character.isLetterOrDigit(c) || c == '_';
     }
 
+    /** 检测输出里是否出现超时、轮询空等或超过阈值的慢测失败信号 */
     private static boolean hasTimeoutOrNullPollSignal(String text) {
         if (text == null || text.isBlank()) {
             return false;
@@ -210,11 +223,13 @@ final class VerificationFailureFormatter {
         return false;
     }
 
+    /** 判断输出是否带有明确的同步断言或常规业务异常特征 */
     private static boolean hasSynchronousFailureMarker(String text) {
         String lower = text.toLowerCase(Locale.ROOT);
         return containsAny(lower, SYNC_FAILURE_MARKERS) || EXPECTED_BUT_WAS.matcher(text).find();
     }
 
+    /** 根据上次执行的命令和失败明细，给出 Maven / Pytest / JS 单用例缩小复测建议 */
     private static String suggestNarrowRerun(String checkSummary, List<TestFailureDetail> failures) {
         if (checkSummary == null || checkSummary.isBlank() || failures == null || failures.isEmpty()) {
             return "";
@@ -230,6 +245,7 @@ final class VerificationFailureFormatter {
         return !pytest.isEmpty() ? pytest : narrowJsTestSuggestion(lowerCmd, failures);
     }
 
+    /** 为 Maven 命令生成 `-Dtest=Class#method` 精准复测建议（命令已精确到方法时跳过） */
     private static String narrowMavenSuggestion(String cmd, String lowerCmd, List<TestFailureDetail> failures) {
         if ((!lowerCmd.contains("mvn") && !lowerCmd.contains("mvnw")) || cmd.contains("#")) {
             return "";
@@ -243,6 +259,7 @@ final class VerificationFailureFormatter {
         return "";
     }
 
+    /** 为 pytest 命令生成按 nodeid 单用例复测建议（已带 :: 或 -k 过滤时跳过） */
     private static String narrowPytestSuggestion(String cmd, String lowerCmd, List<TestFailureDetail> failures) {
         if (!lowerCmd.contains("pytest") || cmd.contains("::") || lowerCmd.contains(" -k ")) {
             return "";
@@ -255,6 +272,7 @@ final class VerificationFailureFormatter {
         return "";
     }
 
+    /** 为 Vitest/Jest/node --test 生成 `-t "用例名"` 精准复测建议 */
     private static String narrowJsTestSuggestion(String lowerCmd, List<TestFailureDetail> failures) {
         boolean isJsRunner = lowerCmd.contains("vitest") || lowerCmd.contains("jest")
                 || lowerCmd.contains("node --test");

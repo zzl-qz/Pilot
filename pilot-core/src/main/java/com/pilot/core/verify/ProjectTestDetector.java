@@ -24,9 +24,11 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class ProjectTestDetector {
 
+    /** 探测到的单个测试套件描述：包含生态名、执行命令、是否已有现成测试与工作目录 */
     public record DetectedTestSuite(String ecosystem, String command, boolean hasExistingTests, String detail,
             Path workingDir) {
 
+        /** 省略 workingDir 的兼容构造器 */
         public DetectedTestSuite(String ecosystem, String command, boolean hasExistingTests, String detail) {
             this(ecosystem, command, hasExistingTests, detail, null);
         }
@@ -36,17 +38,20 @@ public final class ProjectTestDetector {
         }
     }
 
+    /** 内部归属单元：记录受影响子项目目录与其命中的语言生态，避免同目录前后端互相覆盖 */
     @Getter
     private static class Project {
 
         private final Path directory; // 受影响的最近项目目录
         private final String ecosystem; // 命中的语言生态标识
 
+        /** 构造受影响项目归属单元 */
         Project(Path directory, String ecosystem) {
             this.directory = directory;
             this.ecosystem = ecosystem;
         }
 
+        /** 按归属生态路由到对应探测器，unscoped 直接跳过跨语言全仓构建 */
         DetectedTestSuite suite(Path workspaceRoot, Collection<String> changedFiles, boolean windows) {
             return switch (ecosystem) {
                 case "node" -> EcosystemTestSuiteDetector.detectNode(directory, windows, changedFiles);
@@ -165,6 +170,7 @@ public final class ProjectTestDetector {
         return List.of(direct != null ? direct : EcosystemTestSuiteDetector.detectSingleSubproject(root, windows));
     }
 
+    /** 按当前改动文件把受影响目标分流到独立项目集合和根 Maven 子模块集合，返回是否需回退根 Maven 全量 */
     private static boolean collectAffectedTargets(Path root, Collection<String> changedFiles, Set<Project> projects,
             Set<String> modules) {
         if (changedFiles == null) return false;
@@ -193,9 +199,12 @@ public final class ProjectTestDetector {
         return ProjectTestFileScanner.IGNORED_DIRS.contains(name);
     }
 
+    /** 根据改动文件后缀和所在目录清单判断归属生态；同目录缺少对应语言清单时标为 unscoped 避免误跑别家语言测试 */
     static String affectedEcosystem(Path directory, String path) {
         String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
         String file = normalized.substring(normalized.lastIndexOf('/') + 1);
+
+        // 先按前端、Go、Rust、Python 强语言特征匹配，目录缺对应清单就返回 unscoped 防跨生态误触发
         if (file.matches(
                 ".*\\.(?:[cm]?[jt]sx?|vue|svelte|css|scss|sass|less|styl|html?)|package(?:-lock)?\\.json|pnpm-lock\\.yaml|yarn\\.lock|tsconfig.*\\.json|vite\\.config\\..*")) {
             return Files.isRegularFile(directory.resolve("package.json")) ? "node" : "unscoped";
@@ -209,6 +218,8 @@ public final class ProjectTestDetector {
         if (file.matches(".*\\.py|pyproject\\.toml|pytest\\.ini|setup\\.cfg|requirements\\.txt")) {
             return EcosystemTestSuiteDetector.hasPythonManifest(directory) ? "python" : "unscoped";
         }
+
+        // 其余交给 Maven/Gradle 清单兜底，都没命中就走目录自动探测
         if (Files.isRegularFile(directory.resolve("pom.xml"))) {
             return "maven";
         }
@@ -218,20 +229,26 @@ public final class ProjectTestDetector {
         return "auto";
     }
 
+    /** 从改动文件一路向上爬到最近的含构建清单的子项目目录，全程校验不越出工作区真实根目录 */
     static Path projectForFile(Path root, String raw) {
         if (!VerificationCheck.isVerifiableFile(raw)) {
             return null;
         }
         try {
+            // 先归一化路径并拦掉越界路径，避免 `..` 爬到仓库外面
             Path resolved = root.resolve(raw.strip().replace('\\', '/')).normalize();
             if (!resolved.startsWith(root)) {
                 return null;
             }
+
+            // 从所在目录逐层往上找最近的项目根清单，直到撞到仓库根目录为止
             Path cursor = Files.isDirectory(resolved) ? resolved : resolved.getParent();
             while (cursor != null && cursor.startsWith(root) && !cursor.equals(root)
                     && !hasOwnProjectManifest(cursor)) {
                 cursor = cursor.getParent();
             }
+
+            // 用 toRealPath 复核，防止符号链接指向工作区之外
             if (cursor == null || !cursor.startsWith(root) || !cursor.toRealPath().startsWith(root.toRealPath())) {
                 return null;
             }
@@ -242,6 +259,7 @@ public final class ProjectTestDetector {
         }
     }
 
+    /** 判断目录是否自带任意主流语言的项目构建清单 */
     static boolean hasOwnProjectManifest(Path dir) {
         return Files.isRegularFile(dir.resolve("package.json")) || Files.isRegularFile(dir.resolve("go.mod"))
                 || Files.isRegularFile(dir.resolve("pom.xml")) || Files.isRegularFile(dir.resolve("Gemfile"))
@@ -249,11 +267,13 @@ public final class ProjectTestDetector {
                 || hasGradleManifest(dir) || Files.isRegularFile(dir.resolve("Package.swift"));
     }
 
+    /** 检查目录是否包含 Groovy 或 Kotlin DSL 形式的 Gradle 构建脚本 */
     static boolean hasGradleManifest(Path root) {
         return Files.isRegularFile(root.resolve("build.gradle"))
                 || Files.isRegularFile(root.resolve("build.gradle.kts"));
     }
 
+    /** 从子模块目录向上查找包含 settings.gradle(.kts) 的 Gradle 多项目根 */
     static Path findGradleSettingsRoot(Path workspaceRoot, Path startDir) {
         Path cursor = startDir;
         while (cursor != null && (workspaceRoot == null || cursor.startsWith(workspaceRoot))) {

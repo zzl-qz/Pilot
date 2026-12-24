@@ -23,12 +23,18 @@ public record SkillManifest(
         SkillSource source,
         boolean defaultEager) {
 
+    /**
+     * 构造时把三个集合都转成不可变副本，防止外部拿到清单后再改坏内部状态
+     */
     public SkillManifest {
         allowedTools = Copies.list(allowedTools);
         requires = Copies.list(requires);
         requiresOptional = Copies.list(requiresOptional);
     }
 
+    /**
+     * 兼容构造：默认非常驻技能（defaultEager = false）
+     */
     public SkillManifest(String name, String description, String command, String argumentHint,
                          List<String> allowedTools, List<String> requires, List<String> requiresOptional,
                          Path directory, SkillSource source) {

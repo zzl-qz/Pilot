@@ -16,6 +16,7 @@ public record CoordinationRequest(String id, String projectId, String fromSessio
         this(id, projectId, fromSessionId, toSessionId, reason, taskId, status, createdAt, updatedAt, null);
     }
 
+    /** 校验协作请求核心字段，未显式传入过期时间时按默认请求 TTL 自动补齐 */
     public CoordinationRequest {
         id = Checks.isNotBlank(id, "id 不能为空");
         fromSessionId = Checks.isNotBlank(fromSessionId, "fromSessionId 不能为空");
@@ -28,6 +29,7 @@ public record CoordinationRequest(String id, String projectId, String fromSessio
         expiresAt = expiresAt == null ? createdAt.plus(SessionCoordinationService.DEFAULT_REQUEST_TTL) : expiresAt;
     }
 
+    /** 推进请求状态并刷新更新时间，返回新不可变副本 */
     public CoordinationRequest withStatus(CoordinationRequestStatus next, Instant at) {
         return new CoordinationRequest(id, projectId, fromSessionId, toSessionId, reason, taskId, next, createdAt, at,
             expiresAt);

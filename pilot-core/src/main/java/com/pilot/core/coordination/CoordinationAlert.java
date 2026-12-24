@@ -12,6 +12,7 @@ public record CoordinationAlert(String kind, List<String> sessionIds, String sum
     public static final String DEADLOCK = "DEADLOCK"; // 互等死锁告警类型
     public static final String STALLED_DEPENDENCY = "STALLED_DEPENDENCY"; // 等待目标停滞或终止告警类型
 
+    /** 规范化告警类型、文案并冻结涉及的会话列表 */
     public CoordinationAlert {
         kind = Copies.trimmed(kind);
         sessionIds = Copies.list(sessionIds);

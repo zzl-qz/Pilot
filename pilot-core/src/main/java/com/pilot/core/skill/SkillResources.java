@@ -19,7 +19,7 @@ import java.util.stream.Stream;
  */
 final class SkillResources {
 
-    private static final long MAX_FILE_BYTES = 1024L * 1024;
+    private static final long MAX_FILE_BYTES = 1024L * 1024; // 单文件读入上限（1MB），防大文件撑爆提示词
 
     private SkillResources() {
     }
@@ -29,12 +29,16 @@ final class SkillResources {
      */
     static List<String> listFiles(Path dir) {
         List<String> files = new ArrayList<>();
+
+        // 先解析出目录真实路径，后面做符号链接防越界都拿它当基准
         Path realDir;
         try {
             realDir = dir.toRealPath();
         } catch (IOException e) {
             return List.of();
         }
+
+        // 最多往下扫 6 层，剔除越界链接、SKILL.md 本身和 .git 内部文件，再截断到 MAX_FILES
         try (Stream<Path> walk = Files.walk(realDir, 6)) {
             walk.filter(path -> isContainedRegularFile(realDir, path))
                     .filter(path -> !path.getFileName().toString().equals("SKILL.md"))
@@ -44,10 +48,14 @@ final class SkillResources {
         } catch (IOException e) {
             return List.of();
         }
+
         files.sort(String::compareTo);
         return List.copyOf(files);
     }
 
+    /**
+     * 从 classpath 里的 files.txt 索引读取内置技能附带的资源清单
+     */
     static List<String> listBuiltinFiles(ClassLoader loader, String slug) {
         String text = readClasspathText(loader, "skills/" + slug + "/files.txt");
         if (text == null || text.isBlank()) {
@@ -60,6 +68,9 @@ final class SkillResources {
                 .toList();
     }
 
+    /**
+     * 按 UTF-8 读取 classpath 文本资源；不存在或读失败时返回 null
+     */
     static String readClasspathText(ClassLoader loader, String resource) {
         try (InputStream stream = loader.getResourceAsStream(resource)) {
             if (stream == null) {
@@ -121,19 +132,23 @@ final class SkillResources {
      * 安全解析技能目录下 scripts/ 脚本的真实绝对路径，拒绝目录穿越与符号链接逃逸
      */
     static Path resolveScriptPath(Skill skill, String scriptFile) {
+        // 先拦住空参和内置技能，内置技能打包在 jar 里没有本地 scripts 目录
         Checks.isNotNull(skill, "技能不能为空");
         Checks.isTrue(skill.manifest().source() != SkillSource.BUILTIN,
                 "内置技能没有本地 scripts 目录：" + skill.manifest().name());
 
+        // 规范化相对路径，并强制限定必须在 scripts/ 子目录下
         Path normalizedRel = normalizeRelativeFile(scriptFile, "仅允许引用技能目录 scripts/ 下的脚本文件：" + scriptFile);
         Checks.isTrue(normalizedRel.getNameCount() >= 2 && "scripts".equals(normalizedRel.getName(0).toString()),
                 "仅允许引用技能目录 scripts/ 下的脚本文件：" + scriptFile);
 
+        // 先做词法边界检查，提前挡掉拼接后越出目录的路径
         Path root = skill.manifest().directory().toAbsolutePath().normalize();
         Path scriptsRoot = root.resolve("scripts").normalize();
         Path target = root.resolve(normalizedRel).normalize();
         Checks.isTrue(target.startsWith(root) && target.startsWith(scriptsRoot), "脚本路径越出技能目录：" + scriptFile);
 
+        // 再拿 realpath 复核一遍，防止 scripts/ 或脚本文件本身是跳出技能目录的软链接
         try {
             Path realRoot = root.toRealPath();
             Path realScripts = scriptsRoot.toRealPath();
@@ -157,6 +172,8 @@ final class SkillResources {
         if (skill == null || file == null || file.isBlank()) {
             return false;
         }
+
+        // 先做纯相对路径语法校验，内置技能资源走 classpath 只需过这一关
         Path normalizedRel;
         try {
             normalizedRel = normalizeRelativeFile(file, "非法的文件路径");
@@ -166,6 +183,8 @@ final class SkillResources {
         if (skill.manifest().source() == SkillSource.BUILTIN) {
             return true;
         }
+
+        // 外部磁盘技能必须同时过词法边界、存在性和 realpath 复核，防软链接逃逸
         Path root = skill.manifest().directory().toAbsolutePath().normalize();
         Path target = root.resolve(normalizedRel).normalize();
         if (!target.startsWith(root)) {
@@ -183,6 +202,9 @@ final class SkillResources {
         }
     }
 
+    /**
+     * 确认是普通文件且解析符号链接后依然落在技能真实目录内
+     */
     private static boolean isContainedRegularFile(Path realDir, Path path) {
         if (!Files.isRegularFile(path)) {
             return false;
@@ -194,6 +216,9 @@ final class SkillResources {
         }
     }
 
+    /**
+     * 判断路径在技能目录之后是否经过了 .git 目录，扫描附属文件时要避开仓库元数据
+     */
     private static boolean insideGit(Path dir, Path path) {
         for (int i = dir.getNameCount(); i < path.getNameCount(); i++) {
             if (".git".equals(path.getName(i).toString())) {
@@ -203,11 +228,17 @@ final class SkillResources {
         return false;
     }
 
+    /**
+     * 把外部传入的相对路径统一成安全 Path：拒绝空串、绝对路径、Windows 盘符和 .. 上跳段
+     */
     private static Path normalizeRelativeFile(String raw, String errorMessage) {
+        // 先统一斜杠，挡住首尾斜杠和 Windows 盘符写法
         String cleaned = raw == null ? "" : raw.strip().replace('\\', '/');
         Checks.isTrue(
                 !cleaned.isEmpty() && !cleaned.startsWith("/") && !cleaned.endsWith("/") && !hasWindowsDrive(cleaned),
                 errorMessage);
+
+        // 解析成 Path 并做 normalize，再拦截任何残留的 "." 或 ".." 段
         Path parsed;
         try {
             parsed = Path.of(cleaned);
@@ -225,6 +256,9 @@ final class SkillResources {
         return path.length() >= 2 && path.charAt(1) == ':';
     }
 
+    /**
+     * 检查路径分段里是否藏着 .. 上跳段
+     */
     private static boolean hasParentSegment(Path path) {
         for (Path part : path) {
             if ("..".equals(part.toString())) {

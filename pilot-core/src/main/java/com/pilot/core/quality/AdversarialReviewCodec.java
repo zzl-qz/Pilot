@@ -53,6 +53,7 @@ final class AdversarialReviewCodec {
     static EvidencePacket buildPacket(String goal, String candidateAnswer, String reasoning,
             List<Message> runMessages, Collection<String> changedFiles, Collection<String> checks,
             String hypothesisNotes) {
+        // 先截断任务目标，再拼装主 Agent 的推理过程与待交付结论
         String cleanGoal = clip(goal, MAX_GOAL_CHARS);
         StringBuilder reasoningBuilder = new StringBuilder();
         if (reasoning != null && !reasoning.isBlank()) {
@@ -60,6 +61,7 @@ final class AdversarialReviewCodec {
         }
         reasoningBuilder.append("### 待交付结论\n").append(clip(candidateAnswer, 2_100));
 
+        // 单独抽取客观工具输出，再附加上待复核假设笔记，形成干净的独立审查输入
         List<String> toolResults = extractObjectiveToolResults(runMessages);
         List<String> files = changedFiles == null ? List.of() : List.copyOf(changedFiles);
         List<String> checkList = checks == null ? List.of() : List.copyOf(checks);
@@ -70,13 +72,17 @@ final class AdversarialReviewCodec {
         return new EvidencePacket(cleanGoal, summary, toolResults, files, checkList);
     }
 
+    /** 把证据包渲染成带 XML 标签分隔的结构化用户消息，方便审查模型区分客观证据与主观结论 */
     static String renderPacket(EvidencePacket packet) {
+        // 先放任务目标和可选的代码 diff 候选上下文
         StringBuilder out = new StringBuilder();
         out.append("<task_goal>\n").append(packet.goal().isBlank() ? "（无）" : packet.goal())
                 .append("\n</task_goal>\n\n");
         if (!packet.candidateContext().isBlank()) {
             out.append("<boost_candidate>\n").append(packet.candidateContext()).append("\n</boost_candidate>\n\n");
         }
+
+        // 中间放客观工具输出、变更文件清单和验证检查记录
         out.append("<objective_tool_results>\n");
         if (packet.toolResults().isEmpty()) {
             out.append("（本轮未产生工具输出）\n");
@@ -94,11 +100,14 @@ final class AdversarialReviewCodec {
             out.append("\n<verification_checks>\n").append(String.join("\n", packet.checks()))
                     .append("\n</verification_checks>\n");
         }
+
+        // 主 Agent 的主观推理和结论放最后，让审查模型先看证据再审结论
         out.append("\n<main_agent_reasoning_and_conclusion>\n").append(packet.reasoningSummary())
                 .append("\n</main_agent_reasoning_and_conclusion>");
         return out.toString().strip();
     }
 
+    /** 解析审查模型返回的 JSON 结论，严格校验 verdict 与 challenges，不合法时返回 FAILED 而不是误放行 */
     static ReviewOutcome parseResponse(String rawContent) {
         if (rawContent == null || rawContent.isBlank()) {
             return ReviewOutcome.failed("empty_response");
@@ -133,6 +142,7 @@ final class AdversarialReviewCodec {
         }
     }
 
+    /** 按上限单向截断文本，超出时在末尾标明已截断 */
     static String clip(String text, int max) {
         if (text == null) {
             return "";
@@ -141,11 +151,14 @@ final class AdversarialReviewCodec {
         return trimmed.length() <= max ? trimmed : trimmed.substring(0, max) + "\n…（已截断）";
     }
 
+    /** 从 JSON 数组里提取最多 3 条有效质疑项，兼容下划线和驼峰两种 requiredAction 字段名 */
     private static List<Challenge> parseChallenges(JsonNode list) {
         List<Challenge> challenges = new ArrayList<>();
         if (!list.isArray()) {
             return challenges;
         }
+
+        // 跳过空质疑并把缺失的动作文案兜底成通用核查要求，最多保留 MAX_CHALLENGES 条防提示词刷屏
         for (JsonNode item : list) {
             if (challenges.size() >= MAX_CHALLENGES) {
                 break;
@@ -167,6 +180,7 @@ final class AdversarialReviewCodec {
         return challenges;
     }
 
+    /** 解析可选的反例复现实验字段；命令超长、含密钥特征或不是合法测试命令时直接丢弃 */
     private static Experiment parseExperiment(JsonNode node) {
         String requirement = node.path("requirement").asString("").strip();
         String target = node.path("target").asString("").strip();
@@ -181,7 +195,9 @@ final class AdversarialReviewCodec {
         return new Experiment(requirement, target, trigger, expected, command);
     }
 
+    /** 把结构化质疑列表渲染成回灌给主 Agent 的纠偏提示，同时严禁主 Agent 对用户暴露内部审查过程 */
     private static String formatGuidance(List<Challenge> challenges) {
+        // 先逐条列出漏洞类型、原主张、质疑点和必须执行的核查动作
         StringBuilder out = new StringBuilder();
         out.append("【对抗性审查质疑】独立审查 Agent 审核了你的推理摘要与客观工具结果，发现以下逻辑或证据漏洞：\n");
         for (int i = 0; i < challenges.size(); i++) {
@@ -192,6 +208,8 @@ final class AdversarialReviewCodec {
             }
             out.append(item.challenge()).append("\n   → 必须动作：").append(item.requiredAction()).append('\n');
         }
+
+        // 再强调表达边界：用户看不到审查质疑，最终答复必须是一份面向原始需求的完整独立汇报
         out.append("\n请你在最终答复前先核查上述质疑：若质疑成立，立即调用工具补充验证并修正结论或代码；")
                 .append("若质疑不成立，请基于具体工具证据核实关键事实，禁止忽略真实漏洞直接复述错误结论。\n")
                 .append("重要表达要求：用户看不到被拦截的上一版草稿，也看不到上述内部审查质疑。")
@@ -201,6 +219,7 @@ final class AdversarialReviewCodec {
         return out.toString().strip();
     }
 
+    /** 倒序抽取本轮客观工具输出（跳过规划/派发等元工具），预算内尽量保住最近实测结果 */
     private static List<String> extractObjectiveToolResults(List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
             return List.of();
@@ -233,6 +252,7 @@ final class AdversarialReviewCodec {
         return List.copyOf(items.reversed());
     }
 
+    /** 为 assistant 消息里的工具调用建立 callId 索引，方便后续反查工具名与入参 */
     private static void indexToolCalls(Message msg, Map<String, ToolCall> callsById) {
         if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) return;
         for (ToolCall call : msg.toolCalls()) {
@@ -240,6 +260,7 @@ final class AdversarialReviewCodec {
         }
     }
 
+    /** 剥掉思考块后优先提取 Markdown 代码块里的 JSON，没包代码块就退回括号配平扫描 */
     private static String extractJsonObject(String raw) {
         String cleaned = THINK_BLOCK.matcher(raw).replaceAll("").strip();
         Matcher fenced = FENCED_JSON.matcher(cleaned);
@@ -253,10 +274,13 @@ final class AdversarialReviewCodec {
         return null;
     }
 
+    /** 从指定左花括号开始扫描配平的右花括号位置，跳过字符串字面量里的转义和括号 */
     private static int findBalancedJsonEnd(String text, int start) {
         int depth = 0;
         boolean inString = false;
         boolean escaped = false;
+
+        // 逐字符维护字符串状态与花括号嵌套深度，直到最外层对象闭合
         for (int i = start; i < text.length(); i++) {
             char c = text.charAt(i);
             if (escaped) {
@@ -289,6 +313,8 @@ final class AdversarialReviewCodec {
         if (trimmed.length() <= max) {
             return trimmed;
         }
+
+        // 前 2/5 留给头部命令上下文，后 3/5 留给尾部失败堆栈和退出汇总
         int head = Math.max(1, (max * 2) / 5);
         int tail = Math.max(1, max - head);
         int omitted = trimmed.length() - head - tail;

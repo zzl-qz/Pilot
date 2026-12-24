@@ -64,6 +64,7 @@ public final class VerificationCheck {
      */
     public static boolean updateCommandStatuses(Map<String, Boolean> statusByCommand, Collection<String> checks) {
         if (checks == null) return statusByCommand.values().stream().anyMatch(passed -> !passed);
+        // 逐条更新每条命令的最新状态；通过的宽命令会顺手把同范围的旧失败标为已覆盖
         for (String line : checks) {
             String key = commandKey(line);
             if (key.isEmpty()) continue;
@@ -77,6 +78,7 @@ public final class VerificationCheck {
         return statusByCommand.values().stream().anyMatch(passed -> !passed);
     }
 
+    /** 把被这条新通过命令完整覆盖的旧失败命令翻转为通过状态 */
     private static void markSupersededFailures(Map<String, Boolean> statusByCommand, String passingKey) {
         // 后续通过的同级或更宽覆盖命令自然覆盖同范围的前序失败
         for (Map.Entry<String, Boolean> entry : statusByCommand.entrySet()) {

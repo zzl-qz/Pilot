@@ -15,12 +15,15 @@ import java.util.regex.Pattern;
 @EqualsAndHashCode
 public class LineAnchor {
 
-    private static final Pattern ANCHOR_PATTERN = Pattern.compile("^(\\d+):([0-9a-fA-F]{2})$");
-    private static final Pattern HASH_PATTERN = Pattern.compile("^[0-9a-fA-F]{2}$");
+    private static final Pattern ANCHOR_PATTERN = Pattern.compile("^(\\d+):([0-9a-fA-F]{2})$"); // 完整锚点格式 line:xx
+    private static final Pattern HASH_PATTERN = Pattern.compile("^[0-9a-fA-F]{2}$"); // 2 位十六进制指纹格式
 
     private final int lineNumber; // 1 起始行号
     private final String hashHex; // 2 位小写十六进制行指纹
 
+    /**
+     * 校验行号与指纹格式并统一转小写，避免大小写差异导致锚点比对失败
+     */
     public LineAnchor(int lineNumber, String hashHex) {
         Checks.isTrue(lineNumber >= 1, "行号必须为正整数：" + lineNumber);
         Checks.isTrue(hashHex != null && HASH_PATTERN.matcher(hashHex).matches(),

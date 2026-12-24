@@ -15,6 +15,7 @@ public enum SandboxMode {
     private final String label; // 模式中文标签
     private final String hint; // 权限范围说明
 
+    /** 绑定该模式的展示名与权限提示文案 */
     SandboxMode(String label, String hint) {
         this.label = label;
         this.hint = hint;

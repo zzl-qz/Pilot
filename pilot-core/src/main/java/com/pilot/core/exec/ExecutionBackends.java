@@ -21,6 +21,7 @@ public final class ExecutionBackends {
             return backend.isolation() == ExecutionIsolation.CONTAINER;
         }
 
+        /** 返回面向用户与日志的隔离状态一句话说明 */
         public String describe() {
             return isolated()
                     ? "已启用容器隔离（" + backend.id() + "）"
@@ -28,6 +29,7 @@ public final class ExecutionBackends {
         }
     }
 
+    /** 按隔离配置挑选执行后端；要求容器但容器不可用时回退本地并显式标出 degraded */
     public static Selection select(ExecutionSettings settings) {
         ExecutionSettings effective = settings == null ? ExecutionSettings.local() : settings;
         if (effective.isolation() != ExecutionIsolation.CONTAINER) {

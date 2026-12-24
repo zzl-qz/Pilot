@@ -46,6 +46,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return workspace != null && Files.isRegularFile(workspace.resolve("package.json"));
     }
 
+    /** 剥掉终端颜色码后，按 JSON -> TAP -> 文本汇总的顺序把 Node 测试输出解析成统一报告 */
     @Override
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode) {
         String output = ANSI_ESCAPE.matcher(Copies.text(rawOutput)).replaceAll("");
@@ -61,6 +62,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return runnerSummary != null ? runnerSummary : parseTapOutput(output, exitCode);
     }
 
+    /** 解析 Jest/Vitest JSON 报告；如果同一次输出混了 node:test 的 TAP 失败，以 TAP 失败为准不漏报 */
     private VerifyReport parseJsonWithTapFallback(String output, int exitCode) {
         VerifyReport json = parseJestOrVitestJson(output, exitCode);
         if (!TAP_FAIL_PATTERN.matcher(output).find() && !TAP_NOT_OK_PATTERN.matcher(output).find()) return json;
@@ -68,6 +70,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return tap.failedCount() > 0 || (json.failedCount() == 0 && tap.isPassed()) ? tap : json;
     }
 
+    /** 供协调器快速探测这段文本是不是常见 Node 测试框架的输出 */
     static boolean recognizes(String text) {
         return TAP_PASS_PATTERN.matcher(text).find() || TAP_FAIL_PATTERN.matcher(text).find()
                 || JSON_PASSED_PATTERN.matcher(text).find() || JSON_FAILED_PATTERN.matcher(text).find()
@@ -75,12 +78,15 @@ public class NodeTestAdapter implements VerifyAdapter {
                 || MOCHA_PASSING_PATTERN.matcher(text).find() || MOCHA_FAILING_PATTERN.matcher(text).find();
     }
 
+    /** 判断输出里是否带 TAP 协议头、通过/失败计数或 not ok 失败行 */
     private static boolean hasTapMarkers(String output) {
         return TAP_PASS_PATTERN.matcher(output).find() || TAP_FAIL_PATTERN.matcher(output).find()
                 || TAP_NOT_OK_PATTERN.matcher(output).find() || TAP_HEADER_PATTERN.matcher(output).find();
     }
 
+    /** 依次尝试匹配 Jest、Vitest 和 Mocha 的纯文本汇总行，都不像时返回 null 交回兜底 */
     private VerifyReport parseTextSummaryRunner(String output, int exitCode) {
+        // 先看 Jest（带冒号 "Tests: ..."）和 Vitest（不带冒号 "Tests ..."）
         Matcher jest = JEST_SUMMARY_LINE.matcher(output);
         if (jest.find()) {
             return buildSummaryReport("Node Jest", jest.group(1), output, exitCode);
@@ -89,6 +95,8 @@ public class NodeTestAdapter implements VerifyAdapter {
         if (vitest.find()) {
             return buildSummaryReport("Node Vitest", vitest.group(1), output, exitCode);
         }
+
+        // 最后尝试 Mocha 的 "N passing / N failing" 风格计数
         if (!MOCHA_PASSING_PATTERN.matcher(output).find() && !MOCHA_FAILING_PATTERN.matcher(output).find()) return null;
         int passed = sumCounts(MOCHA_PASSING_PATTERN, output);
         int failed = sumCounts(MOCHA_FAILING_PATTERN, output);
@@ -96,6 +104,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return buildTextReport("Node Mocha", passed, failed, skipped, output, exitCode);
     }
 
+    /** 从 Jest/Vitest 单行汇总里抠出通过/失败/跳过计数，全为 0 说明只是撞到了相似文本 */
     private VerifyReport buildSummaryReport(String label, String summaryLine, String fullOutput, int exitCode) {
         int passed = sumCounts(COUNT_PASSED, summaryLine);
         int failed = sumCounts(COUNT_FAILED, summaryLine);
@@ -106,13 +115,17 @@ public class NodeTestAdapter implements VerifyAdapter {
         return buildTextReport(label, passed, failed, skipped, fullOutput, exitCode);
     }
 
+    /** 拼装文本模式验证报告：零测试输出强制判失败，防止空跑被当成绿灯 */
     private VerifyReport buildTextReport(String label, int passed, int failed, int skipped, String fullOutput,
             int exitCode) {
+        // 先抓取日志里的失败用例标题，抓不到但有失败数或非零退出码时补一条兜底错误
         List<TestFailureDetail> failures = collectTextFailures(label, fullOutput);
         if ((failed > 0 || exitCode != 0) && failures.isEmpty()) {
             String message = failed > 0 ? "Failed tests: " + failed : label + " exited with " + exitCode;
             failures.add(new TestFailureDetail(label, "", "", 0, message));
         }
+
+        // 零测试输出默认失败关闭，避免命令压根没跑到用例却返回通过
         if (exitCode == 0 && (passed + failed + skipped) == 0 && failures.isEmpty()) {
             failures.add(new TestFailureDetail(label, "", "", 0, "No test results detected in output"));
         }
@@ -122,6 +135,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return new VerifyReport(getAdapterName(), isPassed, passed, effectiveFailed, skipped, failures, summary);
     }
 
+    /** 从文本日志提取失败用例标题，最多保留 MAX_TEXT_FAILURES 条防止输出爆炸 */
     private static List<TestFailureDetail> collectTextFailures(String suite, String output) {
         List<TestFailureDetail> failures = new ArrayList<>();
         Matcher matcher = FAILURE_TITLE_PATTERN.matcher(output);
@@ -134,6 +148,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return failures;
     }
 
+    /** 按 Jest/Vitest JSON 字段汇总测试计数并生成报告，同样要求至少有 1 条通过才放行 */
     private VerifyReport parseJestOrVitestJson(String output, int exitCode) {
         int passed = sumCounts(JSON_PASSED_PATTERN, output);
         int failed = sumCounts(JSON_FAILED_PATTERN, output);
@@ -145,6 +160,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return new VerifyReport(getAdapterName(), isPassed, passed, effectiveFailed, skipped, failures, summary);
     }
 
+    /** 解析 TAP 协议输出，收集所有 not ok 失败用例并在非零退出时补齐兜底错误 */
     private VerifyReport parseTapOutput(String output, int exitCode) {
         int passed = sumCounts(TAP_PASS_PATTERN, output);
         int failed = sumCounts(TAP_FAIL_PATTERN, output);
@@ -159,6 +175,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return new VerifyReport(getAdapterName(), isPassed, passed, effectiveFailed, skipped, failures, summary);
     }
 
+    /** JSON 报告缺少逐条失败栈时，按失败计数或非零退出码构造一条汇总失败项 */
     private static List<TestFailureDetail> buildJsonFailures(int failed, int exitCode) {
         if (failed > 0) {
             return List.of(new TestFailureDetail("node-json", "", "", 0, "Failed tests: " + failed));
@@ -169,6 +186,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return List.of();
     }
 
+    /** 提取 TAP 输出中全部 not ok 开头的失败用例行 */
     private static List<TestFailureDetail> collectTapFailures(String output) {
         List<TestFailureDetail> failures = new ArrayList<>();
         Matcher matcher = TAP_NOT_OK_PATTERN.matcher(output);
@@ -178,6 +196,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return failures;
     }
 
+    /** 把文本里同一模式匹配到的所有计数累加，带饱和上限防止 int 溢出变负数 */
     private static int sumCounts(Pattern pattern, String text) {
         Matcher matcher = pattern.matcher(text);
         long total = 0;
@@ -188,6 +207,7 @@ public class NodeTestAdapter implements VerifyAdapter {
         return (int)total;
     }
 
+    /** 解析单次计数字串，超出 int 范围时饱和到 MAX_VALUE */
     private static int parseCountOrMax(String digits) {
         try {
             return Integer.parseInt(digits);

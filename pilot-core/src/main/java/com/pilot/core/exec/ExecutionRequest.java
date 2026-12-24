@@ -13,6 +13,7 @@ import java.util.Map;
 public record ExecutionRequest(List<String> argv, String script, Path workdir, Path workspaceRoot,
         Map<String, String> env, boolean network, ExecutionLimits limits, Path dependencyCache, String stdin) {
 
+    /** 校验并规整请求字段：确保命令与工作目录有效，未填的根目录与上限按默认值补齐 */
     public ExecutionRequest {
         // argv 是已分词参数，空参数和首尾空格都有语义，不能裁剪
         argv = Copies.list(argv);
@@ -26,11 +27,13 @@ public record ExecutionRequest(List<String> argv, String script, Path workdir, P
         stdin = Copies.text(stdin);
     }
 
+    /** 便捷构造：指定依赖缓存，标准输入留空 */
     public ExecutionRequest(List<String> argv, String script, Path workdir, Path workspaceRoot, Map<String, String> env,
             boolean network, ExecutionLimits limits, Path dependencyCache) {
         this(argv, script, workdir, workspaceRoot, env, network, limits, dependencyCache, "");
     }
 
+    /** 便捷构造：不挂依赖缓存、不喂标准输入 */
     public ExecutionRequest(List<String> argv, String script, Path workdir, Path workspaceRoot, Map<String, String> env,
             boolean network, ExecutionLimits limits) {
         this(argv, script, workdir, workspaceRoot, env, network, limits, null, "");
@@ -60,6 +63,7 @@ public record ExecutionRequest(List<String> argv, String script, Path workdir, P
                 limits);
     }
 
+    /** 返回用于日志与展示的完整命令行文本 */
     public String commandLine() {
         return script.isEmpty() ? String.join(" ", argv) : script;
     }

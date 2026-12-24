@@ -12,6 +12,7 @@ import java.util.Set;
 public record FileIndexSnapshot(String relativePath, String contentSha256, long lastModifiedMillis, long fileSizeBytes,
         List<SymbolEntry> symbols, Set<String> referencedIdentifiers) {
 
+    /** 统一路径斜杠、校验非空和非负大小，并冻结符号与标识符集合 */
     public FileIndexSnapshot {
         relativePath = Checks.isNotBlank(relativePath, "相对路径不能为空").replace('\\', '/');
         contentSha256 = Checks.isNotBlank(contentSha256, "内容哈希不能为空");

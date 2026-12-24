@@ -9,6 +9,7 @@ import com.pilot.kit.util.Copies;
 public record SymbolEntry(String name, SymbolKind kind, String relativePath, int startLine, int endLine,
         String signature, String containerName) {
 
+    /** 校验符号必填字段与起止行号合法性，并统一路径斜杠格式 */
     public SymbolEntry {
         name = Checks.isNotBlank(name, "符号名不能为空");
         kind = Checks.isNotNull(kind, "符号类型不能为空");

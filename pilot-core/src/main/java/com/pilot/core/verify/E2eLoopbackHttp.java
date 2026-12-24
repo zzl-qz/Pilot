@@ -49,6 +49,7 @@ final class E2eLoopbackHttp {
         private final String errorMessage; // 失败原因描述（成功为空串）
         private final String errorCode; // 失败分类码（成功为空串）
 
+        /** 构造单次 HTTP 交互终态对象 */
         private ExchangeOutcome(URI finalUri, int statusCode, String bodyText, String errorMessage, String errorCode) {
             this.finalUri = finalUri;
             this.statusCode = statusCode;
@@ -73,6 +74,7 @@ final class E2eLoopbackHttp {
     private E2eLoopbackHttp() {
     }
 
+    /** 严格校验目标地址仅限 http/https 本机回环且不含 userinfo，防字面量绕过与 DNS 重绑定 SSRF */
     static URI validateLoopbackUri(String rawUrl) {
         String text = Checks.isNotBlank(rawUrl, "URL 不能为空");
         URI uri;
@@ -96,12 +98,15 @@ final class E2eLoopbackHttp {
         return uri;
     }
 
+    /** 执行单条 HTTP 验收场景：校验方法与回环地址、发送带重定向上限的请求并跑完状态码/正文/JSON 断言 */
     static E2eSpecReport.ScenarioResult execute(String id, String name, E2eAcceptanceSpec.HttpCheck check,
                                                 Duration timeout, long startNanos, LongSupplier nanosSource) {
+        // 先校验 HTTP 方法白名单与本机回环地址，不合法直接抛错拦截
         String method = check.method();
         Checks.isTrue(ALLOWED_METHODS.contains(method), "不支持的 HTTP 方法: " + method);
         URI initialUri = validateLoopbackUri(check.url());
 
+        // 发起受限重定向请求，网络/超时/SSRF 拦截直接封装成 FAIL 返回
         ExchangeOutcome exchange = sendWithBoundedRedirects(initialUri, check, timeout, nanosSource);
         long durationMs = elapsedMillis(startNanos, nanosSource);
         if (exchange.isFailed()) {
@@ -110,6 +115,7 @@ final class E2eLoopbackHttp {
                     List.of(exchange.getErrorMessage()), exchange.getErrorCode());
         }
 
+        // 跑完状态码、文本与 JSONPath 断言，按是否命中失败项返回 FAIL 或 PASS
         List<String> failures = evaluateAssertions(check, exchange.getStatusCode(), exchange.getBodyText());
         String summary = method + " " + exchange.getFinalUri() + " -> HTTP " + exchange.getStatusCode();
         if (!failures.isEmpty()) {
@@ -121,6 +127,7 @@ final class E2eLoopbackHttp {
                 durationMs, "", List.of(), summary);
     }
 
+    /** 构造禁用自动重定向的短生命周期 HttpClient，把中断与 IO 异常转成统一失败结果 */
     private static ExchangeOutcome sendWithBoundedRedirects(URI initialUri, E2eAcceptanceSpec.HttpCheck check,
                                                             Duration timeout, LongSupplier nanosSource) {
         try (HttpClient client = HttpClient.newBuilder()
@@ -136,6 +143,7 @@ final class E2eLoopbackHttp {
         }
     }
 
+    /** 在总超时预算内逐跳发请求并手工跟进 3xx，确保每一跳都过回环校验且响应体按字节上限截断 */
     private static ExchangeOutcome executeRedirectLoop(HttpClient client, URI initialUri,
                                                        E2eAcceptanceSpec.HttpCheck check, Duration timeout,
                                                        LongSupplier nanosSource) throws IOException, InterruptedException {
@@ -172,6 +180,7 @@ final class E2eLoopbackHttp {
         return ExchangeOutcome.fail("HTTP 重定向超过上限（" + MAX_REDIRECTS + " 次）", "redirect_loop");
     }
 
+    /** 组装单跳 HttpRequest：写入自定义请求头，GET/HEAD 或空体一律用 noBody */
     private static HttpRequest buildRequest(URI uri, String method, String body, Map<String, String> headers,
                                             Duration timeout) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri).timeout(timeout);
@@ -186,26 +195,34 @@ final class E2eLoopbackHttp {
         return builder.method(method, publisher).build();
     }
 
+    /** 校验 3xx 重定向的 Location 是否合法、仍在回环内且未超最大跳数，通过返回 null */
     private static ExchangeOutcome validateRedirectTarget(URI currentUri, String location, int hop) {
+        // 先基于当前地址解析相对/绝对 Location，语法非法直接拦下
         URI nextUri;
         try {
             nextUri = currentUri.resolve(location.strip());
         } catch (IllegalArgumentException e) {
             return ExchangeOutcome.fail("HTTP 重定向 Location 非法: " + location, "invalid_redirect");
         }
+
+        // 每一跳都重跑完整回环校验，防止服务端 302 把请求引流到内网或外网地址
         try {
             validateLoopbackUri(nextUri.toString());
         } catch (SecurityException | IllegalArgumentException ssrf) {
             return ExchangeOutcome.fail(
                     "禁止重定向跳出本机回环地址: " + nextUri + "（" + ssrf.getMessage() + "）", "ssrf_redirect_blocked");
         }
+
+        // 跳数到顶直接按重定向环失败返回
         if (hop >= MAX_REDIRECTS) {
             return ExchangeOutcome.fail("HTTP 重定向超过上限（" + MAX_REDIRECTS + " 次）", "redirect_loop");
         }
         return null;
     }
 
+    /** 依次核对 HTTP 状态码（默认要求 2xx）、响应文本包含/排除规则与 JSONPath 断言 */
     private static List<String> evaluateAssertions(E2eAcceptanceSpec.HttpCheck check, int statusCode, String bodyText) {
+        // 先校验显式配置的状态码精确值或上下界，都没配时默认要求 2xx
         List<String> failures = new ArrayList<>();
         if (check.expectStatus() != null && statusCode != check.expectStatus()) {
             failures.add("期望状态码 " + check.expectStatus() + "，实际返回 " + statusCode);
@@ -220,6 +237,8 @@ final class E2eLoopbackHttp {
                 && (statusCode < 200 || statusCode >= 300)) {
             failures.add("未指定状态码范围且实际状态码非 2xx: " + statusCode);
         }
+
+        // 再复用公共断言器检查响应体文本与 JSON 路径（旁路捕获也会在这一步拿到 bodyText）
         E2eJsonPath.checkTextAssertions(
                 bodyText, check.expectBodyContains(), check.expectBodyNotContains(), "响应体", failures);
         E2eJsonPath.checkJsonAssertions(
@@ -227,6 +246,7 @@ final class E2eLoopbackHttp {
         return failures;
     }
 
+    /** 复核 DNS 解析出的全部 IP 都是本机回环地址，防止 localhost 被 /etc/hosts 或 DNS 劫持到非回环网段 */
     private static void verifyResolvedAddressesLoopback(String host, String bareHost) {
         try {
             InetAddress[] resolved = InetAddress.getAllByName(bareHost);
@@ -245,6 +265,7 @@ final class E2eLoopbackHttp {
         return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
     }
 
+    /** 判断去括号后的主机字面量是否属于 localhost、::1 或 127.0.0.0/8 白名单 */
     private static boolean isAllowedLoopbackHostLiteral(String bareHost) {
         return "localhost".equals(bareHost) || "::1".equals(bareHost) || "0:0:0:0:0:0:0:1".equals(bareHost)
                 || IPV4_LOOPBACK_LITERAL.matcher(bareHost).matches();

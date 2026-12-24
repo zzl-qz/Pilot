@@ -65,12 +65,15 @@ final class ReviewPromptAndVerdict {
         return new ToolDefinition(TOOL_NAME, "提交独立对抗代码质量与缺陷审查结论", schema());
     }
 
+    /** 按 XML 数据块拼接客观审查载荷：用户目标 -> 约束 -> 变更文件清单 -> 验证证据 -> 脱敏 diff */
     static String buildEvidencePayload(String goal, List<FileDiff> diffs, String diffSection, ReviewEvidence evidence) {
+        // 先脱敏并截断用户目标，同时剔除与主目标重复的额外约束行
         String scrubbedGoal = goal == null ? "" : SecretScrubber.scrub(goal.strip());
         String cleanGoal = scrubbedGoal.isBlank() ? "（按当前代码变更上下文判断）" : excerptGoal(scrubbedGoal, MAX_GOAL_CHARS);
         StringBuilder out = new StringBuilder();
         out.append("<user_goal>\n").append(cleanGoal).append("\n</user_goal>");
 
+        // 依次附加用户约束、按类型分桶的变更文件清单、实测验证证据和预算裁剪后的代码 diff
         String constraintsSection = formatUserConstraints(evidence.userConstraints(), scrubbedGoal);
         if (!constraintsSection.isEmpty()) {
             out.append("\n\n<user_constraints>\n").append(constraintsSection).append("\n</user_constraints>");
@@ -84,12 +87,15 @@ final class ReviewPromptAndVerdict {
         return out.toString();
     }
 
+    /** 解析审阅模型 submit_code_review 的入参；结论不合法或 REFACTOR 没给实质问题一律判 FAILED */
     static ReviewOutcome parseReviewOutcome(Map<String, Object> args) {
         Object rawVerdict = args.get("verdict");
         String verdict = rawVerdict == null ? "" : String.valueOf(rawVerdict).strip();
         if ("PASS".equalsIgnoreCase(verdict)) {
             return ReviewOutcome.passed();
         }
+
+        // REFACTOR 必须带至少一条可落地的问题描述，防止空洞打回让主 Agent 瞎忙活
         if ("REFACTOR".equalsIgnoreCase(verdict)) {
             String guidance = parseRefactorGuidance(args);
             if (guidance == null) {
@@ -102,10 +108,13 @@ final class ReviewPromptAndVerdict {
         return ReviewOutcome.failed("unsupported verdict: " + verdict);
     }
 
+    /** 格式化用户约束列表：脱敏、跳过和主目标完全重复的条目，并严守总字符上限 */
     private static String formatUserConstraints(List<String> constraints, String scrubbedGoal) {
         if (constraints.isEmpty()) {
             return "";
         }
+
+        // 逐条脱敏并去重主目标，在预算内渲染成无序列表
         String normalizedGoal = scrubbedGoal == null ? "" : ReviewEvidenceCollector.normalizeLineKey(scrubbedGoal);
         StringBuilder out = new StringBuilder();
         int used = 0;
@@ -132,11 +141,14 @@ final class ReviewPromptAndVerdict {
         return out.toString();
     }
 
+    /** 按生产源码、测试源码、其他文件分桶渲染变更清单，明确标出“测试源码 0 个”便于核查验证缺口 */
     private static String formatChangedFiles(List<FileDiff> diffs, ReviewEvidence evidence) {
         Map<String, FileDiff> diffByPath = new LinkedHashMap<>();
         for (FileDiff diff : diffs) {
             diffByPath.put(diff.getPath(), diff);
         }
+
+        // 外部没提供完整证据包时只列送审的生产源码，不臆造测试文件为空
         if (!evidence.provided()) {
             StringBuilder out = new StringBuilder("本次纳入审查的生产源码（").append(diffs.size()).append(" 个）：");
             for (FileDiff diff : diffs) {
@@ -145,6 +157,8 @@ final class ReviewPromptAndVerdict {
             }
             return out.toString();
         }
+
+        // 合并全量变更路径并按生产/测试/其他分桶，测试为 0 时显式写出避免审查器猜疑
         TreeSet<String> all = new TreeSet<>(evidence.changedFiles());
         all.addAll(diffByPath.keySet());
         List<String> prod = new ArrayList<>();
@@ -174,8 +188,10 @@ final class ReviewPromptAndVerdict {
         return out.toString();
     }
 
+    /** 渲染单个文件分桶（最多展示 MAX_FILES_PER_BUCKET 个，并附带增删行统计） */
     private static void appendFileBucket(StringBuilder out, String label, List<String> paths,
             Map<String, FileDiff> diffByPath) {
+        // 先写分桶计数，再逐行输出文件与增删行数，超上限部分合并为省略提示
         out.append(label).append("（").append(paths.size()).append(" 个）：");
         int limit = Math.min(paths.size(), MAX_FILES_PER_BUCKET);
         for (int i = 0; i < limit; i++) {
@@ -191,6 +207,7 @@ final class ReviewPromptAndVerdict {
         }
     }
 
+    /** 组装验证证据区：先列命令摘要，再附最近几条实测命令输出摘录 */
     private static String formatVerificationEvidence(ReviewEvidence evidence) {
         if (evidence.verificationChecks().isEmpty() && evidence.commandOutputs().isEmpty()) {
             return "（本轮未记录到有效构建/测试/静态分析验证命令）";
@@ -201,6 +218,7 @@ final class ReviewPromptAndVerdict {
         return out.toString();
     }
 
+    /** 追加脱敏后的验证命令摘要列表 */
     private static void appendVerificationChecks(StringBuilder out, List<String> checks) {
         if (checks.isEmpty()) return;
         out.append("验证命令摘要：");
@@ -209,6 +227,7 @@ final class ReviewPromptAndVerdict {
         }
     }
 
+    /** 追加脱敏后的最新几条实测命令输出摘录 */
     private static void appendCommandObservations(StringBuilder out, List<CommandObservation> observations) {
         if (observations.isEmpty()) return;
         if (!out.isEmpty()) out.append("\n\n");
@@ -220,6 +239,7 @@ final class ReviewPromptAndVerdict {
         }
     }
 
+    /** 清洗并去重 issues 列表（过滤“无/ok/lgtm”等敷衍占位词），拼出回灌主 Agent 的修复指引 */
     private static String parseRefactorGuidance(Map<String, Object> args) {
         Object rawVerdict = args.get("verdict");
         if (rawVerdict == null || !"REFACTOR".equalsIgnoreCase(String.valueOf(rawVerdict).strip())) {
@@ -229,6 +249,8 @@ final class ReviewPromptAndVerdict {
         if (!(rawIssues instanceof List<?> list) || list.isEmpty()) {
             return null;
         }
+
+        // 去掉列表前缀、过短内容和“无问题/lgtm”之类敷衍占位词，最多取 MAX_ISSUES 条不重复问题
         LinkedHashMap<String, String> unique = new LinkedHashMap<>();
         for (Object item : list) {
             if (!(item instanceof String raw)) {
@@ -249,6 +271,8 @@ final class ReviewPromptAndVerdict {
         if (unique.isEmpty()) {
             return null;
         }
+
+        // 拼成结构化修复提示回灌给主循环，要求改完必须重跑测试确认零回归
         StringBuilder prompt = new StringBuilder("[独立对抗代码审查] 基于客观变更与验证证据，检测到以下需修复或收敛的高确定性问题：\n");
         for (String issue : unique.values()) {
             prompt.append("- ").append(issue).append('\n');
@@ -258,6 +282,7 @@ final class ReviewPromptAndVerdict {
         return prompt.toString();
     }
 
+    /** 判断问题项是不是“无问题/ok/none”这种没有修改价值的空洞占位文案 */
     private static boolean isPlaceholderIssue(String text) {
         String normalized = text.toLowerCase(Locale.ROOT).replaceAll("[.。!！?？;；,，:：\\s]+$", "");
         return EMPTY_ISSUE_PLACEHOLDERS.contains(normalized);
@@ -268,10 +293,13 @@ final class ReviewPromptAndVerdict {
                 .replaceAll("^[\\p{Punct}]+|[\\p{Punct}]+$", "").strip();
     }
 
+    /** 头尾双向摘录长目标文本（头 65% + 尾 35%），保住开篇背景和结尾硬约束，同时避开代理对截断 */
     private static String excerptGoal(String text, int maxChars) {
         if (text.length() <= maxChars) {
             return text;
         }
+
+        // 按 65%/35% 切分头尾并避开 UTF-16 代理对中间位置，防止出现乱码字符
         String mark = "\n…（已截断）\n";
         int keep = Math.max(20, maxChars - mark.length());
         int head = keep * GOAL_HEAD_PERCENT / 100;
@@ -285,6 +313,7 @@ final class ReviewPromptAndVerdict {
         return text.substring(0, head) + mark + text.substring(tailStart);
     }
 
+    /** 构造 submit_code_review 工具的 JSON Schema（约束 verdict 枚举与 issues 清单格式） */
     private static Map<String, Object> schema() {
         Map<String, Object> verdictSchema = Map.of(
                 "type", "string",

@@ -30,6 +30,7 @@ final class EcosystemTestSuiteDetector {
     private EcosystemTestSuiteDetector() {
     }
 
+    /** 按语言清单顺位探测单个目录的测试套件，遇到仅含工具脚本的 package.json 时不遮蔽后面的后端构建 */
     static DetectedTestSuite detectDirectory(Path root, boolean windows) {
         DetectedTestSuite nodeFallback = Files.isRegularFile(root.resolve("package.json"))
                 ? detectNode(root, windows, List.of()) : null;
@@ -72,6 +73,7 @@ final class EcosystemTestSuiteDetector {
         return nodeFallback;
     }
 
+    /** 根目录无构建清单时，向下一层扫描首个带可用测试命令的子项目目录 */
     static DetectedTestSuite detectSingleSubproject(Path root, boolean windows) {
         for (Path sub : listCandidateSubdirs(root)) {
             DetectedTestSuite nested = detectDirectory(sub, windows);
@@ -82,6 +84,7 @@ final class EcosystemTestSuiteDetector {
         return new DetectedTestSuite("unknown", "", false, "未识别到项目测试配置文件与现有测试，请先编写可运行的测试并配置测试入口", root);
     }
 
+    /** 列出根目录下可探测的直接子目录，跳过符号链接和构建/依赖缓存目录 */
     private static List<Path> listCandidateSubdirs(Path root) {
         try (Stream<Path> children = Files.list(root)) {
             return children.filter(Files::isDirectory).filter(dir -> !Files.isSymbolicLink(dir))
@@ -93,6 +96,7 @@ final class EcosystemTestSuiteDetector {
         }
     }
 
+    /** 构造按改动缩窄后的 Maven 模块测试命令，必要时自动附带 -DskipFrontend=true */
     static DetectedTestSuite buildScopedMavenSuite(Path root, Set<String> mavenModules, boolean windows) {
         String moduleList = String.join(",", mavenModules);
         boolean hasSkipFrontend = ProjectTestFileScanner.fileContains(root.resolve("pom.xml"), "<skipFrontend>")
@@ -115,6 +119,7 @@ final class EcosystemTestSuiteDetector {
                 root);
     }
 
+    /** 探测 Node 项目测试命令：优先域定向脚本，其次 scripts.test，再回退 test:unit/test:ci/check */
     static DetectedTestSuite detectNode(Path root, boolean windows, Collection<String> changedFiles) {
         // 1. 优先命中与改动域匹配的定向脚本
         String runner = detectNodePackageManager(root, windows);
@@ -146,6 +151,7 @@ final class EcosystemTestSuiteDetector {
                 root);
     }
 
+    /** 探测 Maven 项目测试命令并检查 src/test 下是否已有单测文件 */
     static DetectedTestSuite detectMaven(Path root, boolean windows) {
         String cmd = mavenGoalCommand(root, "test", windows);
         boolean hasTests = ProjectTestFileScanner.hasMatchingFiles(root, ProjectTestFileScanner::isJvmTestFile);
@@ -153,6 +159,7 @@ final class EcosystemTestSuiteDetector {
                 hasTests ? "检测到 Maven 工程与单元测试文件" : "检测到 pom.xml，但 src/test 下尚无单元测试文件", root);
     }
 
+    /** 探测 Gradle 项目测试命令并检查 src/test 下是否已有单测文件 */
     static DetectedTestSuite detectGradle(Path root, boolean windows) {
         String cmd = gradleTaskCommand(root, "test", windows);
         boolean hasTests = ProjectTestFileScanner.hasMatchingFiles(root, ProjectTestFileScanner::isJvmTestFile);
@@ -160,6 +167,7 @@ final class EcosystemTestSuiteDetector {
                 hasTests ? "检测到 Gradle 工程与单元测试文件" : "检测到 Gradle 构建文件，但 src/test 下尚无单元测试文件", root);
     }
 
+    /** 为多模块 Gradle 子目录拼出 `:sub:test` 缩窄任务，找不到外层 settings 时退回子目录自身 */
     static DetectedTestSuite detectScopedGradle(Path workspaceRoot, Path moduleDir, boolean windows) {
         Path settingsRoot = ProjectTestDetector.findGradleSettingsRoot(workspaceRoot, moduleDir);
         if (settingsRoot == null || settingsRoot.equals(moduleDir)) {
@@ -173,6 +181,7 @@ final class EcosystemTestSuiteDetector {
                 settingsRoot);
     }
 
+    /** 探测 Go 模块测试入口（`go test ./...`）并检查是否存在 *_test.go */
     static DetectedTestSuite detectGo(Path root) {
         boolean hasTests = ProjectTestFileScanner.hasMatchingFiles(root,
                 path -> path.getFileName().toString().endsWith("_test.go"));
@@ -180,6 +189,7 @@ final class EcosystemTestSuiteDetector {
                 hasTests ? "检测到 Go 模块与 *_test.go 测试文件" : "检测到 go.mod，但仓库中尚无 *_test.go 测试文件", root);
     }
 
+    /** 探测 Cargo 工程：区分 workspace 与单 crate，并同时检查 tests/ 目录与源码内联 #[test] */
     static DetectedTestSuite detectRust(Path root) {
         boolean workspace = ProjectTestFileScanner.hasCargoWorkspaceSection(root.resolve("Cargo.toml"));
         boolean hasTests = ProjectTestFileScanner.hasMatchingFiles(root, ProjectTestFileScanner::isRustTestFile)
@@ -189,6 +199,7 @@ final class EcosystemTestSuiteDetector {
                 hasTests ? "检测到 Cargo 工程与 Rust 测试用例" : "检测到 Cargo.toml，但尚无 tests/ 或 #[test] 测试用例", root);
     }
 
+    /** 探测 Python 工程测试入口，结合清单里的 pytest 线索与本地虚拟环境挑选运行命令 */
     static DetectedTestSuite detectPython(Path root, boolean windows) {
         boolean hasTests = ProjectTestFileScanner.hasPythonTestFiles(root);
         boolean pytestHint = Files.isRegularFile(root.resolve("pytest.ini"))
@@ -200,12 +211,14 @@ final class EcosystemTestSuiteDetector {
                 hasTests ? "检测到 Python 工程与测试文件" : "检测到 Python 工程，但尚无 test_*.py / *_test.py 测试文件", root);
     }
 
+    /** 检查目录下是否存在常见 Python 项目配置或依赖清单 */
     static boolean hasPythonManifest(Path root) {
         return Files.isRegularFile(root.resolve("pyproject.toml")) || Files.isRegularFile(root.resolve("pytest.ini"))
                 || Files.isRegularFile(root.resolve("setup.cfg"))
                 || Files.isRegularFile(root.resolve("requirements.txt"));
     }
 
+    /** 根据锁文件识别 Node 包管理器（pnpm / yarn / bun / npm），按 OS 补齐 .cmd 后缀 */
     static String detectNodePackageManager(Path root, boolean windows) {
         if (Files.isRegularFile(root.resolve("pnpm-lock.yaml"))) {
             return windows ? "pnpm.cmd" : "pnpm";
@@ -219,6 +232,7 @@ final class EcosystemTestSuiteDetector {
         return windows ? "npm.cmd" : "npm";
     }
 
+    /** 优先复用仓库自带 mvnw/mvnw.cmd 包装脚本，不存在时回退全局 mvn */
     static String mavenGoalCommand(Path root, String goal, boolean windows) {
         if (windows && Files.isRegularFile(root.resolve("mvnw.cmd"))) {
             return "mvnw.cmd " + goal;
@@ -226,6 +240,7 @@ final class EcosystemTestSuiteDetector {
         return (!windows && Files.isRegularFile(root.resolve("mvnw")) ? "./mvnw " : "mvn ") + goal;
     }
 
+    /** 优先复用仓库自带 gradlew/gradlew.bat 包装脚本，不存在时回退全局 gradle */
     static String gradleTaskCommand(Path root, String task, boolean windows) {
         if (windows && Files.isRegularFile(root.resolve("gradlew.bat"))) {
             return "gradlew.bat " + task;
@@ -251,6 +266,7 @@ final class EcosystemTestSuiteDetector {
         return isPlaceholderNpmTest(readPackageJsonScript(manifest, script.group(1)));
     }
 
+    /** 判定 scripts.test 是否属于无实际用例的占位/干跑/仅静态检查命令，挡掉假绿灯 */
     static boolean isPlaceholderNpmTest(String script) {
         String lower = script.strip().toLowerCase(Locale.ROOT);
         if (lower.contains("no test specified") || lower.matches("(?:true|false|exit [01]|echo(?: [^&|;]*)?)")) {
@@ -264,6 +280,7 @@ final class EcosystemTestSuiteDetector {
                 || lower.matches("(?:npx )?vitest list(?:\\s.*)?"));
     }
 
+    /** 从 package.json 的 scripts 对象中读取指定脚本命令，解析异常或缺失返回空串 */
     @SuppressWarnings("unchecked")
     static String readPackageJsonScript(Path packageJson, String scriptName) {
         try {
@@ -280,6 +297,7 @@ final class EcosystemTestSuiteDetector {
         return "";
     }
 
+    /** 当 scripts.test 缺失或占位时，按 test:unit -> test:ci -> check 顺位寻找可用测试脚本 */
     private static String findFallbackNodeScript(Path manifest) {
         for (String name : List.of("test:unit", "test:ci", "check")) {
             String script = readPackageJsonScript(manifest, name);
@@ -291,7 +309,9 @@ final class EcosystemTestSuiteDetector {
         return "";
     }
 
+    /** 解析 Python 测试运行命令：优先本地虚拟环境 pytest，再看 uv/poetry，最后按线索落到 unittest 或全局 pytest */
     private static String resolvePythonTestCommand(Path root, boolean windows, boolean pytestHint, boolean hasTests) {
+        // 先找项目自带的 .venv / venv 下的 pytest，避免误用宿主机缺依赖的全局环境
         for (String venvName : List.of(".venv", "venv")) {
             Path venvPytest = windows ? root.resolve(venvName).resolve("Scripts").resolve("pytest.exe")
                     : root.resolve(venvName).resolve("bin").resolve("pytest");
@@ -299,12 +319,16 @@ final class EcosystemTestSuiteDetector {
                 return (windows ? venvName + "\\Scripts\\pytest.exe" : venvName + "/bin/pytest") + " -q";
             }
         }
+
+        // 其次按 uv.lock / poetry.lock 走包管理器托管的 pytest
         if (Files.isRegularFile(root.resolve("uv.lock"))) {
             return "uv run pytest -q";
         }
         if (Files.isRegularFile(root.resolve("poetry.lock"))) {
             return "poetry run pytest -q";
         }
+
+        // 既无 pytest 线索也无 pyproject.toml 但已有测试文件时，回退标准库 unittest
         if (!pytestHint && hasTests && !Files.isRegularFile(root.resolve("pyproject.toml"))) {
             return (windows ? "python" : "python3") + " -m unittest discover";
         }

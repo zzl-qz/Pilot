@@ -26,6 +26,7 @@ public class ProjectCoordinationScope {
     private final List<Directory> directories; // 规范化且去除嵌套冗余后的目录列表
     private final boolean caseInsensitive; // 路径比较是否忽略大小写
 
+    /** 内部构造：保存项目边界、去重折叠后的目录列表和大小写语义 */
     private ProjectCoordinationScope(String projectId, List<Directory> directories, boolean caseInsensitive) {
         this.projectId = projectId;
         this.directories = List.copyOf(directories);
@@ -82,6 +83,7 @@ public class ProjectCoordinationScope {
      * 归一化为真实路径：从最近已存在祖先取 real path 再拼接未创建后缀，兼顾符号链接与 Windows 短路径
      */
     public static Path canonical(Path path) {
+        // 先转成规范绝对路径，沿着父目录往上找磁盘上还存在的最近祖先（用 NOFOLLOW 防坏链卡死）
         Path absolute = path.toAbsolutePath().normalize();
         Path existing = absolute;
         while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
@@ -90,6 +92,8 @@ public class ProjectCoordinationScope {
         if (existing == null) {
             return absolute;
         }
+
+        // 把存在的祖先解析成真实路径，再拼回还没建出来的尾部相对段；I/O 失败就退回词法绝对路径
         try {
             return existing.toRealPath().resolve(existing.relativize(absolute)).normalize();
         } catch (IOException e) {
@@ -138,6 +142,7 @@ public class ProjectCoordinationScope {
         return false;
     }
 
+    /** 判断单个目录是否与对方范围里的任意目录存在父子覆盖或相等关系 */
     private boolean intersectsDirectory(Directory mine, ProjectCoordinationScope other) {
         for (Directory theirs : other.directories) {
             String theirKey = caseInsensitive == other.caseInsensitive ? theirs.key()
@@ -167,12 +172,14 @@ public class ProjectCoordinationScope {
      * 纳入范围的单个目录项：真实路径及其比较键
      */
     public record Directory(Path path, String key) {
+        /** 校验目录路径和比较键非空 */
         public Directory {
             Checks.isNotNull(path, "path 不能为空");
             Checks.isNotNull(key, "key 不能为空");
         }
     }
 
+    /** 把原始目录列表做真实路径归一化、按比较键去重，并折叠掉被父目录包含的嵌套子目录 */
     private static List<Directory> normalize(List<Path> folders, boolean caseInsensitive) {
         if (folders == null || folders.isEmpty()) {
             return List.of();
@@ -198,6 +205,7 @@ public class ProjectCoordinationScope {
         return result;
     }
 
+    /** 判断 parentKey 是否等于 childKey 或是其严格祖先目录（空串代表根目录，覆盖一切） */
     private static boolean covers(String parentKey, String childKey) {
         if (parentKey.isEmpty()) {
             return true;

@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class ProcessTreeTerminator {
 
-    private static final boolean WINDOWS = HostOs.isWindows();
+    private static final boolean WINDOWS = HostOs.isWindows(); // 缓存当前是否 Windows 平台，用于区分 taskkill 与 POSIX 信号
 
     private ProcessTreeTerminator() {
     }
@@ -78,6 +78,7 @@ final class ProcessTreeTerminator {
         forceKillDescendants(descendants, pid);
     }
 
+    /** 针对根进程做平台级强杀：Windows 调 taskkill /T /F 扫全树，POSIX 向独立进程组发 SIGKILL */
     private static void forceKillRootGroup(long pid) {
         if (pid <= 0) return;
         if (WINDOWS) {
@@ -87,6 +88,7 @@ final class ProcessTreeTerminator {
         }
     }
 
+    /** 在宽限期内等待主进程及全部后代自然退出，任一超时或被中断返回 false 转入强杀 */
     private static boolean awaitGracefulExit(Process process, List<ProcessHandle> descendants, Duration grace) {
         if (grace == null || grace.isNegative() || grace.isZero()) return false;
         long deadline = System.nanoTime() + grace.toNanos();
@@ -105,11 +107,14 @@ final class ProcessTreeTerminator {
         if (process == null || !process.isAlive() || WINDOWS) {
             return false;
         }
+        // 严禁给 PID<=1 或 Pilot 自身发信号，避免误杀当前服务进程
         long selfPid = ProcessHandle.current().pid();
         long pid = safePid(process);
         if (pid <= 1 || pid == selfPid) {
             return false;
         }
+
+        // 由深到浅先向子/孙进程发 SIGINT，再发给主进程（若为独立进程组首进程则顺带发给整组）
         boolean delivered = false;
         List<ProcessHandle> descendants = snapshotDescendants(process);
         for (int i = descendants.size() - 1; i >= 0; i--) {
@@ -122,6 +127,7 @@ final class ProcessTreeTerminator {
         return delivered;
     }
 
+    /** 容错抓取当前可见的后代进程列表，受限环境不支持枚举时返回空列表 */
     private static List<ProcessHandle> snapshotDescendants(Process process) {
         try {
             return process.descendants().toList();
@@ -131,6 +137,7 @@ final class ProcessTreeTerminator {
         }
     }
 
+    /** 倒序由叶子节点向根节点逐个强杀后代，防止父进程先死后子进程被托管成孤儿 */
     private static void forceKillDescendants(List<ProcessHandle> descendants, long rootPid) {
         for (int i = descendants.size() - 1; i >= 0; i--) {
             ProcessHandle handle = descendants.get(i);
@@ -149,6 +156,7 @@ final class ProcessTreeTerminator {
         }
     }
 
+    /** 每 25ms 轮询一次直到初始快照和动态新查到的后代全部退出，或耗尽宽限期 */
     private static boolean waitDescendantsExit(List<ProcessHandle> initial, Process process, long deadlineNanos)
             throws InterruptedException {
         while (true) {
@@ -165,6 +173,7 @@ final class ProcessTreeTerminator {
         }
     }
 
+    /** 容错获取子进程 PID，部分测试桩或不支持的句柄返回 -1 */
     private static long safePid(Process process) {
         try {
             return process.pid();
@@ -198,6 +207,7 @@ final class ProcessTreeTerminator {
         return runBestEffort(List.of("kill", flag, Long.toString(pid)));
     }
 
+    /** 通过 ps 核对目标 PID 是否等于自身 PGID 且与 Pilot 不在同一进程组 */
     private static boolean isIndependentPosixGroupLeader(long pid) {
         long selfPid = ProcessHandle.current().pid();
         if (pid <= 1 || pid == selfPid) {
@@ -211,9 +221,11 @@ final class ProcessTreeTerminator {
         return !pgid.equals(selfPgid);
     }
 
+    /** 限时 1 秒跑一条短查询命令（如 ps）并读取首段文本，超时或失败一律返回空串 */
     private static String readSingleLineCommand(List<String> command) {
         Process p = null;
         try {
+            // 立刻关闭 stdin 并设 1 秒硬超时，避免辅助查询反过来卡死清理线程
             p = new ProcessBuilder(command).redirectErrorStream(true).start();
             p.getOutputStream().close();
             if (!p.waitFor(1, TimeUnit.SECONDS)) {
@@ -232,9 +244,11 @@ final class ProcessTreeTerminator {
         }
     }
 
+    /** 限时 2 秒尽力执行一条清理命令（kill / taskkill），丢弃输出并静默吞掉启动异常 */
     private static boolean runBestEffort(List<String> command) {
         Process p = null;
         try {
+            // 丢弃 stdout/stderr 避免为短命清理命令开多余管道，超时 2 秒直接强杀
             p = new ProcessBuilder(command)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)

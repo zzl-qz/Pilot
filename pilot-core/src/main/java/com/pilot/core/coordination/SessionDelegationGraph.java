@@ -36,6 +36,7 @@ final class SessionDelegationGraph {
         return false;
     }
 
+    /** 从当前节点沿活跃委派边继续往外扩展，只要能绕回 masterId 就判定成环 */
     private static boolean expandDelegationFrontier(List<SessionDelegation> delegations, String current, String masterId,
         Deque<String> frontier) {
         for (SessionDelegation item : delegations) {
@@ -114,6 +115,7 @@ final class SessionDelegationGraph {
         }
     }
 
+    /** 解析 .git 文件中的 gitdir 指向，确认它真正落在主会话协调范围内 */
     private static boolean matchesGitDir(Path workerDir, List<String> lines, ProjectCoordinationScope masterScope) {
         for (String line : lines) {
             String trimmed = line.strip();
@@ -127,6 +129,7 @@ final class SessionDelegationGraph {
         return false;
     }
 
+    /** 同时把主会话上方深度与子会话下方子树高度加在一起算，防止连上之后总链长破限 */
     private static boolean withinDepthLimit(List<SessionDelegation> delegations, String masterId, String workerId) {
         int masterDepth = maxGraphDepth(delegations, masterId, true, new HashSet<>());
         int workerSubtree = maxGraphDepth(delegations, workerId, false, new HashSet<>());
@@ -134,16 +137,21 @@ final class SessionDelegationGraph {
             && masterDepth + 1 + workerSubtree <= SessionDelegationService.MAX_DELEGATION_DEPTH;
     }
 
+    /** 统计主会话当前名下尚未进入终态的活跃委派数量 */
     private static long countActiveByMaster(List<SessionDelegation> delegations, String masterId) {
         return delegations.stream().filter(item -> item.status().active() && item.masterSessionId().equals(masterId))
             .count();
     }
 
+    /** 递归求节点在活跃委派图中的最大向上祖先深度或向下子树深度，用 activePath 防历史脏数据成环死递归 */
     private static int maxGraphDepth(List<SessionDelegation> delegations, String node, boolean upward,
         Set<String> activePath) {
+        // 已在当前递归路径里就直接折返，兜底防异常环路把栈打爆
         if (!activePath.add(node)) {
             return 0;
         }
+
+        // 按方向（向上找上级主会话 / 向下找下级子会话）枚举所有活跃邻边，取最深分支
         int deepest = 0;
         for (SessionDelegation item : delegations) {
             if (!item.status().active()) {

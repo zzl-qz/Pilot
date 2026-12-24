@@ -48,6 +48,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
         return "";
     }
 
+    /** 直接在本机启动受控子进程，完成过滤后的环境注入、输出捕获和超时整树终止 */
     @Override
     public ExecutionResult run(ExecutionRequest request) {
         ProcessBuilder builder = new ProcessBuilder(request.argv());
@@ -89,6 +90,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
                 isolation(), "");
     }
 
+    /** 输出本机执行后端的脱敏配置摘要 */
     @Override
     public List<String> describe(ExecutionRequest request) {
         List<String> lines = new ArrayList<>();
@@ -107,6 +109,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
         Checks.isTrue(workdir != null && Files.isDirectory(workdir), "工作目录不存在：" + workdir);
     }
 
+    /** 有 stdin 载荷就开虚拟线程异步写入避免管道写满死锁，没载荷则立刻关掉输入流防子进程干等 */
     private static void writeOrCloseStdin(Process process, String stdinPayload) {
         if (stdinPayload != null && !stdinPayload.isEmpty()) {
             byte[] bytes = stdinPayload.getBytes(StandardCharsets.UTF_8);
@@ -127,6 +130,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
         }
     }
 
+    /** 最多等 5 秒回收输出读取线程，超时还没关流（如孙进程继承了管道）就直接关流兜底 */
     private static Captured await(CompletableFuture<Captured> future, Process process) {
         try {
             return future.get(5, TimeUnit.SECONDS);
@@ -141,6 +145,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
         }
     }
 
+    /** 持续排空子进程输出流防管道阻塞，但内存中只保留上限以内的字节 */
     private static Captured read(InputStream stream, int limit) {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         boolean truncated = false;
@@ -156,6 +161,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
         return new Captured(ProcessSupport.decode(buffer.toByteArray()), truncated);
     }
 
+    /** 按剩余额度把数据块写入缓冲，超出上限时丢弃多余字节并返回截断标记 */
     private static boolean appendBounded(ByteArrayOutputStream buffer, byte[] chunk, int read, int limit) {
         int remaining = limit - buffer.size();
         if (remaining <= 0) return true;
@@ -163,6 +169,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
         return read > remaining;
     }
 
+    /** 单个子进程的有界输出捕获结果 */
     @Getter
     private static class Captured {
         private final String text; // 解码后的输出文本

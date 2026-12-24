@@ -33,6 +33,8 @@ final class E2eSpecStorage {
         if (workspace == null || report == null) {
             return "";
         }
+
+        // 计算报告在工作区里的相对路径，先写回报告正文再原子落盘
         Path root = workspace.toAbsolutePath().normalize();
         Path target = FileTrees.workflowDir(root, sessionId).resolve("e2e-report.md");
         String relative = root.relativize(target.toAbsolutePath().normalize()).toString().replace('\\', '/');
@@ -40,6 +42,7 @@ final class E2eSpecStorage {
             FileTrees.writeAtomic(target, report.withPersistedReportPath(relative).toMarkdown());
             return relative;
         } catch (IOException e) {
+            // 报告落盘失败只打告警不拖垮主流程，返回空串表示未生成文件
             log.warn("写入 E2E 验收报告失败 ({}): {}", target, e.getMessage());
             return "";
         }
@@ -120,11 +123,14 @@ final class E2eSpecStorage {
             return List.of();
         }
         try {
+            // 校验 .pilot/e2e 是真实子目录且不是符号链接，防路径逃逸
             Path root = workspace.toAbsolutePath().normalize().toRealPath();
             Path e2eDir = root.resolve(".pilot").resolve("e2e");
             if (!Files.isDirectory(e2eDir) || Files.isSymbolicLink(e2eDir) || !e2eDir.toRealPath().startsWith(root)) {
                 return List.of();
             }
+
+            // 只收集普通 JSON 契约文件，过滤掉符号链接并按路径排序
             try (Stream<Path> entries = Files.list(e2eDir)) {
                 return entries.filter(Files::isRegularFile)
                         .filter(p -> !Files.isSymbolicLink(p))
@@ -139,6 +145,7 @@ final class E2eSpecStorage {
         }
     }
 
+    /** 目录若已存在，必须确认是工作区内的普通真实目录，拒绝符号链接偷渡 */
     private static void assertSafeOptionalWorkspaceDir(Path realRoot, Path dir, String label) throws IOException {
         if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
             return;

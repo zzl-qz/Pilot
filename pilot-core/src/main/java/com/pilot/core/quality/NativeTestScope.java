@@ -37,6 +37,7 @@ final class NativeTestScope {
     private NativeTestScope() {
     }
 
+    /** 按工具链分发覆盖判定：依次尝试 Pytest、Go、Cargo，最后交给 NodeTestScope */
     static boolean supersedes(ParsedCommand passing, ParsedCommand failing) {
         List<String> passPytest = unwrapPytestArgs(passing);
         List<String> failPytest = unwrapPytestArgs(failing);
@@ -52,6 +53,7 @@ final class NativeTestScope {
         return NodeTestScope.supersedes(passing, failing);
     }
 
+    /** 剥掉 uv/poetry/pipenv run 这层虚拟环境壳，再抽取真正的 pytest 参数列表 */
     private static List<String> unwrapPytestArgs(ParsedCommand cmd) {
         String exec = cmd.getExecutable();
         List<String> args = cmd.getArgs();
@@ -61,6 +63,7 @@ final class NativeTestScope {
                 args.subList(2, args.size()));
     }
 
+    /** 识别直接调 pytest 或 python -m pytest 的命令并返回其后的参数切片 */
     private static List<String> extractPytestArgs(String exec, List<String> args) {
         if ("pytest".equals(exec)) return args;
         if (PYTHON_EXECUTABLES.contains(exec) && args.size() >= 2
@@ -70,18 +73,23 @@ final class NativeTestScope {
         return null;
     }
 
+    /** 判断通过的 pytest 命令是否完整覆盖失败命令的额外参数、-k/-m 过滤表达式与目标节点 */
     private static boolean pytestSupersedes(List<String> passingArgs, List<String> failingArgs) {
         PytestScope passing = parsePytestScope(passingArgs);
         PytestScope failing = parsePytestScope(failingArgs);
         if (passing == null || failing == null || !passing.getExtraOptions().equals(failing.getExtraOptions())) {
             return false;
         }
+
+        // 通过命令如果自己还带着 -k 或 -m 过滤，就必须和失败命令完全一致，否则算缩小了范围
         if (!passing.getKExpr().isEmpty() && !passing.getKExpr().equals(failing.getKExpr())) {
             return false;
         }
         if (!passing.getMExpr().isEmpty() && !passing.getMExpr().equals(failing.getMExpr())) {
             return false;
         }
+
+        // 不带具体路径的整仓 pytest 直接覆盖任意目标，否则逐个核对失败目标是否被包含
         if (passing.getTargets().isEmpty()) {
             return true;
         }
@@ -89,11 +97,14 @@ final class NativeTestScope {
                 .allMatch(ft -> passing.getTargets().stream().anyMatch(pt -> pytestTargetCovers(pt, ft)));
     }
 
+    /** 解析 pytest 参数：剔除噪音项、拒认 --collect-only，分别收集 -k/-m/额外选项与测试目标 */
     private static PytestScope parsePytestScope(List<String> args) {
         List<String> targets = new ArrayList<>();
         Set<String> extra = new HashSet<>();
         String kExpr = "";
         String mExpr = "";
+
+        // 顺序扫一遍参数：只收集不执行的 --collect-only 直接作废，其余按选项与测试目标分拣
         for (int i = 0; i < args.size(); i++) {
             String tok = args.get(i);
             if ("--collect-only".equals(tok) || "--co".equals(tok)) return null;
@@ -112,6 +123,7 @@ final class NativeTestScope {
         return new PytestScope(List.copyOf(targets), kExpr, mExpr, Set.copyOf(extra));
     }
 
+    /** 记录会影响测试语义的带值参数，纯输出格式类噪音选项直接忽略 */
     private static void recordPytestValueFlag(String tok, String value, Set<String> extra) {
         if (!PYTEST_NOISE_VALUE_FLAGS.contains(tok)) extra.add(tok + "=" + value);
     }
@@ -121,12 +133,14 @@ final class NativeTestScope {
                 || tok.startsWith("--durations=") || tok.startsWith("--color=");
     }
 
+    /** 规整 pytest 路径::类::用例 节点，只规范 :: 前面的文件路径部分 */
     private static String normalizePytestTarget(String raw) {
         int nodeSep = raw.indexOf("::");
         return nodeSep >= 0 ? VerificationScope.normalizeRelPath(raw.substring(0, nodeSep)) + raw.substring(nodeSep)
                 : VerificationScope.normalizeRelPath(raw);
     }
 
+    /** 判断通过目标（目录/文件/类）是否包含失败目标（文件/类/具体用例） */
     private static boolean pytestTargetCovers(String passTarget, String failTarget) {
         if (passTarget.equals(failTarget) || ".".equals(passTarget)) {
             return true;
@@ -135,6 +149,7 @@ final class NativeTestScope {
                 : failTarget.startsWith(passTarget + "/") || failTarget.startsWith(passTarget + "::");
     }
 
+    /** 判断通过的 go test 命令是否完整覆盖失败命令的选项、-run 过滤器与目标包列表 */
     private static boolean goSupersedes(List<String> passingArgs, List<String> failingArgs) {
         GoScope passing = parseGoScope(passingArgs);
         GoScope failing = parseGoScope(failingArgs);
@@ -148,10 +163,13 @@ final class NativeTestScope {
                 .allMatch(fp -> passing.getPackages().stream().anyMatch(pp -> goPackageCovers(pp, fp)));
     }
 
+    /** 解析 go test 参数：拒认只列用例/只编译的 -list/-c 与空匹配 -run ^$，缺省包路径补 "." */
     private static GoScope parseGoScope(List<String> args) {
         if (args.isEmpty() || !"test".equals(args.getFirst())) {
             return null;
         }
+
+        // 逐个拆出 -run 过滤正则、语义选项和包路径；只列不跑或只编不跑的命令直接拒认
         List<String> packages = new ArrayList<>();
         Set<String> extra = new HashSet<>();
         String runFilter = "";
@@ -166,6 +184,8 @@ final class NativeTestScope {
             else if (tok.startsWith("-")) extra.add(tok);
             else packages.add(VerificationScope.normalizeRelPath(tok));
         }
+
+        // -run ^$ 是 Go 常用的“跳过全部单测只编测试包”技巧，不能当真测试放行
         if ("^$".equals(runFilter)) {
             return null;
         }
@@ -175,10 +195,12 @@ final class NativeTestScope {
         return new GoScope(List.copyOf(packages), runFilter, Set.copyOf(extra));
     }
 
+    /** 记录带值 go test 选项；-count=1 只是禁缓存不影响测试范围，不计入差异 */
     private static void recordGoValueFlag(String tok, String value, Set<String> extra) {
         if (!"-count".equals(tok) || !"1".equals(value)) extra.add(tok + "=" + value);
     }
 
+    /** 判断 Go 包通配符（如 ./... 或 pkg/...）是否覆盖目标失败包 */
     private static boolean goPackageCovers(String passPkg, String failPkg) {
         if (passPkg.equals(failPkg)) {
             return true;
@@ -193,6 +215,7 @@ final class NativeTestScope {
         return false;
     }
 
+    /** 判断通过的 cargo test 命令是否完整覆盖失败命令的 crate 范围、测试名前缀与二进制参数 */
     private static boolean cargoSupersedes(List<String> passingArgs, List<String> failingArgs) {
         CargoScope passing = parseCargoScope(passingArgs);
         CargoScope failing = parseCargoScope(failingArgs);
@@ -207,10 +230,13 @@ final class NativeTestScope {
                 || failing.getFilter().startsWith(passing.getFilter() + "::"));
     }
 
+    /** 按 `--` 把 cargo test 参数切成 cargo 自身选项与透传给测试二进制的参数分别解析 */
     private static CargoScope parseCargoScope(List<String> args) {
         if (args.isEmpty() || !"test".equals(args.getFirst())) {
             return null;
         }
+
+        // 先消费 `--` 之前的 cargo 参数（workspace/-p/测试过滤前缀等）
         CargoBuilder b = new CargoBuilder();
         int sep = args.indexOf("--");
         int cargoEnd = sep >= 0 ? sep : args.size();
@@ -221,6 +247,8 @@ final class NativeTestScope {
             }
             i = next;
         }
+
+        // 再消费 `--` 之后透传给测试可执行文件的参数（若含 --list 说明只列不跑，直接作废）
         if (sep >= 0 && !consumeCargoBinaryArgs(args.subList(sep + 1, args.size()), b.binaryArgs)) {
             return null;
         }
@@ -228,14 +256,19 @@ final class NativeTestScope {
                 Set.copyOf(b.extraOptions), Set.copyOf(b.binaryArgs));
     }
 
+    /** 消费 `--` 之前的单个 cargo test 参数，处理 --workspace/-p 并拒认 --no-run/--list */
     private static int consumeCargoToken(List<String> args, int i, int end, CargoBuilder b) {
         String tok = args.get(i);
+
+        // --no-run 只编不测、--list 只列不测，均直接拒认；纯日志和配色噪音跳过
         if ("--no-run".equals(tok) || "--list".equals(tok)) {
             return -1;
         }
         if (CARGO_NOISE.contains(tok) || tok.startsWith("--color=")) {
             return i;
         }
+
+        // 识别全 workspace 开关以及 -p/--package 指定 crate 的两种写法
         if ("--workspace".equals(tok) || "--all".equals(tok)) {
             b.workspaceAll = true;
             return i;
@@ -254,7 +287,9 @@ final class NativeTestScope {
         return consumeCargoExtraOrFilter(args, i, end, tok, b);
     }
 
+    /** 处理剩余的 cargo 选项或单个位置测试名过滤前缀；出现多个位置过滤参数时保守放弃 */
     private static int consumeCargoExtraOrFilter(List<String> args, int i, int end, String tok, CargoBuilder b) {
+        // 先处理带值选项（忽略纯视觉的 --color），避免把选项值误认成测试过滤器
         if (CARGO_VALUE_FLAGS.contains(tok)) {
             if (i + 1 >= end) {
                 return -1;
@@ -269,6 +304,8 @@ final class NativeTestScope {
             b.extraOptions.add(tok);
             return i;
         }
+
+        // 首个非选项参数记为测试名过滤前缀，出现第二个则保守放弃
         if (!b.filter.isEmpty()) {
             return -1;
         }
@@ -276,6 +313,7 @@ final class NativeTestScope {
         return i;
     }
 
+    /** 校验并收集 `--` 之后传给测试二进制的参数，遇到 --list 立即拒认 */
     private static boolean consumeCargoBinaryArgs(List<String> args, Set<String> binaryArgs) {
         for (String tok : args) {
             if ("--list".equals(tok)) {

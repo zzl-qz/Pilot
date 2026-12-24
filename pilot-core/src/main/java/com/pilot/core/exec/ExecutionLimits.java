@@ -7,13 +7,14 @@ import com.pilot.kit.util.Checks;
  */
 public record ExecutionLimits(long timeoutSeconds, int maxOutputBytes, int memoryMb, double cpus, int pidsLimit) {
 
-    public static final int DEFAULT_TIMEOUT_SECONDS = 600;
-    public static final int DEFAULT_MEMORY_MB = 2_048;
-    public static final double DEFAULT_CPUS = 2.0;
-    public static final int DEFAULT_PIDS = 512;
-    public static final int MIN_MEMORY_MB = 64;
-    public static final int MIN_PIDS = 8;
+    public static final int DEFAULT_TIMEOUT_SECONDS = 600; // 单条命令默认超时秒数（10 分钟）
+    public static final int DEFAULT_MEMORY_MB = 2_048; // 默认容器/沙箱内存上限（MB）
+    public static final double DEFAULT_CPUS = 2.0; // 默认 CPU 核数配额
+    public static final int DEFAULT_PIDS = 512; // 默认最大进程/线程数上限
+    public static final int MIN_MEMORY_MB = 64; // 允许设置的最低内存下限（MB）
+    public static final int MIN_PIDS = 8; // 允许设置的最低进程数下限
 
+    /** 构造时兜底校验各资源配额不低于安全下限 */
     public ExecutionLimits {
         Checks.isTrue(maxOutputBytes >= 1_024, "maxOutputBytes 不能小于 1024");
         Checks.isTrue(memoryMb >= MIN_MEMORY_MB, "memoryMb 不能小于 " + MIN_MEMORY_MB);

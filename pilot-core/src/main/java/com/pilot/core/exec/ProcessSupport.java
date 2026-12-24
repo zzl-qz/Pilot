@@ -28,11 +28,12 @@ public final class ProcessSupport {
 
     private static final Charset GBK = Charset.forName("GBK"); // Windows 中文环境非 UTF-8 输出回退编码
     private static final int MAX_TRUNCATED_BYTES = 3; // UTF-8 单字符最多 4 字节，截断最多缺 3 字节
-    private static final boolean WINDOWS = HostOs.isWindows();
+    private static final boolean WINDOWS = HostOs.isWindows(); // 缓存宿主平台标记，避免频繁判断
 
     private ProcessSupport() {
     }
 
+    /** 一次受控子进程执行的退出码与有界解码输出 */
     public record CapturedOutput(int exitCode, String output) {
     }
 
@@ -147,6 +148,7 @@ public final class ProcessSupport {
         }
     }
 
+    /** 按上限持续排空输入流，只把前 maxBytes 存进内存，剩余字节照读不存防子进程管道写满 */
     private static byte[] drainBoundedBytes(InputStream input, int maxBytes) throws IOException {
         byte[] buffer = new byte[8192];
         var output = new ByteArrayOutputStream(Math.min(maxBytes, buffer.length));
@@ -183,6 +185,7 @@ public final class ProcessSupport {
         }
     }
 
+    /** 以指定输出重定向方式启动子进程并限时等待，超时未退出时立刻清理整棵进程树 */
     private static int runRedirected(ProcessBuilder builder, ProcessBuilder.Redirect output, Duration timeout)
             throws IOException, InterruptedException, TimeoutException {
         Process process = builder.redirectErrorStream(true).redirectOutput(output).start();
@@ -198,6 +201,7 @@ public final class ProcessSupport {
         }
     }
 
+    /** 统一的有界输出捕获主流程：按是否合并 stderr 配置管道、并发写 stdin/读输出并共享超时预算 */
     private static CapturedOutput captureUtf8Internal(ProcessBuilder builder, boolean mergeStderr, byte[] stdin,
             Duration timeout, int maxBytes) throws IOException, InterruptedException, TimeoutException {
         Checks.isTrue(maxBytes >= 0, "maxBytes 不能为负数");
@@ -210,6 +214,7 @@ public final class ProcessSupport {
                     .redirectOutput(ProcessBuilder.Redirect.PIPE);
         }
 
+        // 启动子进程并把读输出、写 stdin 交给虚拟线程并行跑，避免任一方向管道写满死锁
         Process process = builder.start();
         long deadline = System.nanoTime() + budget;
         var output = new FutureTask<>(
@@ -226,6 +231,7 @@ public final class ProcessSupport {
         } catch (ExecutionException e) {
             throw new IOException("无法读取命令输出", e.getCause());
         } finally {
+            // 无论成功、超时还是中断，统一清进程树、关 stdin 并取消后台虚拟线程
             if (process.isAlive()) {
                 terminate(process);
             }
@@ -241,6 +247,7 @@ public final class ProcessSupport {
         }
     }
 
+    /** 有 stdin 载荷时开虚拟线程异步灌入；无载荷时立刻关掉 stdin 防子进程一直等输入 */
     private static FutureTask<Void> startStdinWriter(Process process, byte[] stdin) throws IOException {
         if (stdin == null || stdin.length == 0) {
             process.getOutputStream().close();
@@ -251,6 +258,7 @@ public final class ProcessSupport {
         return writer;
     }
 
+    /** 把字节数组写给子进程 stdin 后立即关闭流，遇管道提前断开安静退出 */
     private static Void writeStdinQuietly(Process process, byte[] stdin) {
         try (var out = process.getOutputStream()) {
             out.write(stdin);
@@ -260,6 +268,7 @@ public final class ProcessSupport {
         return null;
     }
 
+    /** 用严格 UTF-8 解码前 length 字节，遇到非法字节序列返回 null 交由上层退格或回退 GBK */
     private static String utf8OrNull(byte[] bytes, int length) {
         try {
             return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, length)).toString();

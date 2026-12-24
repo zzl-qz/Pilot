@@ -12,6 +12,7 @@ import com.pilot.kit.util.Copies;
 public record WorkspaceEventDraft(WorkspaceEventType type, String projectId, String sessionId, String directory,
     String subject, Map<String, String> details) {
 
+    /** 校验事件类型与来源会话非空，并冻结详情映射 */
     public WorkspaceEventDraft {
         Checks.isNotNull(type, "type 不能为空");
         Checks.isNotBlank(sessionId, "sessionId 不能为空");
@@ -34,6 +35,7 @@ public record WorkspaceEventDraft(WorkspaceEventType type, String projectId, Str
         return new WorkspaceEventDraft(type, projectId, sessionId, directory, subject, details);
     }
 
+    /** 追加或覆盖一条键值细节（值为 null 时删除对应键），返回新草稿副本 */
     public WorkspaceEventDraft withDetail(String key, String value) {
         Map<String, String> merged = new LinkedHashMap<>(details);
         if (value == null) {

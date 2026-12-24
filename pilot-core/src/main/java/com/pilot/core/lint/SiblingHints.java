@@ -12,7 +12,7 @@ import java.util.Set;
 public class SiblingHints {
 
     public static final int MAX_FILES = 8; // 单轮最多提示的生产源码文件数
-    static final String TAIL = "只供对照。业务域或量纲对不上就不要引用，也不要为此新建包装或反复改写。每个文件本轮只提示一次。";
+    static final String TAIL = "只供对照。业务域或量纲对不上就不要引用，也不要为此新建包装或反复改写。每个文件本轮只提示一次。"; // 附在提示末尾的防过度复用边界说明
 
     private final Set<String> seen = new LinkedHashSet<>(); // 本轮已扫描过的相对路径集合
     private int shown; // 本轮已发出提示的文件计数
@@ -24,6 +24,7 @@ public class SiblingHints {
         if (workspace == null || changedPaths == null || changedPaths.isEmpty() || shown >= MAX_FILES) {
             return "";
         }
+        // 逐个处理本批改动的生产源码：去重并受限于单轮最多 MAX_FILES 个文件
         StringBuilder body = new StringBuilder();
         for (String path : changedPaths) {
             if (shown >= MAX_FILES) {

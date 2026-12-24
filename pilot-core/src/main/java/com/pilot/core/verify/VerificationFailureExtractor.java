@@ -35,6 +35,7 @@ public final class VerificationFailureExtractor {
             "Failures", "Errors", "Tests", "To", "Re", "Re-run", "For", "Failed", "See", "BUILD", "COMPILATION",
             "After", "mvn", "Please", "There", "Total", "Finished", "Final"); // 需过滤的 Maven 样板行首词
 
+    /** 单次失败输出的提取结果：包含命中适配器、去重后的明细、归一化签名与可读摘要 */
     public record FailureDigest(String adapter, List<TestFailureDetail> failures, String signature, String formatted) {
 
         public boolean hasDetails() {
@@ -45,10 +46,12 @@ public final class VerificationFailureExtractor {
     private VerificationFailureExtractor() {
     }
 
+    /** 从检查摘要与原始输出提取失败明细（不限定 Surefire XML 时间起点） */
     public static FailureDigest extract(Path workspace, String checkSummary, String rawOutput) {
         return extract(workspace, checkSummary, rawOutput, null);
     }
 
+    /** 从检查摘要解析退出码后提取结构化失败摘要；指定 notBefore 时跳过本轮之前的陈旧 Surefire XML */
     public static FailureDigest extract(Path workspace, String checkSummary, String rawOutput, Instant notBefore) {
         int exitCode = parseExitCode(checkSummary);
         if (exitCode == 0) {
@@ -57,10 +60,12 @@ public final class VerificationFailureExtractor {
         return extractInternal(workspace, checkSummary, rawOutput, exitCode, notBefore);
     }
 
+    /** 已知非零退出码时直接提取失败明细（无 checkSummary 场景，不限定 XML 时间起点） */
     public static FailureDigest extractForExitCode(Path workspace, String rawOutput, int exitCode) {
         return extractForExitCode(workspace, rawOutput, exitCode, null);
     }
 
+    /** 已知非零退出码与启动时间起点时提取结构化失败摘要 */
     public static FailureDigest extractForExitCode(Path workspace, String rawOutput, int exitCode, Instant notBefore) {
         return extractInternal(workspace, "", rawOutput, exitCode, notBefore);
     }
@@ -72,6 +77,7 @@ public final class VerificationFailureExtractor {
         return TestFailureClassifier.classify("", checkSummary, rawOutput, List.of());
     }
 
+    /** 核心提取流水线：先跑各语言控制台适配器，再按需兜底读新鲜 Surefire XML，最后去重截断并算归一化签名 */
     private static FailureDigest extractInternal(Path workspace, String checkSummary, String rawOutput, int exitCode,
             Instant notBefore) {
         if (exitCode == 0) {
@@ -128,6 +134,7 @@ public final class VerificationFailureExtractor {
         return MAVEN_OUTPUT_MARKER.matcher(text).find();
     }
 
+    /** 剔除适配器补出的通用“进程退出码/无测试结果”占位项，只保留真实报错明细 */
     private static List<TestFailureDetail> filterRealDetails(List<TestFailureDetail> items) {
         return items.stream().filter(item -> {
             String msg = item.message().toLowerCase(Locale.ROOT);
@@ -137,6 +144,7 @@ public final class VerificationFailureExtractor {
         }).toList();
     }
 
+    /** 按给定正则抓取 pytest / go test 等单行失败用例，最多采集 2*MAX_ITEMS 条待后续去重 */
     private static void collectRegexFailures(Pattern pattern, String text, String suite,
             List<TestFailureDetail> target) {
         Matcher matcher = pattern.matcher(text);
@@ -147,6 +155,7 @@ public final class VerificationFailureExtractor {
         }
     }
 
+    /** 提取控制台 [ERROR] 失败行：非 Maven 工具走通用提取，Maven 则过滤样板行并优先保留断言明细再补耗时标题行 */
     private static void collectSurefireConsoleFailures(String checkSummary, String text,
             List<TestFailureDetail> target) {
         String suite = detectToolSuite(checkSummary, text);
@@ -195,8 +204,10 @@ public final class VerificationFailureExtractor {
         }
     }
 
+    /** 非 Maven 工具链输出带 `[ERROR]` 前缀时，把正文收集为对应工具栈的失败条目 */
     private static void collectTaggedErrorLines(String text, String suite, List<TestFailureDetail> target) {
         for (String raw : text.lines().toList()) {
+            // 达到单次采集上限立即停扫，避免超长日志无限堆积
             if (target.size() >= MAX_ITEMS * 2) {
                 break;
             }
@@ -204,6 +215,8 @@ public final class VerificationFailureExtractor {
             if (!trimmed.startsWith("[ERROR]")) {
                 continue;
             }
+
+            // 剥掉 [ERROR] 前缀，保留有内容的错误正文
             String body = trimmed.substring("[ERROR]".length()).strip();
             if (!body.isEmpty()) {
                 target.add(new TestFailureDetail(suite, "", "", 0, body));
@@ -215,10 +228,13 @@ public final class VerificationFailureExtractor {
      * 按命令摘要与输出特征识别工具栈名，避免对非 Maven 生态硬编码输出 maven 标签
      */
     static String detectToolSuite(String checkSummary, String text) {
+        // 先从命令摘要里直接认可执行文件名，命中就不必猜输出日志
         String fromCommand = detectToolFromCommand(checkSummary);
         if (!fromCommand.isEmpty()) {
             return fromCommand;
         }
+
+        // 无命令摘要或没认出时，按输出特有报错关键字顺位反推工具栈
         String lower = Copies.text(text).toLowerCase(Locale.ROOT);
         if (VerificationFailureFormatter.containsAny(lower, List.of("pnpm install", "err_pnpm_", "pnpm-lock"))) {
             return "pnpm";
@@ -246,15 +262,20 @@ public final class VerificationFailureExtractor {
         return "command";
     }
 
+    /** 拆分命令摘要里的可执行 token 识别工具名；遇到 `uv run pytest` 等复合命令时优先认 pytest */
     private static String detectToolFromCommand(String checkSummary) {
         if (checkSummary == null || checkSummary.isBlank()) {
             return "";
         }
+
+        // 截掉末尾 `→ exit N` 结果段，只看前面真正执行的命令部分
         int arrow = checkSummary.indexOf('→');
         String cmd = (arrow >= 0 ? checkSummary.substring(0, arrow) : checkSummary).strip().toLowerCase(Locale.ROOT);
         if (cmd.isEmpty()) {
             return "";
         }
+
+        // 扫描命令各词：pytest 优先级最高，否则取最先命中的外层工具名
         String found = "";
         for (String raw : cmd.split("\\s+")) {
             String leaf = stripPathAndExe(raw);
@@ -268,7 +289,9 @@ public final class VerificationFailureExtractor {
         return found;
     }
 
+    /** 把去掉路径和扩展名后的命令叶名映射为统一工具栈标识 */
     private static String mapToolLeaf(String leaf) {
+        // 统一将包装脚本（mvnw/gradlew）与多版本 Python 归并到规范工具名
         return switch (leaf) {
             case "mvn", "mvnw" -> "maven";
             case "gradle", "gradlew" -> "gradle";
@@ -287,6 +310,7 @@ public final class VerificationFailureExtractor {
         };
     }
 
+    /** 去掉引号、目录路径和 Windows 可执行后缀（.exe/.cmd/.bat），只留裸命令名 */
     private static String stripPathAndExe(String token) {
         String clean = token.replace("\"", "").replace("'", "").replace('\\', '/');
         int slash = clean.lastIndexOf('/');
@@ -299,6 +323,7 @@ public final class VerificationFailureExtractor {
         return leaf;
     }
 
+    /** 过滤 Maven 末尾的 Help/Re-run/Total 等固定样板行，避免它们挤占真实报错名额 */
     private static boolean isMavenBoilerplateLine(String token, String detail) {
         if (token.isEmpty() || detail.isEmpty() || MAVEN_BOILERPLATE_TOKENS.contains(token) || token.startsWith("[Help")
                 || token.startsWith("->")) {
@@ -309,6 +334,7 @@ public final class VerificationFailureExtractor {
                 || lowerDetail.startsWith("dump files") || lowerDetail.startsWith("to execute goal");
     }
 
+    /** 安全解析非负行号，为空或溢出时回退 0 */
     private static int parsePositiveLine(String rawLine) {
         if (rawLine == null) {
             return 0;
@@ -320,6 +346,7 @@ public final class VerificationFailureExtractor {
         }
     }
 
+    /** 按单行摘要保序去重，并截断到最多 limit 条 */
     private static List<TestFailureDetail> deduplicate(List<TestFailureDetail> items, int limit) {
         Set<String> seen = new LinkedHashSet<>();
         List<TestFailureDetail> unique = new ArrayList<>();
@@ -332,6 +359,7 @@ public final class VerificationFailureExtractor {
         return List.copyOf(unique);
     }
 
+    /** 各适配器都没抓到结构化明细时，扫描日志抽出第一条带错误关键字的有效行作兜底 */
     private static String extractFirstErrorLine(String text, int exitCode) {
         for (String line : text.lines().toList()) {
             String trimmed = line.strip();
@@ -349,10 +377,13 @@ public final class VerificationFailureExtractor {
         return "命令退出码 " + exitCode;
     }
 
+    /** 从检查摘要中提取最后一个 `exit N` 退出码，溢出时按非零失败（1）兜底 */
     private static int parseExitCode(String checkSummary) {
         if (checkSummary == null || checkSummary.isBlank()) {
             return 0;
         }
+
+        // 一条摘要里可能嵌套子命令退出码，循环取最后一个匹配作为最终退出码
         Matcher matcher = EXIT_CODE_PATTERN.matcher(checkSummary);
         int code = 0;
         while (matcher.find()) {

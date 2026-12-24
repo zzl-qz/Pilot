@@ -14,6 +14,9 @@ public class AnchorMismatchException extends RuntimeException {
     private final LineAnchor expectedAnchor; // 校验失败的期望行指纹锚点
     private final String conflictWindow; // 目标行附近带最新指纹的上下文片段
 
+    /**
+     * 构造锚点漂移异常，并把当前目标行附近的最新指纹窗口直接拼进异常信息，方便上层一次重试自愈
+     */
     public AnchorMismatchException(String fileLabel, LineAnchor expectedAnchor, String conflictWindow) {
         super(buildMessage(fileLabel, expectedAnchor, conflictWindow));
         this.fileLabel = fileLabel == null ? "<unknown>" : fileLabel;
@@ -21,6 +24,9 @@ public class AnchorMismatchException extends RuntimeException {
         this.conflictWindow = Copies.text(conflictWindow);
     }
 
+    /**
+     * 组装报错文本：带上文件名、失配锚点以及最新上下文窗口，让模型或调用方不用再单独读一遍文件
+     */
     private static String buildMessage(String fileLabel, LineAnchor expectedAnchor, String conflictWindow) {
         String label = fileLabel == null ? "<unknown>" : fileLabel;
         String anchorText = expectedAnchor == null ? "<null>" : expectedAnchor.format();

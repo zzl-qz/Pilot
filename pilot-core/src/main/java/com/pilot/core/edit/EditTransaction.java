@@ -37,6 +37,9 @@ public class EditTransaction {
         this("tx-" + UUID.randomUUID());
     }
 
+    /**
+     * 使用指定事务编号创建编辑事务，便于日志追踪和回滚定位
+     */
     public EditTransaction(String transactionId) {
         this.transactionId = Checks.isNotBlank(transactionId, "transactionId 不能为空");
     }
@@ -143,6 +146,9 @@ public class EditTransaction {
         rollbackBackups(journal.backups());
     }
 
+    /**
+     * 执行写前诊断回调（如语法/Lint 门禁），只要返回阻断项就拒绝落盘
+     */
     private void runPreCommitValidator(Function<Map<Path, String>, List<String>> preCommitValidator) {
         if (preCommitValidator == null) {
             return;
@@ -153,6 +159,9 @@ public class EditTransaction {
                         "写前校验拒绝提交事务 \"" + transactionId + "\"：" + String.join("; ", blockingErrors)));
     }
 
+    /**
+     * 写盘前先核对所有文件基线未漂移，再逐个备份并原子写入；中途任一失败立即逆序回滚
+     */
     private TransactionJournal writeStagedFilesAtomically() throws IOException {
         verifyBaselinesUnchanged();
         List<FileBackup> appliedBackups = new ArrayList<>(stagedBytes.size());
@@ -173,19 +182,30 @@ public class EditTransaction {
         }
     }
 
+    /**
+     * 逐个校验已暂存文件在磁盘上的内容，确认从暂存到提交这段空窗期没被外部改过
+     */
     private void verifyBaselinesUnchanged() throws IOException {
         for (Path target : stagedBytes.keySet()) {
             verifySingleBaseline(target, baselineHashes.get(target));
         }
     }
 
+    /**
+     * 校验单个目标文件是否仍与暂存时记录的基线一致，防止静默覆盖外部并发修改
+     */
     private void verifySingleBaseline(Path target, byte[] expected) throws IOException {
+        // 未登记基线的文件不拦截（比如调用方明确要求直接覆写）
         if (expected == null) return;
+
+        // 新建文件要求落盘前磁盘上仍不存在，防止并发新建撞车
         if (expected == EXPECT_ABSENT) {
             Checks.isTrue(!Files.exists(target), () -> new IllegalStateException(
                     "Target file \"" + target + "\" already exists on disk since staging: refuse to overwrite"));
             return;
         }
+
+        // 已有文件必须仍是普通文件且 SHA-256 与暂存前完全一致，用常量时间比对摘要
         if (!Files.isRegularFile(target)) {
             throw new IllegalStateException(
                     "Target file \"" + target + "\" changed on disk since staging: no longer a regular file");
@@ -197,10 +217,16 @@ public class EditTransaction {
         }
     }
 
+    /**
+     * 计算字节数组的 SHA-256 摘要，用作并发写冲突基线
+     */
     private static byte[] sha256(byte[] bytes) {
         return Sha256.newDigest().digest(bytes);
     }
 
+    /**
+     * 提交中途失败时触发补偿回滚；如果回滚本身也抛错，把回滚异常挂到主异常的 suppressed 上不丢现场
+     */
     private static void revertAfterCommitFailure(List<FileBackup> appliedBackups, Exception primaryFailure) {
         try {
             rollbackBackups(appliedBackups);
@@ -209,6 +235,9 @@ public class EditTransaction {
         }
     }
 
+    /**
+     * 按写入的逆序逐个恢复备份，单个文件恢复失败先记下来继续还原剩下的，最后统一抛出
+     */
     private static void rollbackBackups(List<FileBackup> backups) throws IOException {
         IOException firstFailure = null;
         for (int i = backups.size() - 1; i >= 0; i--) {
@@ -223,6 +252,9 @@ public class EditTransaction {
         }
     }
 
+    /**
+     * 恢复单个文件快照：原来存在就原子写回原字节，原来是新建的就删掉
+     */
     private static void restoreSingleBackup(FileBackup backup) throws IOException {
         if (backup.isHasExistedBefore()) {
             FileTrees.writeAtomicSync(backup.getFilePath(), backup.copyOriginalBytes(), true);
@@ -231,6 +263,9 @@ public class EditTransaction {
         }
     }
 
+    /**
+     * 串联多次回滚失败的异常，保留首个主异常并把后续异常记为 suppressed
+     */
     private static IOException chainFailure(IOException existing, IOException incoming) {
         if (existing == null) {
             return incoming;
@@ -239,6 +274,9 @@ public class EditTransaction {
         return existing;
     }
 
+    /**
+     * 写盘前拍下目标文件的当前快照（不存在则记为新建标记）
+     */
     private static FileBackup captureBackup(Path target) throws IOException {
         if (!Files.exists(target)) {
             return new FileBackup(target, false, new byte[0]);
@@ -246,6 +284,9 @@ public class EditTransaction {
         return new FileBackup(target, true, Files.readAllBytes(target));
     }
 
+    /**
+     * 优先读取本事务里已经暂存的最新内容，还没暂存过就从磁盘读并顺手记下原始 SHA-256 基线
+     */
     private String loadCurrentOrStagedContent(Path normalized) throws IOException {
         if (stagedTexts.containsKey(normalized)) {
             return stagedTexts.get(normalized);
@@ -256,11 +297,17 @@ public class EditTransaction {
         return new String(diskBytes, StandardCharsets.UTF_8);
     }
 
+    /**
+     * 防守校验：事务一旦提交就封口，禁止继续往里塞新改动
+     */
     private void ensureMutable() {
         Checks.isTrue(!hasCommitted,
                 () -> new IllegalStateException("事务 \"" + transactionId + "\" 已提交，不能重复修改"));
     }
 
+    /**
+     * 把文件路径规整成绝对规范路径，避免相对路径或冗余符号导致同一文件在 Map 里存成两份
+     */
     private static Path normalizePath(Path filePath) {
         return Checks.isNotNull(filePath, "filePath 不能为空").toAbsolutePath().normalize();
     }

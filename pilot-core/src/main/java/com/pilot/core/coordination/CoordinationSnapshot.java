@@ -16,6 +16,7 @@ public record CoordinationSnapshot(String projectId, List<CoordinationSessionVie
         this(projectId, sessions, claims, requests, handoffs, List.of());
     }
 
+    /** 冻结所有协调子列表，避免快照读出后被外部改动 */
     public CoordinationSnapshot {
         sessions = Copies.list(sessions);
         claims = Copies.list(claims);

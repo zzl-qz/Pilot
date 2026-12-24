@@ -11,10 +11,12 @@ import java.util.List;
  */
 public record ProjectLint(Status status, String command, String source, int timeoutSeconds) {
 
+    /** 仓库 lint 配置发现状态（就绪 / 未配置 / 显式禁用） */
     public enum Status {
         READY, UNCONFIGURED, DISABLED
     }
 
+    /** 规整命令与来源文本，并把超时秒数钳位到 [默认, 上限] 区间内 */
     public ProjectLint {
         command = Copies.trimmed(command);
         source = Copies.text(source);
@@ -23,6 +25,7 @@ public record ProjectLint(Status status, String command, String source, int time
                 : Math.min(timeoutSeconds, ProjectLintDiscovery.MAX_TIMEOUT_SECONDS);
     }
 
+    /** 处于 READY 状态且命令非空时才算真正可执行 */
     public boolean ready() {
         return status == Status.READY && !command.isBlank();
     }

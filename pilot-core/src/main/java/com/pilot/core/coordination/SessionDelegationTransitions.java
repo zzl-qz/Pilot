@@ -31,6 +31,7 @@ class SessionDelegationTransitions {
         private final WorkspaceEventDraft event; // 需在锁外发布的工作区事件（无事件时为 null）
         private final boolean changed; // 内存状态是否发生变化并需持久化
 
+        /** 构造单次流转结果，明确区分是否落盘与是否发事件 */
         private Mutation(SessionDelegation delegation, WorkspaceEventDraft event, boolean changed) {
             this.delegation = delegation;
             this.event = event;
@@ -54,6 +55,7 @@ class SessionDelegationTransitions {
     private final CoordinationScopeResolver scopes; // 协调范围解析器
     private final List<SessionDelegation> delegations = new ArrayList<>(); // 内存中的全部委派记录
 
+    /** 绑定会话仓储与协调范围解析器 */
     SessionDelegationTransitions(SessionRepository sessions, CoordinationScopeResolver scopes) {
         this.sessions = sessions;
         this.scopes = scopes;
@@ -73,6 +75,7 @@ class SessionDelegationTransitions {
 
     /** 创建新委派；若命中活跃幂等键则直接返回已有记录且不落盘 */
     Mutation create(CreateCommand command, Instant now) {
+        // 先核对主从会话存在、不是自派自干、在允许的作用域内，并且不会在活跃委派图里成环
         Session master = requireSession(command.masterSessionId());
         Session worker = requireSession(command.workerSessionId());
         Checks.isTrue(!master.id().equals(worker.id()),
@@ -85,6 +88,7 @@ class SessionDelegationTransitions {
             () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, worker.id(), null,
                 "检测到委派环路，拒绝形成互派死循环：" + master.id() + " -> " + worker.id()));
 
+        // 按规范化目标算 SHA-256 做幂等去重：同主从、同目标已有活跃委派时直接复用原记录
         String normalizedObjective =
             SessionDelegation.truncate(command.objective(), SessionDelegation.MAX_OBJECTIVE_LENGTH);
         String objectiveHash = SessionDelegation.sha256Hex(normalizedObjective);
@@ -94,6 +98,7 @@ class SessionDelegationTransitions {
             return Mutation.unchanged(existing.get());
         }
 
+        // 通过深度与扇出硬上限校验后，补齐工作区/标题/项目兜底值并正式入表
         SessionDelegationGraph.enforceDepthAndFanout(delegations, master.id(), worker.id());
         String resolvedWorkspace = !command.workspace().isEmpty() ? command.workspace()
             : Copies.firstNonBlank(worker.workspace(), master.workspace());
@@ -113,11 +118,14 @@ class SessionDelegationTransitions {
 
     /** 将委派推进为已派发或运行中 */
     Mutation markDispatched(String delegationId, String workerStatus, Instant now) {
+        // 已经进入终态的委派禁止重新派发，防止迟到的派发回调把结果覆写掉
         int index = requireIndex(delegationId);
         SessionDelegation current = delegations.get(index);
         Checks.isTrue(!current.status().terminal(),
             () -> new CoordinationRefusedException(CoordinationRefusedException.CLOSED, current.masterSessionId(),
                 current.id(), "委派已经结束，不能重新派发：" + current.status()));
+
+        // 子会话如果已经跑起来了就直接落成 RUNNING，否则先记为 DISPATCHED
         String cleanStatus =
             SessionDelegation.truncate(Copies.trimmed(workerStatus), SessionDelegation.MAX_WORKER_STATUS_LENGTH);
         SessionDelegationStatus nextStatus =
@@ -134,11 +142,14 @@ class SessionDelegationTransitions {
     /** 同步执行会话最新状态、活动时间与结果摘要；终态不覆写，无变化不落盘 */
     Mutation syncWorkerState(String delegationId, SessionDelegationStatus nextStatus, String workerStatus,
         Instant lastActivityAt, String resultSummary, String errorDetail, Instant now) {
+        // 终态委派直接忽略后续同步，保证完成/取消/失败状态不可逆
         int index = requireIndex(delegationId);
         SessionDelegation current = delegations.get(index);
         if (current.status().terminal()) {
             return Mutation.unchanged(current);
         }
+
+        // 合并入参（传 null 的字段保留旧值）并判断状态、摘要或活动时间是否真有变动
         SessionDelegationStatus resolvedStatus = nextStatus == null ? current.status() : nextStatus;
         String resolvedWorkerStatus = workerStatus == null ? current.lastWorkerStatus()
             : SessionDelegation.truncate(Copies.trimmed(workerStatus), SessionDelegation.MAX_WORKER_STATUS_LENGTH);
@@ -153,6 +164,8 @@ class SessionDelegationTransitions {
         if (!stateChanged && Objects.equals(resolvedActivity, current.lastActivityAt())) {
             return Mutation.unchanged(current);
         }
+
+        // 仅心跳活动时间推进时只落盘不刷事件，避免高频心跳把事件流刷爆
         SessionDelegation updated = current.withSynced(resolvedStatus, resolvedWorkerStatus, resolvedActivity,
             resolvedSummary, resolvedError, now);
         delegations.set(index, updated);
@@ -166,6 +179,7 @@ class SessionDelegationTransitions {
 
     /** 检查运行中状态、催办上限与冷却后尝试记录一次催办 */
     Mutation tryRecordNudge(String delegationId, Duration cooldown, Instant now) {
+        // 必须是 RUNNING 且没超催办次数、没在冷却期内才允许本次催办，不满足静默返回空
         int index = findIndex(delegationId);
         if (index < 0) {
             return Mutation.unchanged(null);
@@ -176,6 +190,8 @@ class SessionDelegationTransitions {
                 SessionDelegationService.DEFAULT_NUDGE_COOLDOWN, now)) {
             return Mutation.unchanged(null);
         }
+
+        // 记下催办次数与时间戳，供看门狗侧发送提示消息
         SessionDelegation updated = current.withNudgeRecorded(now);
         delegations.set(index, updated);
         WorkspaceEventDraft event = updated.toEvent(WorkspaceEventType.DELEGATION_UPDATED,
@@ -185,6 +201,7 @@ class SessionDelegationTransitions {
 
     /** 将持续停滞的活跃委派标记为 STALLED */
     Mutation markStalled(String delegationId, String reason, Instant now) {
+        // 终态不覆写；如果本来就是 STALLED 且错误原因没变也直接幂等跳过
         int index = requireIndex(delegationId);
         SessionDelegation current = delegations.get(index);
         if (current.status().terminal()) {
@@ -195,6 +212,8 @@ class SessionDelegationTransitions {
         if (current.status() == SessionDelegationStatus.STALLED && nextError.equals(current.errorDetail())) {
             return Mutation.unchanged(current);
         }
+
+        // 写回 STALLED 状态并通知工作区事件流
         SessionDelegation updated = current.withStalled(nextError, now);
         delegations.set(index, updated);
         WorkspaceEventDraft event =
@@ -204,6 +223,7 @@ class SessionDelegationTransitions {
 
     /** 检查可重试状态、上限、冷却与重新激活安全性后尝试记录一次自动重试 */
     Mutation tryRecordRetry(String delegationId, Duration cooldown, Instant now) {
+        // 五道护栏全过才放行：可重试态、开了 autoRetry、未达次数上限、冷却已满、重新激活不成环且不超深/扇出
         int index = findIndex(delegationId);
         if (index < 0) {
             return Mutation.unchanged(null);
@@ -215,6 +235,8 @@ class SessionDelegationTransitions {
             || !SessionDelegationGraph.canReactivate(delegations, current)) {
             return Mutation.unchanged(null);
         }
+
+        // 自增重试次数并重置回 DISPATCHED，同时发自动重试事件
         SessionDelegation updated = current.withRetryRecorded(now);
         delegations.set(index, updated);
         WorkspaceEventDraft event = updated.toEvent(WorkspaceEventType.DELEGATION_UPDATED,
@@ -224,12 +246,15 @@ class SessionDelegationTransitions {
 
     /** 取消委派（仅允许主会话调用） */
     Mutation cancel(String callerSessionId, String delegationId, String reason, Instant now) {
+        // 先校验调用方是主会话且委派还没结束，越权或已终态直接拒绝
         int index = requireIndex(delegationId);
         SessionDelegation current = delegations.get(index);
         requireMaster(current, callerSessionId, "只有主会话可以取消委派：");
         Checks.isTrue(!current.status().terminal(),
             () -> new CoordinationRefusedException(CoordinationRefusedException.CLOSED, current.masterSessionId(),
                 current.id(), "委派已经结束：" + current.status()));
+
+        // 记录取消原因、落终态并发出取消事件
         String cleanReason = SessionDelegation.truncate(Copies.trimmed(reason), SessionDelegation.MAX_ERROR_LENGTH);
         String nextError = cleanReason.isEmpty() ? current.errorDetail() : cleanReason;
         SessionDelegation updated = current.withCancelled(nextError, now);
@@ -269,11 +294,13 @@ class SessionDelegationTransitions {
         return List.copyOf(delegations);
     }
 
+    /** 按委派 ID 查找单条委派记录，未找到返回 empty */
     Optional<SessionDelegation> find(String delegationId) {
         int index = findIndex(delegationId);
         return index < 0 ? Optional.empty() : Optional.of(delegations.get(index));
     }
 
+    /** 按委派 ID 在内存列表中查找下标，未找到返回 -1 */
     private int findIndex(String delegationId) {
         if (delegationId == null || delegationId.isBlank()) {
             return -1;
@@ -286,6 +313,7 @@ class SessionDelegationTransitions {
         return -1;
     }
 
+    /** 按委派 ID 查找下标，不存在直接抛 NOT_FOUND 拒绝异常 */
     private int requireIndex(String delegationId) {
         int index = findIndex(delegationId);
         Checks.isTrue(index >= 0, () -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null,
@@ -293,18 +321,21 @@ class SessionDelegationTransitions {
         return index;
     }
 
+    /** 查找必填会话，不存在时抛 NOT_FOUND 拒绝异常 */
     private Session requireSession(String sessionId) {
         return sessions.find(sessionId)
             .orElseThrow(() -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null,
                 "没有这个会话：" + sessionId));
     }
 
+    /** 校验主从会话共享协调范围，越界抛 OUT_OF_SCOPE */
     private void requireSharedScope(Session master, Session worker) {
         Checks.isTrue(scopes.resolve(master).sharesCoordinationWith(scopes.resolve(worker)),
             () -> new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, worker.id(), null,
                 "目标会话不在主会话的协调范围内：" + worker.id()));
     }
 
+    /** 校验操作者确为该委派的主会话，否则抛 DENIED */
     private static void requireMaster(SessionDelegation current, String callerSessionId, String messagePrefix) {
         Checks.isTrue(current.masterSessionId().equals(callerSessionId),
             () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, current.masterSessionId(),

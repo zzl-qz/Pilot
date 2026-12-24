@@ -29,6 +29,7 @@ public class RustSymbolExtractor implements LanguageSymbolExtractor {
         private final String targetType; // impl 块归属的目标类型名
         private final int endLine; // impl 作用域结束行号（1-based）
 
+        /** 记录 impl 块对应的目标类型与结束行 */
         ImplScope(String targetType, int endLine) {
             this.targetType = targetType;
             this.endLine = endLine;
@@ -40,13 +41,16 @@ public class RustSymbolExtractor implements LanguageSymbolExtractor {
         return "rs".equals(FileNames.extension(filePath));
     }
 
+    /** 剥离注释和字符串后逐行扫描 Rust 源码，提取类型、impl 作用域内方法和测试函数 */
     @Override
     public List<SymbolEntry> extractSymbols(String relativePath, List<String> lines) {
         List<String> masked = BraceBlockSupport.stripCommentsAndStrings(lines, "rs");
         List<SymbolEntry> symbols = new ArrayList<>();
         Deque<ImplScope> scopes = new ArrayDeque<>();
         boolean pendingTest = false;
+
         for (int i = 0; i < lines.size(); i++) {
+            // 先弹掉已经走完的 impl 作用域，避免后面顶层 fn 被误挂到上一个 impl 类型里
             while (!scopes.isEmpty() && i + 1 > scopes.peek().getEndLine()) {
                 scopes.pop();
             }
@@ -54,12 +58,16 @@ public class RustSymbolExtractor implements LanguageSymbolExtractor {
             if (maskedLine.length() > MAX_SIGNATURE_LINE_LENGTH) {
                 continue;
             }
+
+            // 记下 #[test] / #[tokio::test] 属性，紧随其后的 fn 会被标成 TEST
             String trimmed = maskedLine.strip();
             if (trimmed.startsWith("#[test]") || trimmed.startsWith("#[tokio::test")
                     || trimmed.startsWith("#[async_std::test")) {
                 pendingTest = true;
                 continue;
             }
+
+            // 依次尝试匹配类型定义、impl 作用域入口和 fn 函数/方法
             String rawTrimmed = lines.get(i).strip();
             Matcher typeMatch = TYPE_PATTERN.matcher(maskedLine);
             if (typeMatch.find()) {
@@ -76,6 +84,8 @@ public class RustSymbolExtractor implements LanguageSymbolExtractor {
                 pendingTest = false;
                 continue;
             }
+
+            // 命中 fn 时按是否在 impl 块内区分方法与顶层函数，并用完即清 pendingTest
             Matcher fnMatch = FN_PATTERN.matcher(maskedLine);
             if (!fnMatch.find()) continue;
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, i);
@@ -89,6 +99,7 @@ public class RustSymbolExtractor implements LanguageSymbolExtractor {
         return symbols;
     }
 
+    /** 把 Rust 的 struct/enum/trait/type/mod 关键字映射到统一符号种类 */
     private static SymbolKind mapKind(String keyword) {
         return switch (keyword) {
             case "enum" -> SymbolKind.ENUM;
@@ -98,6 +109,7 @@ public class RustSymbolExtractor implements LanguageSymbolExtractor {
         };
     }
 
+    /** 去掉 Rust 路径限定前缀（如 crate::foo::Bar 只留 Bar） */
     private static String stripPathPrefix(String rawType) {
         int sep = rawType.lastIndexOf("::");
         return sep >= 0 && sep + 2 < rawType.length() ? rawType.substring(sep + 2) : rawType;

@@ -15,6 +15,7 @@ public record CoordinationClaim(String id, String projectId, String sessionId, S
 
     private static final String SEPARATOR = "/"; // 统一路径比较分隔符
 
+    /** 校验占用核心字段非空，保证每条路径锁都有明确归属与过期时间 */
     public CoordinationClaim {
         Checks.isNotBlank(id, "id 不能为空");
         Checks.isNotBlank(sessionId, "sessionId 不能为空");
@@ -60,6 +61,7 @@ public record CoordinationClaim(String id, String projectId, String sessionId, S
         return childKey.equals(parentKey) || childKey.startsWith(parentKey + SEPARATOR);
     }
 
+    /** 把路径归一化成可比较的目录键，遇到非法路径字符串时退回原串比对 */
     private static String key(String path, boolean caseInsensitive) {
         try {
             return ProjectCoordinationScope.directoryKey(ProjectCoordinationScope.canonical(Path.of(path)),

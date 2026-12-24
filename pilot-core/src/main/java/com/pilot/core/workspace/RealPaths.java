@@ -43,12 +43,14 @@ public final class RealPaths {
      * nested 为 true 时剔除与任意已有根重叠的子目录；为 false 时仅跳过与主根重叠的子目录。
      */
     public static List<Path> visible(Path primary, List<Path> candidates, boolean nested) {
+        // 主工作区永远排第一位
         List<Path> visible = new ArrayList<>();
         visible.add(primary);
         if (candidates == null) {
             return List.copyOf(visible);
         }
 
+        // 逐个解析候选目录的真实路径，丢掉不存在的，以及已被主根或已有根目录覆盖的重复子目录
         for (Path candidate : candidates) {
             Path real = candidate == null ? null : directory(candidate);
             if (real == null) {

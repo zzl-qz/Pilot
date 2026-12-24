@@ -27,12 +27,14 @@ public class TreeSitterSymbolExtractor implements LanguageSymbolExtractor {
         private final List<SymbolEntry> symbols; // 解析出的符号定义列表
         private final Set<String> identifiers; // 去注释与去字符串后的标识符集合
 
+        /** 封装一次原生 AST 解析产出的符号列表与标识符集合 */
         AstParseBundle(List<SymbolEntry> symbols, Set<String> identifiers) {
             this.symbols = symbols;
             this.identifiers = identifiers;
         }
     }
 
+    /** 仅当原生库加载成功且扩展名在支持列表内时接管解析，否则交给内置提取器兜底 */
     @Override
     public boolean canExtractFile(Path filePath) {
         if (filePath == null || !PilotNativeLibrary.isAvailable()) {
@@ -41,6 +43,7 @@ public class TreeSitterSymbolExtractor implements LanguageSymbolExtractor {
         return SUPPORTED_EXTENSIONS.contains(FileNames.extension(filePath));
     }
 
+    /** 通过 FFM 调用 Rust tree-sitter 提取真 AST 符号列表（不顺带提取标识符） */
     @Override
     public List<SymbolEntry> extractSymbols(String relativePath, List<String> lines) {
         if (lines == null || lines.isEmpty()) {
@@ -62,6 +65,7 @@ public class TreeSitterSymbolExtractor implements LanguageSymbolExtractor {
                 .map(res -> new AstParseBundle(toSymbolEntries(relativePath, res.symbols()), res.identifiers()));
     }
 
+    /** 把原生桥返回的原始 SymbolInfo 转换成索引层统一的 SymbolEntry 列表 */
     static List<SymbolEntry> toSymbolEntries(String relativePath, List<PilotNativeAst.SymbolInfo> raw) {
         List<SymbolEntry> out = new ArrayList<>(raw.size());
         for (PilotNativeAst.SymbolInfo info : raw) {
@@ -72,10 +76,13 @@ public class TreeSitterSymbolExtractor implements LanguageSymbolExtractor {
         return List.copyOf(out);
     }
 
+    /** 把 Rust 侧返回的多语言符号种类字符串归一映射到 Java 枚举 */
     private static SymbolKind mapKind(String raw) {
         if (raw == null) {
             return SymbolKind.FUNCTION;
         }
+
+        // 把 struct/mod/selector 等归入 CLASS，trait 归入 INTERFACE，未识别类型默认按函数处理
         return switch (raw.toUpperCase(Locale.ROOT)) {
             case "CLASS", "STRUCT", "MOD", "SELECTOR" -> SymbolKind.CLASS;
             case "INTERFACE", "TRAIT" -> SymbolKind.INTERFACE;

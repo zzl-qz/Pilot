@@ -11,6 +11,7 @@ import com.pilot.kit.util.Copies;
 public record CoordinationHandoff(String id, String projectId, String fromSessionId, String toSessionId, String taskId,
     String summary, CoordinationHandoffStatus status, Instant createdAt, Instant updatedAt, Instant expiresAt) {
 
+    /** 校验交接双方与时间字段非空，未填 updatedAt 时默认对齐创建时间 */
     public CoordinationHandoff {
         Checks.isNotBlank(id, "id 不能为空");
         Checks.isTrue(
@@ -24,6 +25,7 @@ public record CoordinationHandoff(String id, String projectId, String fromSessio
         Checks.isNotNull(expiresAt, "expiresAt 不能为空");
     }
 
+    /** 推进交接状态并刷新更新时间，返回新不可变副本 */
     public CoordinationHandoff withStatus(CoordinationHandoffStatus next, Instant at) {
         return new CoordinationHandoff(id, projectId, fromSessionId, toSessionId, taskId, summary, next, createdAt, at,
             expiresAt);

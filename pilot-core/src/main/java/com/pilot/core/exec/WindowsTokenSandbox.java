@@ -20,10 +20,10 @@ import java.util.concurrent.TimeUnit;
  */
 final class WindowsTokenSandbox {
 
-    private static final String RUNNER_NAME = "pilot-sandbox.exe";
-    private static final int MAX_CACHED_KEYS = 256;
-    private static final int PREPARE_LOCK_STRIPES = 64;
-    private static final long PREPARE_TIMEOUT_SECONDS = 180L;
+    private static final String RUNNER_NAME = "pilot-sandbox.exe"; // Windows 受限令牌运行器文件名
+    private static final int MAX_CACHED_KEYS = 256; // 各进程内缓存的最大条目数，防无限增长
+    private static final int PREPARE_LOCK_STRIPES = 64; // 工作区 ACL 预授权的分段锁槽数
+    private static final long PREPARE_TIMEOUT_SECONDS = 180L; // 首次铺大仓库 NTFS ACL 的超时秒数
 
     private static final ConcurrentHashMap<String, Integer> PROBE_RESULTS = new ConcurrentHashMap<>(); // 运行器探活退出码缓存
     private static final Set<String> SMOKE_SUCCESSES = ConcurrentHashMap.newKeySet(); // 冒烟通过的运行器指纹
@@ -34,17 +34,17 @@ final class WindowsTokenSandbox {
     private WindowsTokenSandbox() {
     }
 
+    /** 只要定位到 pilot-sandbox.exe 即视为具备 Windows 沙箱能力 */
     static boolean isAvailable() {
         return runner() != null;
     }
 
+    /** 仅在 Windows 宿主机且运行器存在时返回 true */
     static boolean runnerPresent() {
         return HostOs.isWindows() && runner() != null;
     }
 
-    /**
-     * 只认显式配置：自动发现运行器不隐式打开默认关闭的沙箱，仍由界面开关决定
-     */
+    /** 只认显式配置：自动发现运行器不隐式打开默认关闭的沙箱，仍由界面开关决定 */
     static boolean hasRunnerConfigured() {
         String prop = System.getProperty("pilot.windows.sandbox.runner");
         if (prop != null && !prop.isBlank()) {
@@ -54,6 +54,7 @@ final class WindowsTokenSandbox {
         return env != null && !env.isBlank();
     }
 
+    /** 返回面向状态面板的一句话可用性摘要（区分缺失、冒烟失败与就绪） */
     static String summary() {
         Path runner = runner();
         if (runner == null) {
@@ -65,10 +66,7 @@ final class WindowsTokenSandbox {
         return "Windows 受限令牌运行器就绪";
     }
 
-    /**
-     * 在正式启动命令前单独执行一次幂等的工作区与缓存 NTFS 权限授权（--prepare），
-     * 避免大工作区首次铺 ACL 消耗命令自身的执行超时；同一 JVM 对同一配置只准备一次。
-     */
+    /** 正式启动命令前幂等执行一次 NTFS 权限预授权（--prepare），避免大工作区首次铺 ACL 吃掉命令超时 */
     static String prepareWorkspace(Path workspace, List<Path> extraWritable, SandboxMode mode) {
         if (!HostOs.isWindows() || mode != SandboxMode.WORKSPACE_WRITE
                 || !"true".equalsIgnoreCase(System.getProperty("pilot.windows.sandbox.smoke", "true"))) {
@@ -78,6 +76,8 @@ final class WindowsTokenSandbox {
         if (runner == null || !Files.isRegularFile(runner)) {
             return null;
         }
+
+        // 组装完整的可写/拒绝集合并拼出缓存键；同配置在分段锁内双重检查只跑一次
         Path root = OsSandboxPolicy.real(workspace);
         List<Path> writable = OsSandboxPolicy.writableRoots(root, OsSandbox.Family.WINDOWS, extraWritable);
         List<Path> writeRoots = writeRoots(writable, root);
@@ -97,9 +97,7 @@ final class WindowsTokenSandbox {
         }
     }
 
-    /**
-     * 按 fail-closed 原则组装 Windows 受限令牌启动命令；运行器缺失、建牌失败或冒烟失败均拒绝裸跑
-     */
+    /** 按 fail-closed 原则组装 Windows 受限令牌启动命令；运行器缺失、建牌失败或冒烟失败均拒绝裸跑 */
     static OsSandbox.Launch wrap(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
             boolean readOnly, Path workdir) {
         Path runner = runner();
@@ -150,9 +148,7 @@ final class WindowsTokenSandbox {
         return new OsSandbox.Launch(List.copyOf(argv), "隔离：Windows 受限令牌（" + modeText + "）", true);
     }
 
-    /**
-     * 过滤交给运行器做 --write 的目录：排除工作区自身、系统临时目录根与尚不存在的缓存目录
-     */
+    /** 过滤交给运行器做 --write 的目录：排除工作区自身、系统临时目录根与尚不存在的缓存目录 */
     static List<Path> writeRoots(List<Path> writable, Path workspace) {
         Path systemTemp = OsSandboxPolicy.real(Path.of(System.getProperty("java.io.tmpdir", "/tmp")));
         List<Path> roots = new ArrayList<>();
@@ -167,10 +163,9 @@ final class WindowsTokenSandbox {
         return roots;
     }
 
-    /**
-     * 定位 pilot-sandbox.exe：显式系统属性/环境变量优先，其次按产品目录约定自动发现
-     */
+    /** 定位 pilot-sandbox.exe：显式系统属性/环境变量优先，其次按产品目录约定自动发现 */
     static Path runner() {
+        // 1. 优先采用显式配置的运行器绝对路径
         String configured = System.getProperty("pilot.windows.sandbox.runner", "");
         if (configured.isBlank()) {
             configured = System.getenv("PILOT_WINDOWS_SANDBOX_RUNNER");
@@ -178,6 +173,8 @@ final class WindowsTokenSandbox {
         if (configured != null && !configured.isBlank()) {
             return Path.of(configured);
         }
+
+        // 2. 允许自动发现时按数据目录、安装包旁 bin、仓库根 .pilot/bin 顺序查找
         if (!autodiscoverEnabled()) {
             return null;
         }
@@ -189,6 +186,7 @@ final class WindowsTokenSandbox {
         return null;
     }
 
+    /** 把运行器指纹、工作区、临时目录与全部读写拒绝路径拼成预授权去重键 */
     private static String buildPrepareKey(Path runner, Path root, Path temp, List<Path> writeRoots, List<Path> locked) {
         StringBuilder keyBuilder = new StringBuilder(runnerFingerprint(runner))
                 .append('\0').append(root)
@@ -204,6 +202,7 @@ final class WindowsTokenSandbox {
         return keyBuilder.toString();
     }
 
+    /** 实际拉起 pilot-sandbox.exe --prepare 铺设 NTFS ACL，老版本不支持 --prepare 时平滑放行 */
     private static String executePrepare(Path runner, Path root, Path temp, List<Path> writeRoots, List<Path> locked,
             String key) {
         List<String> argv = new ArrayList<>();
@@ -264,11 +263,13 @@ final class WindowsTokenSandbox {
         }
     }
 
+    /** 是否允许自动发现内置运行器（单测中可显式关闭以验证缺运行器的 fail-closed 行为） */
     private static boolean autodiscoverEnabled() {
         String property = System.getProperty("pilot.windows.sandbox.autodiscover");
         return property == null || !"false".equalsIgnoreCase(property.strip());
     }
 
+    /** 往启动参数追加额外的 --write 缓存目录和已存在的 --deny 只读锁路径 */
     private static void appendWritableAndDenyArgs(List<String> argv, List<Path> writable, Path workspace,
             List<Path> locked) {
         for (Path root : writeRoots(writable, workspace)) {
@@ -282,6 +283,7 @@ final class WindowsTokenSandbox {
         }
     }
 
+    /** 枚举 pilot-sandbox.exe 的自动发现候选路径（数据目录、发行包旁 bin、开发期仓库根 .pilot/bin） */
     private static List<Path> runnerCandidates() {
         List<Path> candidates = new ArrayList<>();
         Path data = OsSandboxPolicy.dataDirectory();
@@ -300,6 +302,7 @@ final class WindowsTokenSandbox {
         return candidates;
     }
 
+    /** 按运行器指纹缓存 --probe 退出码，避免每次执行命令都重复拉起探活进程 */
     private static int probe(Path runner) throws IOException {
         String key = runnerFingerprint(runner);
         Integer cached = PROBE_RESULTS.get(key);
@@ -311,6 +314,7 @@ final class WindowsTokenSandbox {
         return status;
     }
 
+    /** 限时 5 秒运行 pilot-sandbox.exe --probe 确认能否成功构造受限令牌 */
     private static int runProbe(Path runner) throws IOException {
         Process process = new ProcessBuilder(runner.toString(), "--probe").redirectErrorStream(true).start();
         try {
@@ -326,13 +330,12 @@ final class WindowsTokenSandbox {
         return process.exitValue();
     }
 
-    /**
-     * 实测一次 git 冒烟以暴露 NUL 权限等受限令牌环境不兼容问题，并按运行器指纹缓存结果
-     */
+    /** 实测一次 git 冒烟以暴露 NUL 权限等受限令牌环境不兼容问题，并按运行器指纹缓存结果 */
     private static boolean smokePassed(Path runner) {
         if (!"true".equalsIgnoreCase(System.getProperty("pilot.windows.sandbox.smoke", "true"))) {
             return true;
         }
+        // 先查进程内指纹缓存，避免每条命令都白跑一次 15 秒上限的冒烟
         String key = runnerFingerprint(runner);
         if (SMOKE_SUCCESSES.contains(key)) {
             return true;
@@ -348,6 +351,7 @@ final class WindowsTokenSandbox {
         return false;
     }
 
+    /** 在系统临时目录起两个干净目录跑一次 `git --version` 实测受限令牌可用性，结束自动删目录 */
     private static boolean runSmoke(Path runner) {
         Path dir = null;
         Path temp = null;
@@ -381,6 +385,7 @@ final class WindowsTokenSandbox {
         }
     }
 
+    /** 用路径 + 修改时间 + 文件大小生成运行器指纹，替换重编 exe 后缓存自动失效 */
     private static String runnerFingerprint(Path runner) {
         try {
             Path normalized = runner.toAbsolutePath().normalize();
@@ -390,6 +395,7 @@ final class WindowsTokenSandbox {
         }
     }
 
+    /** 初始化固定大小的分段锁数组，避免不同工作区预授权互相阻塞 */
     private static Object[] createLockPool(int count) {
         Object[] stripes = new Object[count];
         for (int i = 0; i < count; i++) {
@@ -398,6 +404,7 @@ final class WindowsTokenSandbox {
         return stripes;
     }
 
+    /** 往有界缓存集写入键，满额时直接清空重置防止长期运行内存泄漏 */
     private static void rememberBounded(Set<String> cache, String key) {
         if (cache.size() >= MAX_CACHED_KEYS && !cache.contains(key)) {
             cache.clear();

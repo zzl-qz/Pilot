@@ -38,6 +38,7 @@ final class ProjectTestFileScanner {
     private ProjectTestFileScanner() {
     }
 
+    /** 检查 Cargo.toml 是否声明了 [workspace] 段，用于区分多 crate 工作空间根 */
     static boolean hasCargoWorkspaceSection(Path cargoToml) {
         if (!Files.isRegularFile(cargoToml)) return false;
         try {
@@ -50,6 +51,7 @@ final class ProjectTestFileScanner {
         }
     }
 
+    /** 扫描目录下是否存在 pytest 惯例命名的 Python 测试文件（test_*.py / *_test.py） */
     static boolean hasPythonTestFiles(Path root) {
         return hasMatchingFiles(root, path -> {
             String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
@@ -57,12 +59,14 @@ final class ProjectTestFileScanner {
         });
     }
 
+    /** 判断文件是否符合前端/Node 测试命名惯例（.test. / .spec. / __tests__） */
     static boolean isNodeTestFile(Path path) {
         String norm = path.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
         String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
         return name.contains(".test.") || name.contains(".spec.") || norm.contains("/__tests__/");
     }
 
+    /** 判断文件是否位于 /src/test/ 下且后缀符合 Java/Kotlin/Spock 单测惯例 */
     static boolean isJvmTestFile(Path path) {
         String norm = path.toString().replace('\\', '/');
         String name = path.getFileName().toString();
@@ -71,11 +75,13 @@ final class ProjectTestFileScanner {
                 || name.endsWith("Test.kt") || name.endsWith("Tests.kt") || name.endsWith("Spec.groovy"));
     }
 
+    /** 判断文件是否为 Rust 集成测试目录 tests/ 下的 .rs 文件 */
     static boolean isRustTestFile(Path path) {
         String norm = path.toString().replace('\\', '/');
         return norm.contains("/tests/") && norm.endsWith(".rs");
     }
 
+    /** 检查根目录直属文件里是否包含 .csproj / .sln / .fsproj 工程清单 */
     static boolean hasDotnetProject(Path root) {
         try (Stream<Path> children = Files.list(root)) {
             return children.filter(Files::isRegularFile).anyMatch(path -> {
@@ -88,11 +94,13 @@ final class ProjectTestFileScanner {
         }
     }
 
+    /** 判断文件是否为常见的 C# 测试类名（*Test.cs / *Tests.cs / *Spec.cs） */
     static boolean isDotnetTestFile(Path path) {
         String name = path.getFileName().toString();
         return name.endsWith("Tests.cs") || name.endsWith("Test.cs") || name.endsWith("Spec.cs");
     }
 
+    /** 检查 Rust 项目源码中是否写有内联单元测试（#[test] 或 #[cfg(test)]） */
     static boolean hasInlineRustTests(Path root, boolean workspace) {
         if (hasInlineRustTestsInSrc(root.resolve("src"))) return true;
         if (!workspace) return false;
@@ -100,6 +108,7 @@ final class ProjectTestFileScanner {
                 && (fileContains(path, "#[test]") || fileContains(path, "#[cfg(test)]")));
     }
 
+    /** 浅层扫描 src/ 下的 .rs 文件，快速定位单 crate 内联单元测试 */
     private static boolean hasInlineRustTestsInSrc(Path srcDir) {
         if (!Files.isDirectory(srcDir)) return false;
         try (Stream<Path> walk = Files.walk(srcDir, 4)) {
@@ -111,13 +120,16 @@ final class ProjectTestFileScanner {
         }
     }
 
+    /** 有界深度遍历目录树，跳过构建/依赖缓存目录，命中第一个满足条件的测试文件立即提前终止 */
     static boolean hasMatchingFiles(Path root, Predicate<Path> matcher) {
         if (root == null || !Files.isDirectory(root)) {
             return false;
         }
         boolean[] found = {false};
         try {
+            // 显式跳过 node_modules/target/.git 等目录并限制最大深度，防止大仓扫爆
             Files.walkFileTree(root, Set.of(), MAX_SCAN_DEPTH, new SimpleFileVisitor<Path>() {
+                /** 进入子目录前跳过构建和缓存目录，保留根目录本身 */
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                     if (!dir.equals(root) && IGNORED_DIRS.contains(dir.getFileName().toString())) {
@@ -126,6 +138,7 @@ final class ProjectTestFileScanner {
                     return FileVisitResult.CONTINUE;
                 }
 
+                /** 只要找到一个匹配文件就立刻 TERMINATE，避免白扫剩余子树 */
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     if (matcher.test(file)) {
@@ -135,6 +148,7 @@ final class ProjectTestFileScanner {
                     return FileVisitResult.CONTINUE;
                 }
 
+                /** 遇到无权限或瞬断文件直接跳过，不拖垮整次探测 */
                 @Override
                 public FileVisitResult visitFileFailed(Path file, IOException exc) {
                     return FileVisitResult.CONTINUE;
@@ -161,15 +175,19 @@ final class ProjectTestFileScanner {
         return List.copyOf(commands);
     }
 
+    /** 读取 package.json 的 scripts 表，筛出名字命中改动域关键词且被归类为测试的域脚本 */
     @SuppressWarnings("unchecked")
     private static void collectPackageDomainScripts(Path projectDir, String runner, Set<String> keywords,
             Set<String> commands) {
         Path manifest = projectDir.resolve("package.json");
         if (!Files.isRegularFile(manifest)) return;
         try {
+            // 解析 scripts 字段并按名字排序保证推荐命令顺序确定
             Map<String, Object> root =
                     Jsons.mapper().readValue(Files.readString(manifest, StandardCharsets.UTF_8), Map.class);
             if (root == null || !(root.get("scripts") instanceof Map<?, ?> scripts)) return;
+
+            // 只保留命中域关键词且被 VerificationCheck 认可为 TEST 类的脚本，挡掉纯构建/启动命令
             scripts.keySet().stream().map(String::valueOf).sorted()
                     .filter(name -> matchesDomainScript(name, keywords))
                     .map(name -> runner + " run " + name)
@@ -180,6 +198,7 @@ final class ProjectTestFileScanner {
         }
     }
 
+    /** 扫描 scripts/ 目录下与改动域关键词匹配的 check-* / verify-* 检查脚本 */
     private static void collectDirCheckScripts(Path projectDir, Set<String> keywords, Set<String> commands) {
         Path scriptsDir = projectDir.resolve("scripts");
         if (!Files.isDirectory(scriptsDir)) return;
@@ -193,6 +212,7 @@ final class ProjectTestFileScanner {
         }
     }
 
+    /** 判断 scripts/ 下的单个文件名是否为匹配域关键词的可执行检查脚本 */
     private static boolean isMatchingCheckScript(String name, Set<String> keywords, Path projectDir) {
         String lower = name.toLowerCase(Locale.ROOT);
         return (lower.startsWith("check-") || lower.startsWith("verify-"))
@@ -201,6 +221,7 @@ final class ProjectTestFileScanner {
                 && VerificationCheck.classifyCommand("node scripts/" + name, projectDir) == VerificationCheck.Kind.TEST;
     }
 
+    /** 安全读取 UTF-8 文件判断内容是否包含指定标记串，读失败返回 false */
     static boolean fileContains(Path file, String needle) {
         if (!Files.isRegularFile(file)) {
             return false;
@@ -213,6 +234,7 @@ final class ProjectTestFileScanner {
         }
     }
 
+    /** 从改动文件路径中切出去掉后缀和通用目录停用词后的业务域关键词集合 */
     private static Set<String> extractDomainKeywords(Collection<String> changedFiles) {
         Set<String> keywords = new LinkedHashSet<>();
         for (String raw : changedFiles) {
@@ -225,12 +247,14 @@ final class ProjectTestFileScanner {
         return keywords;
     }
 
+    /** 按路径与命名分隔符拆词，只收长度 >= 3 且不在停用词表里的有效域词 */
     private static void addDomainTokens(String noExt, Set<String> keywords) {
         for (String part : noExt.split("[/_.-]+")) {
             if (part.length() >= 3 && !DOMAIN_STOP_WORDS.contains(part)) keywords.add(part);
         }
     }
 
+    /** 判断 package.json 脚本名是否以 check:/test:/verify: 开头且后缀命中域关键词 */
     private static boolean matchesDomainScript(String scriptName, Set<String> keywords) {
         String lower = scriptName.toLowerCase(Locale.ROOT);
         if (!(lower.startsWith("check:") || lower.startsWith("test:") || lower.startsWith("verify:"))) {
@@ -240,6 +264,7 @@ final class ProjectTestFileScanner {
         return matchesAnyKeyword(suffix, keywords);
     }
 
+    /** 按分隔符拆开脚本后缀，只要有一个有效分段落在改动域关键词里就判命中 */
     private static boolean matchesAnyKeyword(String text, Set<String> keywords) {
         for (String part : text.split("[:_.-]+")) {
             if (part.length() >= 3 && keywords.contains(part)) {

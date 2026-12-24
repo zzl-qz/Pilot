@@ -76,8 +76,10 @@ final class ReuseScan {
         return ReuseTextSupport.maskStringLiterals(line);
     }
 
+    /** 按指定窗口大小和比对模式（原文/骨架）查找本次新增引入的重复代码块，命中返回预览片段 */
     private static String copied(List<String> beforeLines, List<String> afterLines, boolean[] added,
             List<String> siblings, int window, boolean structural, int times) {
+        // 1. 分别统计旧文件、新文件、含新增行的窗口以及兄弟文件组成的语料库出现次数
         Map<String, Integer> before = windows(beforeLines, structural, window);
         Map<String, String> samples = new HashMap<>();
         Map<String, Integer> after = countsOf(afterLines, null, structural, window, null);
@@ -88,6 +90,8 @@ final class ReuseScan {
                 add(corpus, windows(ReuseTextSupport.meaningful(sibling), structural, window));
             }
         }
+
+        // 2. 只针对本次数量净增的窗口判定重复：长窗口撞已有实现或同文件出现两次即报，短窗口需累计达 times 次
         for (Map.Entry<String, Integer> entry : fresh.entrySet()) {
             String key = entry.getKey();
             int afterCount = after.getOrDefault(key, 0);
@@ -107,7 +111,9 @@ final class ReuseScan {
         return null;
     }
 
+    /** 找出本次新增出现次数达到 LINE_TIMES 且非平凡的单条重复语句 */
     private static String repeatedLine(List<String> beforeLines, List<String> afterLines) {
+        // 1. 用改动前的有效行建多重集计数，抵消掉原本就存在的旧语句
         Map<String, Integer> existing = new HashMap<>();
         for (String line : beforeLines) {
             existing.merge(line, 1, Integer::sum);
@@ -123,6 +129,8 @@ final class ReuseScan {
                 added.merge(line, 1, Integer::sum);
             }
         }
+
+        // 2. 返回第一条新增频次达标的截断预览文本
         for (Map.Entry<String, Integer> entry : added.entrySet()) {
             if (entry.getValue() >= LINE_TIMES) {
                 String text = entry.getKey();
@@ -136,12 +144,14 @@ final class ReuseScan {
         return countsOf(lines, null, structural, window, null);
     }
 
+    /** 把右侧窗口频次表合并累加到左侧语料表 */
     private static void add(Map<String, Integer> into, Map<String, Integer> more) {
         for (Map.Entry<String, Integer> entry : more.entrySet()) {
             into.merge(entry.getKey(), entry.getValue(), Integer::sum);
         }
     }
 
+    /** 滑动扫描互不重叠的连续代码窗口并统计键频次（按需过滤新增行数、逻辑行密度与最小文本长度） */
     private static Map<String, Integer> countsOf(List<String> lines, boolean[] added, boolean structural, int window,
             Map<String, String> samples) {
         Map<String, Integer> counts = new HashMap<>();
@@ -179,6 +189,7 @@ final class ReuseScan {
         return counts;
     }
 
+    /** 统计当前窗口内被标记为本次新增的行数 */
     private static int addedInWindow(boolean[] added, int start, int window) {
         int count = 0;
         for (int i = start; i < start + window; i++) {
@@ -189,6 +200,7 @@ final class ReuseScan {
         return count;
     }
 
+    /** 挑出窗口里第一条有意义的代码行做截断预览，便于模型定位重复点 */
     private static String preview(List<String> lines, int start, int window) {
         for (int i = start; i < start + window; i++) {
             String text = lines.get(i).strip();
@@ -200,6 +212,7 @@ final class ReuseScan {
         return first.length() > PREVIEW_CHARS ? first.substring(0, PREVIEW_CHARS) + "…" : first;
     }
 
+    /** 判断窗口内是否全由花括号或平凡 return 等样板行构成 */
     private static boolean allTrivial(List<String> lines, int start, int window) {
         for (int i = start; i < start + window; i++) {
             if (!ReuseTextSupport.trivial(lines.get(i))) {
@@ -209,8 +222,10 @@ final class ReuseScan {
         return true;
     }
 
+    /** 统计窗口内真正包含控制流或函数调用的业务语句行，排除纯方法签名和简单 this.x 赋值 */
     private static int logic(List<String> lines, int start, int window) {
         int count = 0;
+        // 只有带调用或分支循环的语句才算逻辑行，防止数据类构造器/getter 被换名复制误报
         for (int i = start; i < start + window; i++) {
             String line = lines.get(i).strip();
             if (ReuseTextSupport.trivial(line) || METHOD_DECLARATION.matcher(line).matches()
@@ -226,6 +241,7 @@ final class ReuseScan {
         return count;
     }
 
+    /** 把窗口内各行拼成比对键（结构模式取脱敏骨架，原样模式取去首尾空白原行） */
     private static String key(List<String> lines, int start, boolean structural, int window) {
         StringBuilder out = new StringBuilder();
         for (int i = start; i < start + window; i++) {

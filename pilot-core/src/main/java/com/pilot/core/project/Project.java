@@ -23,6 +23,7 @@ public record Project(String id, String name, List<String> folders, String baseC
         this(id, name, folders, baseCommit, createdAt, updatedAt, null, null);
     }
 
+    /** 紧凑构造校验：兜底必填字段，规整目录列表并把空白权限模式折成 null 表示继承全局 */
     public Project {
         Checks.isNotBlank(id, "id 不能为空");
         name = Checks.isNotBlank(name, "name 不能为空");
@@ -70,6 +71,8 @@ public record Project(String id, String name, List<String> folders, String baseC
         if (folders == null || folders.isEmpty()) {
             return List.of();
         }
+
+        // 用 LinkedHashSet 保序去重，确保首个目录始终是用户指定的主工作区
         LinkedHashSet<String> unique = new LinkedHashSet<>();
         for (String folder : folders) {
             if (folder == null) {

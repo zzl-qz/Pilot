@@ -18,6 +18,7 @@ final class CoordinationDiagnostics {
     private CoordinationDiagnostics() {
     }
 
+    /** 根据当前会话状态与未关闭请求/交接构建等待图，统一排查互等死锁和停滞依赖 */
     static List<CoordinationAlert> analyze(List<CoordinationSessionView> sessions, List<CoordinationRequest> requests,
         List<CoordinationHandoff> handoffs) {
         Map<String, CoordinationSessionView> byId = new LinkedHashMap<>();
@@ -39,12 +40,14 @@ final class CoordinationDiagnostics {
         }
         if (waitFor.isEmpty()) return List.of();
 
+        // 先找互相等待构成的闭环死锁，再查单向等待的下游会话是否已卡死或异常终止
         List<CoordinationAlert> alerts = new ArrayList<>();
         detectDeadlocks(waitFor, alerts);
         detectStalledDependencies(waitFor, byId, alerts);
         return List.copyOf(alerts);
     }
 
+    /** 按节点字典序启动 DFS 找所有等待环路，保证告警顺序确定且不重复 */
     private static void detectDeadlocks(Map<String, Set<String>> waitFor, List<CoordinationAlert> alerts) {
         Set<String> seenSignatures = new LinkedHashSet<>();
         List<String> nodes = new ArrayList<>(waitFor.keySet());
@@ -56,6 +59,7 @@ final class CoordinationDiagnostics {
         }
     }
 
+    /** 深度优先追踪等待链，回到起点且长度至少为 2 时记为一条互等死锁环路 */
     private static void dfs(String origin, String current, Map<String, Set<String>> waitFor, List<String> path,
         Set<String> inPath, Set<String> seenSignatures, List<CoordinationAlert> alerts) {
         for (String next : waitFor.getOrDefault(current, Set.of())) {
@@ -71,6 +75,7 @@ final class CoordinationDiagnostics {
         }
     }
 
+    /** 对命中环路做规范化去重后生成死锁告警 */
     private static void recordDeadlockCycle(List<String> path, Set<String> seenSignatures,
         List<CoordinationAlert> alerts) {
         List<String> canonical = canonicalCycle(path);
@@ -96,6 +101,7 @@ final class CoordinationDiagnostics {
         return List.copyOf(rotated);
     }
 
+    /** 扫描所有等待边，找出目标会话已经停滞或异常停止的依赖风险 */
     private static void detectStalledDependencies(Map<String, Set<String>> waitFor,
         Map<String, CoordinationSessionView> byId, List<CoordinationAlert> alerts) {
         for (Map.Entry<String, Set<String>> entry : waitFor.entrySet()) {
@@ -105,6 +111,7 @@ final class CoordinationDiagnostics {
         }
     }
 
+    /** 检查单条等待边的目标会话状态：停滞或已异常停止时补一条依赖风险告警 */
     private static void checkTargetDependency(String waiter, String target,
         Map<String, CoordinationSessionView> byId, List<CoordinationAlert> alerts) {
         CoordinationSessionView view = byId.get(target);
@@ -118,6 +125,7 @@ final class CoordinationDiagnostics {
         }
     }
 
+    /** 把异常终态代码翻成给用户看的中文状态标签 */
     private static String statusLabel(String status) {
         return switch (status) {
             case "FAILED" -> "失败";

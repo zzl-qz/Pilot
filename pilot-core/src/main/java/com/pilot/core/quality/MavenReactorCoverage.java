@@ -34,10 +34,13 @@ public final class MavenReactorCoverage {
      */
     public static String staleUpstreamGap(Path workspaceRoot, Collection<String> changedPaths,
             List<String> passingChecks) {
+        // 入参不全时直接放行，避免在非 Maven 仓库或无改动场景误拦
         if (workspaceRoot == null || changedPaths == null || changedPaths.isEmpty()
                 || passingChecks == null || passingChecks.isEmpty()) {
             return null;
         }
+
+        // 仅在真实多模块反应堆且有上游主源码/pom.xml 被改过时才做联动核查
         ReactorGraph graph = MavenReactorGraphLoader.load(workspaceRoot);
         if (graph == null) {
             return null;
@@ -49,12 +52,14 @@ public final class MavenReactorCoverage {
         return evaluateChecks(graph, modifiedUpstream, passingChecks);
     }
 
+    /** 按时间顺序回放通过的 Maven 命令，追踪哪些上游已被 install 刷新、哪些下游测试疑似用了旧快照 */
     private static String evaluateChecks(ReactorGraph graph, Set<String> modifiedUpstream, List<String> passingChecks) {
         Set<String> freshlyInstalled = new HashSet<>();
         Set<String> safelyTested = new HashSet<>();
         Map<String, Set<String>> staleByTarget = new LinkedHashMap<>();
         boolean rootReactorTested = false;
 
+        // 顺序遍历本轮通过的命令：先记录 install 动作，再判断每次测试是否覆盖了已修改的上游依赖
         for (String entry : passingChecks) {
             if (entry == null || entry.isBlank()) {
                 continue;
@@ -70,18 +75,24 @@ public final class MavenReactorCoverage {
             if (target == null) {
                 continue;
             }
+
+            // 跑过 install/deploy 的模块视为本地 ~/.m2 已刷新，后续下游单测可以安全引用
             if (mvn.getRawRank() >= RANK_INSTALL) {
                 recordInstalled(target, graph, freshlyInstalled);
             }
             if (mvn.getEffectiveRank() < RANK_TEST) {
                 continue;
             }
+
+            // 只要跑过根目录全量反应堆测试，所有模块都已联动编译，直接算全量安全
             if (target.isWholeReactor()) {
                 rootReactorTested = true;
                 continue;
             }
             recordTestedTargets(target, graph, modifiedUpstream, freshlyInstalled, safelyTested, staleByTarget);
         }
+
+        // 后续已用正确方式补测过的下游模块从缺口表里剔除，剩下的就是真正漏联动编译的风险项
         if (rootReactorTested) {
             return null;
         }
@@ -89,6 +100,7 @@ public final class MavenReactorCoverage {
         return staleByTarget.isEmpty() ? null : formatGapMessage(staleByTarget);
     }
 
+    /** 登记本次 install 命令刷新进本地仓库的模块（带 -am 时把传递上游依赖也算进去） */
     private static void recordInstalled(EffectiveTarget target, ReactorGraph graph, Set<String> freshlyInstalled) {
         if (target.isWholeReactor()) {
             freshlyInstalled.addAll(graph.getModules());
@@ -102,6 +114,7 @@ public final class MavenReactorCoverage {
         }
     }
 
+    /** 核对本次被测模块所依赖的已修改上游：带了 -am、已 install 或同批一并指定就算安全，否则记为缺口 */
     private static void recordTestedTargets(EffectiveTarget target, ReactorGraph graph, Set<String> modifiedUpstream,
             Set<String> freshlyInstalled, Set<String> safelyTested, Map<String, Set<String>> staleByTarget) {
         for (String mod : target.getModules()) {
@@ -116,7 +129,9 @@ public final class MavenReactorCoverage {
         }
     }
 
+    /** 把解析好的 Maven 命令映射到反应堆目标：区分切子目录、-f 指定子 pom、全量根构建和 -pl 指定模块 */
     private static EffectiveTarget resolveTarget(ParsedMaven mvn, ReactorGraph graph) {
+        // 先看是否通过 cd 子目录或 -f 子模块 pom.xml 单独跑的，这类命令不会自动联动上游
         if (!mvn.getWorkDir().isEmpty() && !".".equals(mvn.getWorkDir())) {
             String mod = matchModule(mvn.getWorkDir(), graph);
             return mod == null ? null : new EffectiveTarget(false, false, Set.of(mod));
@@ -127,9 +142,13 @@ public final class MavenReactorCoverage {
             String mod = matchModule(dir, graph);
             return mod == null ? null : new EffectiveTarget(false, false, Set.of(mod));
         }
+
+        // 根目录下没传 -pl 代表整个反应堆一起构建
         if (mvn.getModules().isEmpty()) {
             return new EffectiveTarget(true, true, Set.of());
         }
+
+        // 解析 -pl 里的每个模块名（同时支持目录名和 :artifactId 写法）
         Set<String> resolved = new LinkedHashSet<>();
         for (String raw : mvn.getModules()) {
             String mod = matchModule(raw, graph);
@@ -140,6 +159,7 @@ public final class MavenReactorCoverage {
         return resolved.isEmpty() ? null : new EffectiveTarget(false, mvn.isAlsoMake(), Set.copyOf(resolved));
     }
 
+    /** 将目录路径、:artifactId 或 groupId:artifactId 统一解析为反应堆内的模块目录名 */
     private static String matchModule(String raw, ReactorGraph graph) {
         String normalized = MavenReactorGraphLoader.normalizePath(raw);
         if (graph.getModules().contains(normalized)) {
@@ -153,8 +173,11 @@ public final class MavenReactorCoverage {
         return graph.getArtifactToModule().get(artifact);
     }
 
+    /** 找出本轮改过主源码或 pom.xml 的模块（只改 src/test/ 不会影响下游编译，直接排除） */
     private static Set<String> modifiedUpstreamModules(Collection<String> changedPaths, Set<String> modules) {
         Set<String> result = new LinkedHashSet<>();
+
+        // 按最长模块前缀归属每个改动文件，只收集会真正影响下游编译产物的主代码或 pom.xml 改动
         for (String raw : changedPaths) {
             String path = MavenReactorGraphLoader.normalizePath(raw);
             if (path.isEmpty()) {
@@ -175,6 +198,7 @@ public final class MavenReactorCoverage {
         return result;
     }
 
+    /** 找出路径归属的最深模块目录，避免嵌套子模块被外层父模块错认 */
     private static String longestOwnerModule(String path, Set<String> modules) {
         String best = null;
         for (String mod : modules) {
@@ -185,6 +209,7 @@ public final class MavenReactorCoverage {
         return best;
     }
 
+    /** BFS 展开某个模块在反应堆里的全部直接与传递上游依赖 */
     private static Set<String> transitiveDeps(String start, Map<String, Set<String>> depsByModule) {
         Set<String> visited = new LinkedHashSet<>();
         Deque<String> queue = new ArrayDeque<>(depsByModule.getOrDefault(start, Set.of()));
@@ -196,12 +221,14 @@ public final class MavenReactorCoverage {
         return visited;
     }
 
+    /** 将尚未访问过的上游依赖压入 BFS 队列 */
     private static void enqueueUnvisited(Deque<String> queue, Set<String> visited, Set<String> deps) {
         for (String next : deps) {
             if (!visited.contains(next)) queue.add(next);
         }
     }
 
+    /** 拼出带明确修复命令（补 -am 或跑根目录全量）的拦截提示文案 */
     private static String formatGapMessage(Map<String, Set<String>> staleByTarget) {
         String details = staleByTarget.entrySet().stream()
                 .map(e -> "模块 " + e.getKey() + " 依赖已修改的上游模块 " + String.join("、", e.getValue()))

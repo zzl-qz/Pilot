@@ -63,10 +63,12 @@ final class ReviewEvidenceCollector {
         return text.replaceAll("\\s+", " ").strip();
     }
 
+    /** 抽取用户硬约束和代表性原话轮次：硬约束优先占位，剩余名额保留首轮与最近几轮对话 */
     private static List<String> extractUserConstraints(List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
             return List.of();
         }
+        // 只读 user 角色：交接/折叠消息只认钉住的元数据块，跳过内部提示词与自动注入的仓库快照
         LinkedHashMap<String, String> pinnedHardConstraints = new LinkedHashMap<>();
         LinkedHashMap<String, String> userTurns = new LinkedHashMap<>();
         for (Message message : messages) {
@@ -88,6 +90,7 @@ final class ReviewEvidenceCollector {
             addUserItem(content.strip(), userTurns);
         }
 
+        // 硬约束优先塞进配额，剩下空位按“首条原始诉求 + 末尾最新追问”补齐，避免丢失开篇定调
         LinkedHashMap<String, String> merged = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : pinnedHardConstraints.entrySet()) {
             if (merged.size() >= MAX_USER_CONSTRAINTS) {
@@ -106,6 +109,7 @@ final class ReviewEvidenceCollector {
         return List.copyOf(merged.values());
     }
 
+    /** 超出名额时保住首条初始需求与末尾最新追问，避免长对话丢掉开头约束或最近纠偏 */
     private static List<String> selectHeadAndTail(List<String> items, int max) {
         if (max <= 1) {
             return List.of(items.getLast());
@@ -142,6 +146,7 @@ final class ReviewEvidenceCollector {
         }
     }
 
+    /** 从钉住的 JSON 数组里筛选真实用户条目，过滤掉内部系统提示与仓库快照 */
     private static void collectPinnedArray(JsonNode node, LinkedHashMap<String, String> target) {
         if (!node.isArray()) {
             return;
@@ -162,6 +167,7 @@ final class ReviewEvidenceCollector {
         }
     }
 
+    /** 把全量变更文件路径归一化并按字典序去重 */
     private static Set<String> normalizePaths(Set<String> paths) {
         if (paths == null || paths.isEmpty()) {
             return Set.of();
@@ -183,6 +189,7 @@ final class ReviewEvidenceCollector {
         if (checks == null || checks.isEmpty()) {
             return List.of();
         }
+        // 只保留合格的测试/构建/静态检查命令；同命令先删旧键再插入，让最新结果排在最末尾
         LinkedHashMap<String, String> latestByCmd = new LinkedHashMap<>();
         for (String raw : checks) {
             if (raw == null || raw.isBlank()) {
@@ -213,6 +220,7 @@ final class ReviewEvidenceCollector {
         if (messages == null || messages.isEmpty()) {
             return List.of();
         }
+        // 顺序遍历历史：先记录命令类 toolCall，再把对应 tool 返回结果解析为客观观察并按命令去重保最新
         Map<String, ToolCall> commandCalls = new HashMap<>();
         LinkedHashMap<String, CommandObservation> latestByCmd = new LinkedHashMap<>();
         for (Message message : messages) {
@@ -234,6 +242,7 @@ final class ReviewEvidenceCollector {
         return List.copyOf(collected.subList(collected.size() - MAX_COMMAND_OBSERVATIONS, collected.size()));
     }
 
+    /** 索引消息中的 run_command 与 command_status 调用，便于后续把 tool 输出关联回具体命令 */
     private static void indexCommandCalls(Message message, Map<String, ToolCall> commandCalls) {
         if (!message.hasToolCalls()) return;
         for (ToolCall call : message.toolCalls()) {
@@ -243,7 +252,9 @@ final class ReviewEvidenceCollector {
         }
     }
 
+    /** 把单条命令执行输出解析成脱敏后的观察记录；未结束、被拒、已清理或非验证类命令直接跳过 */
     private static CommandObservation parseCommandObservation(ToolCall call, String rawResult) {
+        // 跳过被拒绝、已清理、缓存未重跑以及仍在运行中的半成品结果
         if (rawResult == null || rawResult.isBlank() || ToolResults.isSkipped(rawResult)
                 || ToolResults.isDenied(rawResult) || rawResult.startsWith(PRUNED_PREFIX)
                 || rawResult.startsWith(CACHED_NOOP_PREFIX)) {
@@ -256,6 +267,7 @@ final class ReviewEvidenceCollector {
         if ("RUNNING".equals(statusLine) || "STOPPING".equals(statusLine)) {
             return null;
         }
+        // 优先从输出头读回显命令，读不到再兜底取 run_command 入参，且只收录合格的验证命令
         String command = extractCommandHeader(header);
         if (command.isEmpty() && ToolNames.RUN_COMMAND.equals(call.name()) && call.args() != null
                 && call.args().get("command") instanceof String rawCmd) {
@@ -264,6 +276,7 @@ final class ReviewEvidenceCollector {
         if (command.isEmpty() || !VerificationCheck.classifyCommand(command).qualifies()) {
             return null;
         }
+        // 组装客观状态码和剥离内部尾注、脱敏后的输出摘录
         String status = resolveObjectiveStatus(rawResult, header, statusLine);
         String body = outputMarker >= 0 ? stripOutputHeaderLine(normalized.substring(outputMarker + 1))
                 : ToolResults.isError(rawResult) ? normalized : "";
@@ -271,6 +284,7 @@ final class ReviewEvidenceCollector {
         return new CommandObservation(SecretScrubber.scrub(command), status, tail);
     }
 
+    /** 定位命令输出正文起点（兼容普通 `\n输出:\n` 与带截断说明的 `\n输出（...）`） */
     private static int findOutputSectionStart(String text) {
         int plain = text.indexOf("\n输出:\n");
         int compact = text.indexOf("\n输出（");
@@ -299,7 +313,9 @@ final class ReviewEvidenceCollector {
         return matcher.find() ? matcher.group(1) : null;
     }
 
+    /** 提炼命令的客观终态：依次优先变更追踪不完整、超时、非普通状态、精确退出码和通用错误 */
     private static String resolveObjectiveStatus(String rawResult, String header, String statusLine) {
+        // 先判特殊异常终态，再退回具体退出码，避免只报笼统 COMPLETED/FAILED 丢失真退出码
         if (ToolResults.isChangeTrackingIncomplete(rawResult)) {
             return "CHANGE_TRACKING_INCOMPLETE";
         }
@@ -323,6 +339,7 @@ final class ReviewEvidenceCollector {
      * 仅从尾部剥离运行时附加的归档标记与 Shell 尾注，避免误截测试日志正文里碰巧出现的同类文本
      */
     private static String stripInternalFooter(String body) {
+        // 运行时尾注可能按 Shell -> 归档引用 或 归档引用 -> Shell 拼接，所以末尾剥两次 Shell 尾注
         String cleaned = body.stripTrailing();
         int shellIdx = cleaned.lastIndexOf("\nShell: ");
         if (shellIdx >= 0 && cleaned.indexOf('\n', shellIdx + 1) < 0) {
@@ -343,6 +360,7 @@ final class ReviewEvidenceCollector {
         return cleaned.strip();
     }
 
+    /** 长输出按“关键诊断高亮行 + 末尾汇总片段”双段摘录，既不丢中间的失败栈也不丢末尾总计 */
     private static String buildOutputSnippet(String body) {
         if (body.isBlank()) {
             return "";
@@ -350,6 +368,7 @@ final class ReviewEvidenceCollector {
         if (body.length() <= MAX_OBSERVATION_OUTPUT_CHARS) {
             return body;
         }
+        // 先扫全日志挑出编译错、断言失败、Tests run 等高信息量诊断行
         LinkedHashSet<String> highlights = new LinkedHashSet<>();
         int highlightChars = 0;
         for (String rawLine : body.split("\n", -1)) {
@@ -368,6 +387,7 @@ final class ReviewEvidenceCollector {
             highlights.add(clipped);
             highlightChars += add;
         }
+        // 剩余预算全给日志尾部，如果尾部已经把高亮行完整包进去了就不重复拼
         int tailBudget = Math.max(200, MAX_OBSERVATION_OUTPUT_CHARS - highlightChars - 20);
         String tail = tailSlice(body, tailBudget);
         if (highlights.isEmpty()) {
@@ -377,6 +397,7 @@ final class ReviewEvidenceCollector {
         return tail.contains(highlightText) ? tail : highlightText + "\n…\n" + tail;
     }
 
+    /** 判断单行日志是否包含测试统计、构建结果、断言或编译报错特征 */
     private static boolean isVerificationHighlight(String line) {
         String lower = line.toLowerCase(Locale.ROOT);
         return line.contains("Tests run:") || line.contains("BUILD SUCCESS") || line.contains("BUILD FAILURE")
@@ -387,6 +408,7 @@ final class ReviewEvidenceCollector {
                 || lower.contains("exception");
     }
 
+    /** 截取文本末尾片段，尽量对齐到完整行首并避开 UTF-16 低代理字符 */
     private static String tailSlice(String text, int maxChars) {
         if (text.length() <= maxChars) {
             return text;
