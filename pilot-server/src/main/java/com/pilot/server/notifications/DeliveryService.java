@@ -1,15 +1,8 @@
 package com.pilot.server.notifications;
 
-import java.io.InputStream;
 import java.net.InetAddress;
-import java.net.URI;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -20,6 +13,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 
+import jakarta.annotation.PreDestroy;
+
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -33,43 +29,25 @@ import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
-/** 持久 outbox；通知失败只重试投递，绝不触发模型执行。对外提供稳定幂等键。 */
+/**
+ * 持久 outbox 通知投递服务；通知失败只重试投递，绝不触发模型执行，对外提供稳定幂等键。
+ */
 @Service
 @Slf4j
 public class DeliveryService {
-    private static final String DELIVERY_KIND = "delivery";
-    private static final String SETTINGS_KIND = "delivery-settings";
-    private static final String SETTINGS_ID = "default";
-    /** 桌面渠道没有地址，目标栏写这个占位值。 */
-    private static final String DESKTOP_TARGET = "desktop";
-    private static final String MOBILE_TARGET_PREFIX = "mobile:";
-    private static final String MOBILE_CATEGORY_APPROVAL = "approval";
-    private static final String MOBILE_CATEGORY_COMPLETED = "completed";
 
-    /** 同一条通知最多投递这么多次，之后只能手动重试。 */
-    private static final int MAX_ATTEMPTS = 6;
-    /** 领取后的租约时长；超时未回执会被重新领取。 */
-    private static final long LEASE_SECONDS = 45;
-    /** 失败重试的退避：从 15 秒起每次翻倍，最多翻 8 次，封顶一小时。 */
-    private static final long RETRY_BASE_SECONDS = 15;
-    private static final int RETRY_MAX_DOUBLINGS = 8;
-    private static final long RETRY_MAX_SECONDS = 3600;
-    /** 同时发送的 Webhook 数。 */
-    private static final int SEND_CONCURRENCY = 2;
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(8);
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
-    private static final int MAX_RESPONSE_BODY_BYTES = 4096;
-    private static final int MAX_SUMMARY_CHARS = 1500;
-    private static final int MAX_ERROR_CHARS = 300;
-    private static final int LIST_LIMIT = 200;
+    private static final String DESKTOP_TARGET = "desktop"; // 桌面渠道占位目标值
+    private static final String MOBILE_TARGET_PREFIX = "mobile:"; // 移动端目标前缀
+    private static final String MOBILE_CATEGORY_APPROVAL = "approval"; // 移动端审批类通知分类
+    private static final String MOBILE_CATEGORY_COMPLETED = "completed"; // 移动端完成类通知分类
+    private static final int MAX_ATTEMPTS = 6; // 单条通知最大自动投递次数
+    private static final long LEASE_SECONDS = 45; // 领取后的租约时长（秒）
+    private static final long RETRY_BASE_SECONDS = 15; // 失败退避基础等待时长（秒）
+    private static final int RETRY_MAX_DOUBLINGS = 8; // 失败退避最大翻倍次数
+    private static final long RETRY_MAX_SECONDS = 3600; // 失败退避封顶等待时长（秒）
+    private static final int SEND_CONCURRENCY = 2; // Webhook 并发发送槽位数
+    private static final int MAX_ERROR_CHARS = 300; // 失败错误信息最大保留字符数
     private static final String CHANNEL_CLOSED = "通知渠道已关闭或地址已改变";
-
-    private DataMaintenance maintenance = new DataMaintenance();
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void useMaintenance(PilotDataDir dataDir) {
-        this.maintenance = dataDir.maintenance();
-    }
 
     public record Settings(long version, boolean desktop, String webhookUrl, Instant desktopSince, Instant webhookSince,
         Boolean mobile, Instant mobileSince) {
@@ -103,18 +81,19 @@ public class DeliveryService {
         InetAddress[] resolve(String host) throws UnknownHostException;
     }
 
-    private final AutomationStore store;
-    private final ObjectMapper mapper;
-    private final ResultInboxService results;
-    private final Clock clock;
-    private final Sender sender;
-    private final HostResolver resolver;
-    private final boolean allowPrivateTargets;
-    private final Semaphore slots = new Semaphore(SEND_CONCURRENCY);
+    private final DeliveryOutboxStore outbox; // 投递记录与通知设置持久化仓储
+    private final ObjectMapper mapper; // Webhook 载荷编码与业务响应解析器
+    private final ResultInboxService results; // 结果收件箱离线条目来源
+    private final Clock clock; // 统一时钟源
+    private final Sender sender; // Webhook 发送执行器
+    private final HostResolver resolver; // Webhook 主机名解析器（SSRF 防护）
+    private final boolean allowPrivateTargets; // 是否放行内网地址（仅测试构造使用）
+    private final Semaphore slots = new Semaphore(SEND_CONCURRENCY); // 并发发送限流信号量
     private final ExecutorService executor =
-        Executors.newFixedThreadPool(SEND_CONCURRENCY, Thread.ofVirtual().factory());
+        Executors.newFixedThreadPool(SEND_CONCURRENCY, Thread.ofVirtual().factory()); // 虚拟线程外发执行池
+    private DataMaintenance maintenance = new DataMaintenance(); // 数据维护期间暂停后台轮询的协调器
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public DeliveryService(AutomationStore store, ObjectMapper mapper, ResultInboxService results) {
         this(store, mapper, results, Clock.systemUTC());
     }
@@ -135,52 +114,28 @@ public class DeliveryService {
 
     DeliveryService(AutomationStore store, ObjectMapper mapper, ResultInboxService results, Clock clock, Sender sender,
         HostResolver resolver, boolean allowPrivateTargets) {
-        this.store = store;
-        this.mapper = mapper;
-        this.results = results;
-        this.clock = clock;
-        this.sender = sender;
+        AutomationStore validStore = Checks.isNotNull(store, "AutomationStore 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
+        this.outbox = new DeliveryOutboxStore(validStore, this.mapper);
+        this.results = Checks.isNotNull(results, "ResultInboxService 不能为空");
+        this.clock = Checks.isNotNull(clock, "Clock 不能为空");
+        this.sender = Checks.isNotNull(sender, "Sender 不能为空");
         this.resolver = resolver == null ? InetAddress::getAllByName : resolver;
         this.allowPrivateTargets = allowPrivateTargets;
     }
 
-    static Sender httpSender(HostResolver resolver) {
-        var client =
-            HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
-        return new Sender() {
-            public int send(String target, String id, String body) throws Exception {
-                return sendDetailed(target, id, body).statusCode();
-            }
+    @Autowired
+    void useMaintenance(PilotDataDir dataDir) {
+        Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
+        this.maintenance = dataDir.maintenance();
+    }
 
-            public SendResult sendDetailed(String target, String id, String body) throws Exception {
-                if (resolver != null) {
-                    DeliveryWebhookSupport.validateTarget(target, resolver, false);
-                }
-                var req = HttpRequest.newBuilder(URI.create(target)).timeout(REQUEST_TIMEOUT)
-                    .header("Content-Type", "application/json").header("Idempotency-Key", id)
-                    .POST(HttpRequest.BodyPublishers.ofString(body)).build();
-                var res = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
-                try (InputStream in = res.body()) {
-                    byte[] bytes = in == null ? new byte[0] : in.readNBytes(MAX_RESPONSE_BODY_BYTES);
-                    return new SendResult(res.statusCode(), new String(bytes, StandardCharsets.UTF_8));
-                }
-            }
-        };
+    static Sender httpSender(HostResolver resolver) {
+        return DeliveryWebhookSupport.httpSender(resolver);
     }
 
     public Settings settings() {
-        return scrubbed(storedSettings());
-    }
-
-    private static Settings scrubbed(Settings stored) {
-        return new Settings(stored.version(), stored.desktop(),
-            DeliveryWebhookSupport.scrubWebhook(stored.webhookUrl()), stored.desktopSince(), stored.webhookSince(),
-            stored.mobile(), stored.mobileSince());
-    }
-
-    private Settings storedSettings() {
-        return store.get(SETTINGS_KIND, SETTINGS_ID).map(d -> mapper.readValue(d.payload(), Settings.class))
-            .orElse(new Settings(0, false, "", null, null, null, null));
+        return DeliveryOutboxStore.scrubSettings(outbox.loadSettings());
     }
 
     public synchronized Settings configure(long version, boolean desktop, String webhook) {
@@ -188,7 +143,7 @@ public class DeliveryService {
     }
 
     public synchronized Settings configure(long version, boolean desktop, String webhook, Boolean mobile) {
-        var old = storedSettings();
+        Settings old = outbox.loadSettings();
         Checks.isTrue(old.version() == version, () -> new IllegalStateException("通知设置已变化，请刷新"));
         String url = webhook == null ? "" : webhook.strip();
         if (!old.webhookUrl().isBlank() && url.equals(DeliveryWebhookSupport.scrubWebhook(old.webhookUrl()))) {
@@ -197,80 +152,36 @@ public class DeliveryService {
         DeliveryWebhookSupport.validateTarget(url, resolver, allowPrivateTargets);
         Instant now = clock.instant();
         Boolean nextMobile = mobile == null ? old.mobile() : mobile;
-        Instant desktopSince = resolveSince(desktop, old.desktop(), old.desktopSince(), now);
-        Instant webhookSince = resolveSince(!url.isBlank(), url.equals(old.webhookUrl()), old.webhookSince(), now);
-        Instant mobileSince =
-            resolveSince(Boolean.TRUE.equals(nextMobile), Boolean.TRUE.equals(old.mobile()), old.mobileSince(), now);
-        var next = new Settings(version + 1, desktop, url, desktopSince, webhookSince, nextMobile, mobileSince);
-        boolean saved = store.put(SETTINGS_KIND, SETTINGS_ID, version, mapper.writeValueAsString(next));
+        Instant desktopSince = DeliveryOutboxStore.resolveSince(desktop, old.desktop(), old.desktopSince(), now);
+        Instant webhookSince =
+            DeliveryOutboxStore.resolveSince(!url.isBlank(), url.equals(old.webhookUrl()), old.webhookSince(), now);
+        Instant mobileSince = DeliveryOutboxStore.resolveSince(Boolean.TRUE.equals(nextMobile),
+            Boolean.TRUE.equals(old.mobile()), old.mobileSince(), now);
+        Settings next = new Settings(version + 1, desktop, url, desktopSince, webhookSince, nextMobile, mobileSince);
+        boolean saved = outbox.saveSettings(version, next);
         Checks.isTrue(saved, () -> new IllegalStateException("通知设置已变化，请刷新"));
-        for (var d : candidates()) {
-            if (!enabled(d, next) && !DeliveryState.SENDING.is(d.state)) {
-                save(d, DeliveryState.CANCELLED, d.attempts, now, "", CHANNEL_CLOSED);
-            }
-        }
-        return scrubbed(next);
-    }
-
-    private static Instant resolveSince(boolean enabled, boolean keepPrevious, Instant previous, Instant now) {
-        if (!enabled) {
-            return null;
-        }
-        return keepPrevious && previous != null ? previous : now;
-    }
-
-    private static Instant earliestSince(Instant... candidates) {
-        Instant earliest = null;
-        for (Instant item : candidates) {
-            if (item != null && (earliest == null || item.isBefore(earliest))) {
-                earliest = item;
-            }
-        }
-        return earliest;
-    }
-
-    private List<Delivery> candidates() {
-        return store.deliveryCandidates().stream().map(d -> mapper.readValue(d.payload(), Delivery.class))
-            .filter(d -> DeliveryState.open(d.state)).toList();
+        cancelDisabledOpenDeliveries(next, now);
+        return DeliveryOutboxStore.scrubSettings(next);
     }
 
     public List<Delivery> list() {
-        return store.latest(DELIVERY_KIND, LIST_LIMIT).stream().map(d -> mapper.readValue(d.payload(), Delivery.class))
-            .sorted(Comparator.comparing(Delivery::createdAt).reversed()).limit(LIST_LIMIT)
-            .map(d -> new Delivery(d.id, d.version, d.resultId, d.revision, d.channel, "", d.title, d.summary, d.state,
-                d.attempts, d.nextAt, "", d.error, d.createdAt, d.outcome))
-            .toList();
+        return outbox.listRecent();
     }
 
     public Delivery get(String id) {
-        return store.get(DELIVERY_KIND, id).map(d -> mapper.readValue(d.payload(), Delivery.class))
-            .orElseThrow(() -> new IllegalArgumentException("投递记录不存在"));
+        return outbox.get(id);
     }
 
     public synchronized void collect() {
-        var config = storedSettings();
+        Settings config = outbox.loadSettings();
         boolean mobileAuto = Boolean.TRUE.equals(config.mobile()) && config.mobileSince() != null;
         if (!config.desktop() && config.webhookUrl().isBlank() && !mobileAuto) {
             return;
         }
-        Instant since = earliestSince(config.desktop() ? config.desktopSince() : null,
+        Instant since = DeliveryOutboxStore.earliestSince(config.desktop() ? config.desktopSince() : null,
             config.webhookUrl().isBlank() ? null : config.webhookSince(), mobileAuto ? config.mobileSince() : null);
-        for (var item : results.deliveryItems(since)) {
-            boolean needsAttention = ResultInboxService.needsAttention(item);
-            String title = (needsAttention ? "需要处理 · " : "任务结果 · ") + item.title();
-            if (config.desktop() && !item.at().isBefore(config.desktopSince())) {
-                enqueueRow(item.id(), item.revision(), DeliveryChannel.DESKTOP, DESKTOP_TARGET, title, item.summary(),
-                    item.state());
-            }
-            if (!config.webhookUrl().isBlank() && !item.at().isBefore(config.webhookSince())) {
-                enqueueRow(item.id(), item.revision(), DeliveryChannel.WEBHOOK, config.webhookUrl(), title,
-                    item.summary(), item.state());
-            }
-            if (mobileAuto && !item.at().isBefore(config.mobileSince())) {
-                String category = needsAttention ? MOBILE_CATEGORY_APPROVAL : MOBILE_CATEGORY_COMPLETED;
-                enqueueRow(item.id(), item.revision(), DeliveryChannel.MOBILE, mobileTarget(category, item.sessionId()),
-                    title, item.summary(), item.state());
-            }
+        for (ResultInboxService.Item item : results.deliveryItems(since)) {
+            enqueueResultItem(item, config, mobileAuto);
         }
     }
 
@@ -279,7 +190,7 @@ public class DeliveryService {
         if (eventKey == null || eventKey.isBlank()) {
             return false;
         }
-        var config = storedSettings();
+        Settings config = outbox.loadSettings();
         boolean mobileAuto = Boolean.TRUE.equals(config.mobile());
         if (!config.desktop() && config.webhookUrl().isBlank() && !mobileAuto) {
             return false;
@@ -297,21 +208,13 @@ public class DeliveryService {
         return desktop || webhook || mobile;
     }
 
-    /**
-     * 写入一条移动端系统推送提醒（待审批或任务完成），供手机端领取并展示原生系统通知；按 {@code key} 幂等去重。
-     *
-     * @param key       稳定幂等键
-     * @param category  {@code "approval"}（待审批）或 {@code "completed"}（任务完成）
-     * @param title     通知标题
-     * @param summary   通知摘要
-     * @param sessionId 关联会话 ID（可选）
-     */
+    /** 写入一条移动端系统推送提醒（待审批或任务完成），供手机端领取并展示原生系统通知；按 key 幂等去重。 */
     public synchronized boolean enqueueMobileAlert(String key, String category, String title, String summary,
         String sessionId) {
         if (key == null || key.isBlank()) {
             return false;
         }
-        var config = storedSettings();
+        Settings config = outbox.loadSettings();
         if (Boolean.FALSE.equals(config.mobile())) {
             return false;
         }
@@ -327,60 +230,28 @@ public class DeliveryService {
             resolvedOutcome);
     }
 
-    private static boolean isApprovalCategory(String category) {
-        if (category == null || category.isBlank()) {
-            return false;
-        }
-        String normalized = category.strip().toLowerCase(Locale.ROOT);
-        return MOBILE_CATEGORY_APPROVAL.equals(normalized) || "need_approval".equals(normalized);
-    }
-
-    private static String mobileTarget(String category, String sessionId) {
-        String cleanSession = sessionId == null ? "" : sessionId.strip();
-        return cleanSession.isEmpty() ? MOBILE_TARGET_PREFIX + category
-            : MOBILE_TARGET_PREFIX + category + ":" + cleanSession;
-    }
-
-    private boolean enqueueRow(String resultId, String revision, DeliveryChannel channel, String target, String title,
-        String summary, String outcome) {
-        String key =
-            UUID.nameUUIDFromBytes((resultId + ":" + revision + ":" + channel.name()).getBytes(StandardCharsets.UTF_8))
-                .toString();
-        String clipped = Objects.toString(summary, "");
-        clipped = clipped.substring(0, Math.min(clipped.length(), MAX_SUMMARY_CHARS));
-        Instant now = clock.instant();
-        var row = new Delivery(key, 1, resultId, revision, channel.name(), target, title, clipped,
-            DeliveryState.PENDING.name(), 0, now, "", "", now, outcome);
-        return store.put(DELIVERY_KIND, key, 0, mapper.writeValueAsString(row));
-    }
-
-    private static boolean enabled(Delivery d, Settings config) {
-        if (DeliveryChannel.DESKTOP.is(d.channel)) {
-            return config.desktop();
-        }
-        if (DeliveryChannel.MOBILE.is(d.channel)) {
-            return !Boolean.FALSE.equals(config.mobile());
-        }
-        return !config.webhookUrl().isBlank() && config.webhookUrl().equals(d.target);
-    }
-
     public synchronized Delivery claim(DeliveryChannel channel) {
+        Checks.isNotNull(channel, "通知渠道不能为空");
         Instant now = clock.instant();
-        var config = storedSettings();
-        for (var d : candidates().stream().sorted(Comparator.comparing(Delivery::createdAt)).toList()) {
-            if (!channel.is(d.channel) || !DeliveryState.open(d.state) || d.nextAt.isAfter(now)) {
+        Settings config = outbox.loadSettings();
+        List<Delivery> ordered =
+            outbox.openCandidates().stream().sorted(Comparator.comparing(Delivery::createdAt)).toList();
+        for (Delivery delivery : ordered) {
+            if (!channel.is(delivery.channel()) || !DeliveryState.open(delivery.state())
+                || delivery.nextAt().isAfter(now)) {
                 continue;
             }
-            if (!enabled(d, config)) {
-                save(d, DeliveryState.CANCELLED, d.attempts, now, "", CHANNEL_CLOSED);
+            if (!DeliveryOutboxStore.isChannelEnabled(delivery, config)) {
+                outbox.saveTransition(delivery, DeliveryState.CANCELLED, delivery.attempts(), now, "", CHANNEL_CLOSED);
                 continue;
             }
-            if (d.attempts >= MAX_ATTEMPTS) {
-                save(d, DeliveryState.FAILED, d.attempts, now, "", "已达到 " + MAX_ATTEMPTS + " 次投递上限，可手动重试");
+            if (delivery.attempts() >= MAX_ATTEMPTS) {
+                outbox.saveTransition(delivery, DeliveryState.FAILED, delivery.attempts(), now, "",
+                    "已达到 " + MAX_ATTEMPTS + " 次投递上限，可手动重试");
                 continue;
             }
-            var claimed = save(d, DeliveryState.SENDING, d.attempts + 1, now.plusSeconds(LEASE_SECONDS),
-                UUID.randomUUID().toString(), "");
+            Delivery claimed = outbox.saveTransition(delivery, DeliveryState.SENDING, delivery.attempts() + 1,
+                now.plusSeconds(LEASE_SECONDS), UUID.randomUUID().toString(), "");
             if (claimed != null) {
                 return claimed;
             }
@@ -388,57 +259,43 @@ public class DeliveryService {
         return null;
     }
 
-    private Delivery save(Delivery d, DeliveryState state, int attempts, Instant at, String lease, String error) {
-        var next = new Delivery(d.id, d.version + 1, d.resultId, d.revision, d.channel, d.target, d.title, d.summary,
-            state.name(), attempts, at, lease, error, d.createdAt, d.outcome);
-        return store.put(DELIVERY_KIND, d.id, d.version, mapper.writeValueAsString(next)) ? next : null;
-    }
-
     public synchronized void receipt(String id, Receipt receipt) {
-        var row = get(id);
+        Delivery row = get(id);
         Checks.isTrue(receipt != null && validLease(row, receipt.lease()),
             () -> new IllegalStateException("投递租约已过期，请刷新"));
         boolean ok = receipt.success();
-        DeliveryState state = resolveReceiptState(ok, row.attempts);
+        DeliveryState state = resolveReceiptState(ok, row.attempts());
         String error = ok ? "" : Objects.toString(receipt.error(), "投递失败");
         error = error.substring(0, Math.min(error.length(), MAX_ERROR_CHARS));
-        var saved = save(row, state, row.attempts,
-            clock.instant().plusSeconds(ok ? 0 : retryDelaySeconds(row.attempts)), "", error);
+        Delivery saved = outbox.saveTransition(row, state, row.attempts(),
+            clock.instant().plusSeconds(ok ? 0 : retryDelaySeconds(row.attempts())), "", error);
         Checks.isNotNull(saved, () -> new IllegalStateException("投递状态已变化"));
-    }
-
-    private static DeliveryState resolveReceiptState(boolean ok, int attempts) {
-        if (ok) {
-            return DeliveryState.DELIVERED;
-        }
-        return attempts >= MAX_ATTEMPTS ? DeliveryState.FAILED : DeliveryState.RETRY;
-    }
-
-    private static long retryDelaySeconds(int attempts) {
-        return Math.min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS << Math.min(attempts, RETRY_MAX_DOUBLINGS));
     }
 
     public synchronized void retry(String id, long version) {
-        var d = get(id);
-        Checks.isTrue(d.version == version, () -> new IllegalStateException("投递状态已变化，请刷新"));
-        Checks.isTrue(DeliveryState.retryable(d.state), () -> new IllegalArgumentException("只有失败的投递可以重试"));
-        Checks.isTrue(enabled(d, storedSettings()), () -> new IllegalArgumentException("通知渠道已关闭或地址已变化，请检查设置"));
-        var saved = save(d, DeliveryState.PENDING, 0, clock.instant(), "", "");
+        Delivery delivery = get(id);
+        Checks.isTrue(delivery.version() == version, () -> new IllegalStateException("投递状态已变化，请刷新"));
+        Checks.isTrue(DeliveryState.retryable(delivery.state()), "只有失败的投递可以重试");
+        Checks.isTrue(DeliveryOutboxStore.isChannelEnabled(delivery, outbox.loadSettings()),
+            "通知渠道已关闭或地址已变化，请检查设置");
+        Delivery saved = outbox.saveTransition(delivery, DeliveryState.PENDING, 0, clock.instant(), "", "");
         Checks.isNotNull(saved, () -> new IllegalStateException("投递状态已变化"));
     }
 
-    public void send(Delivery d) {
+    public void send(Delivery delivery) {
+        Checks.isNotNull(delivery, "投递记录不能为空");
         try {
-            if (!prepareSend(d)) {
+            if (!prepareSend(delivery)) {
                 return;
             }
-            SendResult res = sender.sendDetailed(d.target, d.id, formatWebhookPayload(d));
+            SendResult res = sender.sendDetailed(delivery.target(), delivery.id(), formatWebhookPayload(delivery));
             boolean ok = res.statusCode() >= 200 && res.statusCode() < 300;
-            String err = ok ? webhookResponseError(d.target, res.body()) : "Webhook 返回 HTTP " + res.statusCode();
-            receipt(d.id, new Receipt(d.lease, err == null, err == null ? "" : err));
+            String err = ok ? webhookResponseError(delivery.target(), res.body())
+                : "Webhook 返回 HTTP " + res.statusCode();
+            receipt(delivery.id(), new Receipt(delivery.lease(), err == null, err == null ? "" : err));
         } catch (Exception e) {
             try {
-                receipt(d.id, new Receipt(d.lease, false, "Webhook 连接失败或超时，请检查地址和接收服务"));
+                receipt(delivery.id(), new Receipt(delivery.lease(), false, "Webhook 连接失败或超时，请检查地址和接收服务"));
             } catch (RuntimeException ignored) {
                 log.debug("记录 Webhook 失败回执时租约已变更: {}", ignored.getMessage());
             }
@@ -451,30 +308,67 @@ public class DeliveryService {
     }
 
     /** 按常见 IM Webhook 协议自动适配载荷（飞书/Lark、钉钉、Slack、Discord），其余目标保持通用结构化 JSON。 */
-    String formatWebhookPayload(Delivery d) {
-        return DeliveryWebhookSupport.formatWebhookPayload(mapper, d);
-    }
-
-    private boolean validLease(Delivery row, String lease) {
-        return DeliveryState.SENDING.is(row.state) && row.lease.equals(lease) && row.nextAt.isAfter(clock.instant());
-    }
-
-    /** 领取后可能等待维护锁；实际发送前重新核对租约和渠道，不能使用过期的排队快照。 */
-    private synchronized boolean prepareSend(Delivery claimed) {
-        var row = get(claimed.id);
-        if (!DeliveryChannel.WEBHOOK.is(row.channel) || !validLease(row, claimed.lease)) {
-            return false;
-        }
-        if (!enabled(row, storedSettings())) {
-            save(row, DeliveryState.CANCELLED, row.attempts, clock.instant(), "", CHANNEL_CLOSED);
-            return false;
-        }
-        return true;
+    String formatWebhookPayload(Delivery delivery) {
+        return DeliveryWebhookSupport.formatWebhookPayload(mapper, delivery);
     }
 
     @Scheduled(fixedDelayString = "${pilot.notifications.poll-ms:5000}")
     public void poll() {
         maintenance.whenAvailable(this::pollDeliveries);
+    }
+
+    @PreDestroy
+    public void close() {
+        executor.shutdownNow();
+    }
+
+    private void cancelDisabledOpenDeliveries(Settings next, Instant now) {
+        for (Delivery delivery : outbox.openCandidates()) {
+            if (!DeliveryOutboxStore.isChannelEnabled(delivery, next) && !DeliveryState.SENDING.is(delivery.state())) {
+                outbox.saveTransition(delivery, DeliveryState.CANCELLED, delivery.attempts(), now, "", CHANNEL_CLOSED);
+            }
+        }
+    }
+
+    private void enqueueResultItem(ResultInboxService.Item item, Settings config, boolean mobileAuto) {
+        boolean needsAttention = ResultInboxService.needsAttention(item);
+        String title = (needsAttention ? "需要处理 · " : "任务结果 · ") + item.title();
+        if (config.desktop() && !item.at().isBefore(config.desktopSince())) {
+            enqueueRow(item.id(), item.revision(), DeliveryChannel.DESKTOP, DESKTOP_TARGET, title, item.summary(),
+                item.state());
+        }
+        if (!config.webhookUrl().isBlank() && !item.at().isBefore(config.webhookSince())) {
+            enqueueRow(item.id(), item.revision(), DeliveryChannel.WEBHOOK, config.webhookUrl(), title, item.summary(),
+                item.state());
+        }
+        if (mobileAuto && !item.at().isBefore(config.mobileSince())) {
+            String category = needsAttention ? MOBILE_CATEGORY_APPROVAL : MOBILE_CATEGORY_COMPLETED;
+            enqueueRow(item.id(), item.revision(), DeliveryChannel.MOBILE, mobileTarget(category, item.sessionId()),
+                title, item.summary(), item.state());
+        }
+    }
+
+    private boolean enqueueRow(String resultId, String revision, DeliveryChannel channel, String target, String title,
+        String summary, String outcome) {
+        return outbox.enqueue(resultId, revision, channel, target, title, summary, outcome, clock.instant());
+    }
+
+    private boolean validLease(Delivery row, String lease) {
+        return DeliveryState.SENDING.is(row.state()) && row.lease().equals(lease)
+            && row.nextAt().isAfter(clock.instant());
+    }
+
+    /** 领取后可能等待维护锁；实际发送前重新核对租约和渠道，不能使用过期的排队快照。 */
+    private synchronized boolean prepareSend(Delivery claimed) {
+        Delivery row = get(claimed.id());
+        if (!DeliveryChannel.WEBHOOK.is(row.channel()) || !validLease(row, claimed.lease())) {
+            return false;
+        }
+        if (!DeliveryOutboxStore.isChannelEnabled(row, outbox.loadSettings())) {
+            outbox.saveTransition(row, DeliveryState.CANCELLED, row.attempts(), clock.instant(), "", CHANNEL_CLOSED);
+            return false;
+        }
+        return true;
     }
 
     private void pollDeliveries() {
@@ -483,13 +377,13 @@ public class DeliveryService {
             while (slots.tryAcquire()) {
                 boolean handedOff = false;
                 try {
-                    Delivery d = claim(DeliveryChannel.WEBHOOK);
-                    if (d == null) {
+                    Delivery delivery = claim(DeliveryChannel.WEBHOOK);
+                    if (delivery == null) {
                         break;
                     }
                     executor.submit(() -> {
-                        try (var activity = maintenance.activity()) {
-                            send(d);
+                        try (DataMaintenance.Scope ignored = maintenance.activity()) {
+                            send(delivery);
                         } finally {
                             slots.release();
                         }
@@ -506,8 +400,28 @@ public class DeliveryService {
         }
     }
 
-    @jakarta.annotation.PreDestroy
-    public void close() {
-        executor.shutdownNow();
+    private static boolean isApprovalCategory(String category) {
+        if (category == null || category.isBlank()) {
+            return false;
+        }
+        String normalized = category.strip().toLowerCase(Locale.ROOT);
+        return MOBILE_CATEGORY_APPROVAL.equals(normalized) || "need_approval".equals(normalized);
+    }
+
+    private static String mobileTarget(String category, String sessionId) {
+        String cleanSession = sessionId == null ? "" : sessionId.strip();
+        return cleanSession.isEmpty() ? MOBILE_TARGET_PREFIX + category
+            : MOBILE_TARGET_PREFIX + category + ":" + cleanSession;
+    }
+
+    private static DeliveryState resolveReceiptState(boolean ok, int attempts) {
+        if (ok) {
+            return DeliveryState.DELIVERED;
+        }
+        return attempts >= MAX_ATTEMPTS ? DeliveryState.FAILED : DeliveryState.RETRY;
+    }
+
+    private static long retryDelaySeconds(int attempts) {
+        return Math.min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS << Math.min(attempts, RETRY_MAX_DOUBLINGS));
     }
 }
