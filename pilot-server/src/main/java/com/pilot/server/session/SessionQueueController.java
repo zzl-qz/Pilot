@@ -22,22 +22,28 @@ import com.pilot.server.session.lookup.SessionLookup;
 
 import tools.jackson.databind.JsonNode;
 
-import lombok.RequiredArgsConstructor;
-
-/** 会话排队消息的查询、编辑、排序、暂停与引导接口。 */
+/**
+ * 会话排队消息的查询、编辑、排序、暂停与引导接口。
+ */
 @RestController
 @RequestMapping("/api/sessions")
-@RequiredArgsConstructor
 public class SessionQueueController {
-    private final SessionService sessions;
-    private final RunStarter runStarter;
-    private final AttachmentService attachments;
 
-    /** 还没被当前运行消费的消息。空着表示没有在排队。 */
+    private final SessionService sessions; // 会话存在性查询服务
+    private final RunStarter runStarter; // 运行队列读写与引导入口
+    private final AttachmentService attachments; // 排队消息附件展示映射服务
+
+    public SessionQueueController(SessionService sessions, RunStarter runStarter, AttachmentService attachments) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.runStarter = Checks.isNotNull(runStarter, "runStarter 不能为空");
+        this.attachments = Checks.isNotNull(attachments, "attachments 不能为空");
+    }
+
+    /** 还没被当前运行消费的消息；空列表表示没有在排队。 */
     @GetMapping("/{id}/queue")
     public QueueResponse queue(@PathVariable String id) {
         SessionLookup.require(sessions, id);
-        return queueResponse(id);
+        return buildQueueResponse(id, runStarter, attachments);
     }
 
     /** 暂停或恢复当前会话的消息队列；暂停不打断正在运行的一轮。 */
@@ -46,10 +52,10 @@ public class SessionQueueController {
         SessionLookup.require(sessions, id);
         boolean held = body != null && body.path("held").asBoolean(false);
         runStarter.setQueueHeld(id, held);
-        return queueResponse(id);
+        return buildQueueResponse(id, runStarter, attachments);
     }
 
-    /** 改队列里的某一句，下标从 0 开始。还没轮到的才能改。 */
+    /** 修改排队中的某一条消息，下标从 0 开始；仅未轮到的消息可编辑。 */
     @PutMapping("/{id}/queue/{index}")
     public QueueResponse editQueued(@PathVariable String id, @PathVariable int index,
         @RequestBody(required = false) QueueEditRequest request) {
@@ -61,16 +67,16 @@ public class SessionQueueController {
             : new RunStarter.QueueRequirements(request.constraints(), request.acceptance());
         boolean edited = runStarter.editQueued(id, index, request.content(), requirements, request.revision());
         Checks.isTrue(edited, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试"));
-        return queueResponse(id);
+        return buildQueueResponse(id, runStarter, attachments);
     }
 
-    /** 往前排一位。整条消息（含图片）一起移动，所以不能靠前端互换两条的文字。 */
+    /** 往前排一位：整条消息（含图片）一起移动。 */
     @PostMapping("/{id}/queue/{index}/up")
     public QueueResponse moveQueuedUp(@PathVariable String id, @PathVariable int index) {
         SessionLookup.require(sessions, id);
         boolean moved = runStarter.moveQueuedUp(id, index);
         Checks.isTrue(moved, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "这一句已经在最前面，或已经不在队列里"));
-        return queueResponse(id);
+        return buildQueueResponse(id, runStarter, attachments);
     }
 
     /** 拖拽排序：把 index 这一句挪到 to 的位置，整条消息（含图片）一起移动。 */
@@ -80,7 +86,7 @@ public class SessionQueueController {
         SessionLookup.require(sessions, id);
         boolean moved = runStarter.moveQueued(id, index, to, revision);
         Checks.isTrue(moved, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "位置无效，或这一句已经不在队列里"));
-        return queueResponse(id);
+        return buildQueueResponse(id, runStarter, attachments);
     }
 
     @DeleteMapping("/{id}/queue/{index}")
@@ -89,7 +95,7 @@ public class SessionQueueController {
         SessionLookup.require(sessions, id);
         boolean removed = runStarter.removeQueued(id, index, revision);
         Checks.isTrue(removed, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试"));
-        return queueResponse(id);
+        return buildQueueResponse(id, runStarter, attachments);
     }
 
     @PostMapping("/{id}/queue/{index}/steer")
@@ -100,21 +106,25 @@ public class SessionQueueController {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少运行或队列版本，请刷新后重试"));
         Checks.isTrue(runStarter.steerQueued(id, request.runId(), index, request.revision()),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "任务或队列已变化，引导未发送，请查看最新队列"));
-        return queueResponse(id);
+        return buildQueueResponse(id, runStarter, attachments);
     }
 
-    private QueueResponse queueResponse(String id) {
-        List<RunStarter.QueuedMessage> messages = runStarter.queuedMessages(id);
-        return new QueueResponse(
-            messages.stream()
-                .map(message -> new QueueEntry(message.content(),
-                    attachments.displayAttachments(id, message.attachments()), message.imagePositions(),
-                    message.requirements() == null || message.requirements().empty() ? null
-                        : new QueueRequirementsView(message.requirements().constraints(),
-                            message.requirements().acceptance()),
-                    message.mode(), message.skill()))
-                .toList(),
-            RunStarter.queueRevision(messages), runStarter.queueHeld(id), runStarter.queueWaitingReason(id));
+    static QueueResponse buildQueueResponse(String sessionId, RunStarter runStarter, AttachmentService attachments) {
+        List<RunStarter.QueuedMessage> messages = runStarter.queuedMessages(sessionId);
+        List<QueueEntry> entries = messages.stream()
+            .map(message -> toQueueEntry(sessionId, message, attachments)).toList();
+        return new QueueResponse(entries, RunStarter.queueRevision(messages), runStarter.queueHeld(sessionId),
+            runStarter.queueWaitingReason(sessionId));
+    }
+
+    private static QueueEntry toQueueEntry(String sessionId, RunStarter.QueuedMessage message,
+        AttachmentService attachments) {
+        List<AttachmentService.DisplayAttachment> displayAttachments = attachments == null ? List.of()
+            : attachments.displayAttachments(sessionId, message.attachments());
+        QueueRequirementsView requirements = message.requirements() == null || message.requirements().empty() ? null
+            : new QueueRequirementsView(message.requirements().constraints(), message.requirements().acceptance());
+        return new QueueEntry(message.content(), displayAttachments, message.imagePositions(), requirements,
+            message.mode(), message.skill());
     }
 
     public record QueueSteerRequest(String runId, String revision) {

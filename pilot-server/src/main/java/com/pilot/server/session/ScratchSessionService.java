@@ -16,9 +16,9 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -38,20 +38,24 @@ import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.SqliteStore;
 
-/** 项目外随手会话（Scratch Session）服务：管理临时目录、收紧默认权限、文件清单、导出/转正式项目与安全清理。 */
+/**
+ * 项目外随手会话（Scratch Session）服务：管理临时目录、收紧默认权限、文件清单、导出/转正式项目与安全清理。
+ */
 @Component
-public final class ScratchSessionService {
-    private static final String DEFAULT_TITLE = "随手会话";
-    private static final int MAX_TITLE_CODE_POINTS = 120;
-    private static final Set<String> EXCLUDED_ENTRIES = Set.of(".pilot", ".git");
+public class ScratchSessionService {
 
-    private final SessionService sessions;
-    private final ProjectRepository projects;
-    private final PilotDataDir dataDir;
-    private final EffectivePermissionResolver permissions;
-    private final Clock clock;
-    private SessionCleanupService cleanup;
-    private SqliteStore sqliteStore;
+    private static final String DEFAULT_TITLE = "随手会话"; // 随手会话默认标题
+    private static final int MAX_TITLE_CODE_POINTS = 120; // 随手会话标题最大字符数
+    private static final Set<String> EXCLUDED_ENTRIES = Set.of(".pilot", ".git"); // 清单与导出排除的内部目录
+    private static final Pattern PATH_SEPARATOR = Pattern.compile("[/\\\\]"); // 跨平台路径分隔符匹配
+
+    private final SessionService sessions; // 会话元数据与工作区服务
+    private final ProjectRepository projects; // 项目仓储，用于随手会话转正式项目
+    private final PilotDataDir dataDir; // 本地数据根目录，用于定位 scratch 目录
+    private final EffectivePermissionResolver permissions; // 会话权限覆写服务
+    private final Clock clock; // 时间源，便于测试注入固定时钟
+    private SessionCleanupService cleanup; // 可选级联清理服务
+    private SqliteStore sqliteStore; // 可选 SQLite 存储，用于更新项目绑定
 
     @Autowired
     public ScratchSessionService(SessionService sessions, ProjectRepository projects, PilotDataDir dataDir,
@@ -62,10 +66,10 @@ public final class ScratchSessionService {
     /** 供单测与非容器环境直接装配。 */
     public ScratchSessionService(SessionService sessions, ProjectRepository projects, PilotDataDir dataDir,
         EffectivePermissionResolver permissions, Clock clock) {
-        this.sessions = Objects.requireNonNull(sessions, "sessions must not be null");
-        this.projects = Objects.requireNonNull(projects, "projects must not be null");
-        this.dataDir = Objects.requireNonNull(dataDir, "dataDir must not be null");
-        this.permissions = Objects.requireNonNull(permissions, "permissions must not be null");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.projects = Checks.isNotNull(projects, "projects 不能为空");
+        this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
+        this.permissions = Checks.isNotNull(permissions, "permissions 不能为空");
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
@@ -90,6 +94,7 @@ public final class ScratchSessionService {
         String effectiveTitle = customTitle ? title.strip() : DEFAULT_TITLE;
         Checks.isTrue(effectiveTitle.codePointCount(0, effectiveTitle.length()) <= MAX_TITLE_CODE_POINTS,
             () -> badRequest("标题不能超过 " + MAX_TITLE_CODE_POINTS + " 个字符"));
+
         Session created = sessions.createSession(effectiveTitle, null, null, true);
         Path scratchDir = requireInside(scratchRoot(), scratchRoot().resolve(created.id()), "随手会话目录越界");
         try {
@@ -134,6 +139,8 @@ public final class ScratchSessionService {
         Path realTarget = validateAndPrepareTarget(targetDir);
         Path sourceDir = resolveScratchDir(session, true);
         int copiedFiles = sourceDir == null ? 0 : copyScratchTree(sourceDir, realTarget);
+
+        // 1. 按需将随手会话升级为正式项目并绑定目标工作区
         String projectId = null;
         String resolvedName = null;
         if (convertToProject) {
@@ -150,6 +157,8 @@ public final class ScratchSessionService {
                 }, "绑定随手会话到正式项目失败: " + sessionId);
             }
         }
+
+        // 2. 按需安全清理原随手目录
         boolean deleted = false;
         if (deleteScratchAfter && sourceDir != null) {
             safeDeleteScratchDir(sourceDir);
@@ -188,9 +197,8 @@ public final class ScratchSessionService {
     }
 
     private Path validateAndPrepareTarget(String rawTargetDir) {
-        Checks.isTrue(rawTargetDir != null && !rawTargetDir.isBlank(), () -> badRequest("目标目录不能为空"));
-        String stripped = rawTargetDir.strip();
-        Checks.isTrue(stripped.indexOf('\0') < 0 && !Arrays.asList(stripped.split("[/\\\\]")).contains(".."),
+        String stripped = Checks.isNotBlank(rawTargetDir, () -> badRequest("目标目录不能为空"));
+        Checks.isTrue(stripped.indexOf('\0') < 0 && !Arrays.asList(PATH_SEPARATOR.split(stripped)).contains(".."),
             () -> badRequest("目标目录包含非法路径段（禁止 .. 或空字符）"));
         Path parsed;
         try {
@@ -206,6 +214,8 @@ public final class ScratchSessionService {
             () -> badRequest("目标目录不能位于随手会话根目录内或为符号链接"));
         Checks.isTrue(!Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)
             || Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS), () -> badRequest("目标路径已存在且不是目录"));
+
+        // 向上查找最近存在的祖先目录，防止经符号链接绕回随手根目录
         Path existing = normalized;
         while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
             existing = existing.getParent();

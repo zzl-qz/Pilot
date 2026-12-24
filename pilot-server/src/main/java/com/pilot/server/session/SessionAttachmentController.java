@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -29,17 +30,26 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
-/** 会话上传附件的读取与纯文本预览接口。 */
+/**
+ * 会话上传附件的读取与纯文本预览接口。
+ */
 @RestController
 @RequestMapping("/api/sessions")
-@RequiredArgsConstructor
 public class SessionAttachmentController {
-    private final SessionService sessions;
-    private final AttachmentReferences attachmentReferences;
 
-    /** 取回当前会话上传的附件；二进制文件用 attachment disposition 下载。 */
+    private static final int MAX_PREVIEW_TEXT_CHARS = 250_000; // 纯文本预览最大返回字符数
+    private static final Pattern UUID_PREFIX = Pattern.compile("^[a-fA-F0-9-]{36}-"); // 附件落盘名前缀 UUID
+    private static final Pattern UNSAFE_FILENAME_CHARS = Pattern.compile("[\\\\/\\r\\n\\p{Cntrl}]"); // 非法下载文件名字符
+
+    private final SessionService sessions; // 会话存在性查询服务
+    private final AttachmentReferences attachmentReferences; // 会话附件路径解析与归属校验器
+
+    public SessionAttachmentController(SessionService sessions, AttachmentReferences attachmentReferences) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.attachmentReferences = Checks.isNotNull(attachmentReferences, "attachmentReferences 不能为空");
+    }
+
+    /** 取回当前会话上传的附件；图片内嵌展示，其余二进制文件以 attachment disposition 下载。 */
     @GetMapping("/{id}/attachments/{file}")
     public ResponseEntity<Resource> attachment(@PathVariable String id, @PathVariable String file,
         @RequestParam(name = "name", required = false) String originalName) {
@@ -50,16 +60,7 @@ public class SessionAttachmentController {
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "附件不存在");
         }
-        MediaType type;
-        String sniffed = sniffImageMime(path);
-        if (sniffed != null) {
-            type = MediaType.parseMediaType(sniffed);
-        } else {
-            String lower = file.toLowerCase(Locale.ROOT);
-            type = lower.endsWith(".png") ? MediaType.IMAGE_PNG
-                : lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? MediaType.IMAGE_JPEG : lower.endsWith(".gif")
-                    ? MediaType.IMAGE_GIF : lower.endsWith(".webp") ? MediaType.parseMediaType("image/webp") : null;
-        }
+        MediaType type = resolveImageMediaType(path, file);
         ResponseEntity.BodyBuilder response = ResponseEntity.ok().header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "private, max-age=86400");
         if (type != null) {
@@ -76,14 +77,13 @@ public class SessionAttachmentController {
     @GetMapping("/{id}/attachments/{file}/preview-text")
     public ResponseEntity<?> attachmentPreviewText(@PathVariable String id, @PathVariable String file) {
         SessionLookup.require(sessions, id);
-        Path path;
         try {
-            path = attachmentReferences.resolve(id, file);
+            Path path = attachmentReferences.resolve(id, file);
             Checks.isTrue(DocumentRenderer.isRenderable(path.getFileName().toString()),
                 () -> new IllegalArgumentException("不支持此附件的内容预览"));
             String text = DocumentRenderer.inspect(path);
-            if (text.length() > 250_000) {
-                text = text.substring(0, 250_000) + "\n…内容过长，已截断";
+            if (text.length() > MAX_PREVIEW_TEXT_CHARS) {
+                text = text.substring(0, MAX_PREVIEW_TEXT_CHARS) + "\n…内容过长，已截断";
             }
             return ResponseEntity.ok(Map.of("text", text));
         } catch (IllegalArgumentException e) {
@@ -91,6 +91,27 @@ public class SessionAttachmentController {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "附件内容无法读取", e);
         }
+    }
+
+    private static MediaType resolveImageMediaType(Path path, String file) {
+        String sniffed = sniffImageMime(path);
+        if (sniffed != null) {
+            return MediaType.parseMediaType(sniffed);
+        }
+        String lower = file.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".png")) {
+            return MediaType.IMAGE_PNG;
+        }
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+            return MediaType.IMAGE_JPEG;
+        }
+        if (lower.endsWith(".gif")) {
+            return MediaType.IMAGE_GIF;
+        }
+        if (lower.endsWith(".webp")) {
+            return MediaType.parseMediaType("image/webp");
+        }
+        return null;
     }
 
     private static String sniffImageMime(Path path) {
@@ -102,9 +123,9 @@ public class SessionAttachmentController {
     }
 
     private static String safeDownloadName(String originalName, String storedName) {
-        String name = originalName == null || originalName.isBlank() ? storedName.replaceFirst("^[a-fA-F0-9-]{36}-", "")
-            : originalName;
-        String safe = name.replaceAll("[\\\\/\\r\\n\\p{Cntrl}]", "_").strip();
+        String name = originalName == null || originalName.isBlank()
+            ? UUID_PREFIX.matcher(storedName).replaceFirst("") : originalName;
+        String safe = UNSAFE_FILENAME_CHARS.matcher(name).replaceAll("_").strip();
         return safe.isBlank() ? "attachment" : safe;
     }
 }

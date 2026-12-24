@@ -15,14 +15,18 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
-
-/** 项目外随手会话（Scratch Session）HTTP 端点：创建、查看文件、导出/转正式项目与安全删除。 */
+/**
+ * 项目外随手会话（Scratch Session）HTTP 端点：创建、查看文件、导出/转正式项目与安全删除。
+ */
 @RestController
 @RequestMapping("/api/sessions")
-@RequiredArgsConstructor
 public class ScratchSessionController {
-    private final ScratchSessionService scratchSessions;
+
+    private final ScratchSessionService scratchSessions; // 随手会话生命周期与导出服务
+
+    public ScratchSessionController(ScratchSessionService scratchSessions) {
+        this.scratchSessions = Checks.isNotNull(scratchSessions, "scratchSessions 不能为空");
+    }
 
     @PostMapping("/scratch")
     public ScratchSessionService.CreatedScratchSession
