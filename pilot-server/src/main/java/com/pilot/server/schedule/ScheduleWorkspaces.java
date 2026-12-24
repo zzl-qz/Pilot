@@ -17,24 +17,27 @@ import com.pilot.server.tool.WorkspaceToolFactory;
 
 import lombok.extern.slf4j.Slf4j;
 
-/** 隔离 worktree 的创建、回收与交回逻辑，保持 ScheduleService 主调度状态机紧凑清晰。 */
+/**
+ * 定时任务隔离工作区协作者：负责 Git worktree 的创建、健康检查、安全回收与改动交回。
+ */
 @Slf4j
-final class ScheduleWorkspaces {
-    private final ScheduleRepository repository;
-    private final SessionService sessions;
-    private final RunStarter runs;
-    private final SkillService skills;
-    private final Clock clock;
-    private final GitWorktrees worktrees;
-    private final WorkspaceToolFactory toolFactory;
+class ScheduleWorkspaces {
+
+    private final ScheduleRepository repository; // 定时任务持久化仓储
+    private final SessionService sessions; // 会话查询服务
+    private final RunStarter runs; // 活跃运行检查接口
+    private final SkillService skills; // 可选技能目录校验服务
+    private final Clock clock; // 调度时钟
+    private final GitWorktrees worktrees; // 可选 Git worktree 管理服务
+    private final WorkspaceToolFactory toolFactory; // 可选工作区路径解析器
 
     ScheduleWorkspaces(ScheduleRepository repository, SessionService sessions, RunStarter runs, SkillService skills,
         Clock clock, GitWorktrees worktrees, WorkspaceToolFactory toolFactory) {
-        this.repository = repository;
-        this.sessions = sessions;
-        this.runs = runs;
+        this.repository = Checks.isNotNull(repository, "repository 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.runs = Checks.isNotNull(runs, "runs 不能为空");
         this.skills = skills;
-        this.clock = clock;
+        this.clock = Checks.isNotNull(clock, "clock 不能为空");
         this.worktrees = worktrees;
         this.toolFactory = toolFactory;
     }
@@ -77,13 +80,14 @@ final class ScheduleWorkspaces {
         if (worktrees.findByPath(target).isEmpty()) {
             return;
         }
+
         boolean safeToRemove = job.workspace().handedOffAt() != null || ScheduleState.CANCELLED.is(job.state());
         if (!safeToRemove) {
             if (!Files.exists(target)) {
                 safeToRemove = true;
             } else {
                 try {
-                    // 未交接且仍有实质改动的隔离产出必须保留给用户审阅；仅无改动的只读轮次自动回收。
+                    // 未交接且包含实质改动的隔离产出必须保留给用户审阅，仅无改动的只读轮次自动回收
                     safeToRemove = worktrees.preview(target).files().isEmpty();
                 } catch (RuntimeException e) {
                     log.debug("跳过清理周期任务 {} 隔离 worktree（无法确认改动状态）：{}", job.id(), e.getMessage());
@@ -94,6 +98,7 @@ final class ScheduleWorkspaces {
         if (!safeToRemove) {
             return;
         }
+
         var session = sessions.find(job.sessionId()).orElse(null);
         if (session == null || Objects.equals(session.workspace(), job.workspace().path())
             || Objects.equals(session.workspace(), job.workspace().base())) {
@@ -111,7 +116,7 @@ final class ScheduleWorkspaces {
     }
 
     ScheduledTask handoff(ScheduledTask job, String revision) {
-        Checks.isNotBlank(revision, () -> new IllegalArgumentException("请先预览改动"));
+        Checks.isNotBlank(revision, "请先预览改动");
         validateHandoff(job);
         worktrees.handoff(Path.of(job.workspace().path()), revision);
         return markHandedOff(job.id(), job.version());
@@ -121,7 +126,7 @@ final class ScheduleWorkspaces {
         Checks.isTrue(WireEnum.in(job.state(), ScheduleState.COMPLETED, ScheduleState.NEEDS_ATTENTION)
             && runs.activeRun(job.sessionId()).isEmpty(), () -> new IllegalStateException("任务还在运行或等待，请结束执行后交回"));
         Checks.isTrue(worktrees != null && job.workspace() != null && WorkspaceMode.ISOLATED.is(job.workspace().mode()),
-            () -> new IllegalArgumentException("该任务未使用独立工作区"));
+            "该任务未使用独立工作区");
         Checks.isTrue(job.workspace().handedOffAt() == null, () -> new IllegalStateException("改动已经交回，请在原目录查看"));
         var current = sessions.find(job.sessionId()).orElseThrow(() -> new IllegalArgumentException("执行对话不存在"));
         Checks.isTrue(Objects.equals(current.workspace(), job.workspace().path()),

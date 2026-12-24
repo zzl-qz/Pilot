@@ -7,15 +7,19 @@ import java.util.Objects;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.Tool;
+import com.pilot.kit.util.Checks;
 
-/** wait_until 唤醒工具封装；模型按固定工具名调用以预约下次唤醒。 */
-final class ScheduleWakeTool implements Tool {
-    private final ScheduleService service;
-    private final String sessionId;
+/**
+ * {@code wait_until} 唤醒工具封装：供模型在外部条件未就绪时保存进度并预约下次唤醒时刻。
+ */
+class ScheduleWakeTool implements Tool {
+
+    private final ScheduleService service; // 定时任务调度门面
+    private final String sessionId; // 当前执行会话 ID
 
     ScheduleWakeTool(ScheduleService service, String sessionId) {
-        this.service = service;
-        this.sessionId = sessionId;
+        this.service = Checks.isNotNull(service, "service 不能为空");
+        this.sessionId = Checks.isNotNull(sessionId, "sessionId 不能为空");
     }
 
     @Override

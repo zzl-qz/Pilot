@@ -12,13 +12,18 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
-
+/**
+ * 周期任务与模板管理接口：提供周期计划增改查控、立即运行、内置启动模板、时间预览与用户模板维护。
+ */
 @RestController
 @RequestMapping("/api/automation")
-@RequiredArgsConstructor
 public class AutomationController {
-    private final RecurringScheduleService service;
+
+    private final RecurringScheduleService service; // 周期任务调度服务
+
+    public AutomationController(RecurringScheduleService service) {
+        this.service = Checks.isNotNull(service, "service 不能为空");
+    }
 
     @GetMapping("/series")
     public Object list() {
@@ -39,7 +44,7 @@ public class AutomationController {
 
     @PutMapping("/series/{id}")
     public Object update(@PathVariable String id, @RequestBody UpdateInput input) {
-        Checks.isNotNull(input, () -> new IllegalArgumentException("缺少周期配置"));
+        Checks.isNotNull(input, "缺少周期配置");
         return service.update(id, input.version(), new RecurringScheduleService.Create(input.task(), input.cron(),
             input.misfire(), input.workspace(), input.modelProfileId(), input.reasoningEffort()));
     }
@@ -54,7 +59,7 @@ public class AutomationController {
 
     @PostMapping("/series/{id}")
     public Object control(@PathVariable String id, @RequestBody Control input) {
-        Checks.isTrue(input != null && input.action() != null, () -> new IllegalArgumentException("缺少操作"));
+        Checks.isTrue(input != null && input.action() != null, "缺少操作");
         return service.control(id, input.version(), input.action());
     }
 
@@ -68,6 +73,7 @@ public class AutomationController {
 
     @PostMapping("/times")
     public Object times(@RequestBody TimeInput input) {
+        Checks.isNotNull(input, "请填写执行时间和时区");
         return service.times(input.localTime(), input.timezone(), input.cron());
     }
 
@@ -81,6 +87,7 @@ public class AutomationController {
 
     @PostMapping("/templates")
     public Object template(@RequestBody TemplateInput input) {
+        Checks.isNotNull(input, "请填写模板名称和目标");
         return service.saveTemplate(input.id(), input.version(), input.name(), input.task());
     }
 

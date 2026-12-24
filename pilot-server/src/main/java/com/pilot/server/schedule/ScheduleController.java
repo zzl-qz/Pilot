@@ -13,13 +13,18 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
-
+/**
+ * 一次性定时任务管理接口：提供列表查询、创建、编辑、立即运行、隔离工作区交回预览与控制操作。
+ */
 @RestController
 @RequestMapping("/api/schedules")
-@RequiredArgsConstructor
 public class ScheduleController {
-    private final ScheduleService schedules;
+
+    private final ScheduleService schedules; // 定时任务调度服务
+
+    public ScheduleController(ScheduleService schedules) {
+        this.schedules = Checks.isNotNull(schedules, "schedules 不能为空");
+    }
 
     @GetMapping
     public List<ScheduledTask> list() {
@@ -59,7 +64,7 @@ public class ScheduleController {
 
     @PostMapping("/{id}/control")
     public ScheduledTask control(@PathVariable String id, @RequestBody Control body) {
-        Checks.isTrue(body != null && body.action() != null, () -> new IllegalArgumentException("缺少操作"));
+        Checks.isTrue(body != null && body.action() != null, "缺少操作");
         return schedules.control(id, body.action(), body.runAt());
     }
 }
