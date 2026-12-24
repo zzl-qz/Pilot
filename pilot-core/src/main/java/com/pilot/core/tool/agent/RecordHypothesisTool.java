@@ -198,6 +198,7 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
      */
     @Override
     public synchronized String execute(Args args) {
+        // 更新已有假设可以只传改动的部分，新建时至少要说清楚在验证什么
         String id = Copies.trimmed(args.hypothesisId());
         Entry previous = ledger.get(id);
         String title = Copies.trimmedOr(args.title(), previous == null ? "" : previous.title());
@@ -220,13 +221,15 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         String reason = Copies.trimmedOr(args.reason(), previous == null ? "" : previous.reason());
         String evidence = Copies.trimmedOr(args.evidence(), previous == null ? "" : previous.evidence());
         String callId = Copies.trimmed(args.evidenceCallId());
+
+        // 已经下过结论后再改标题或推翻条件，也属于改口，要和上一轮分开记
         boolean revised = previous != null && VERDICTS.contains(previous.status())
                 && (!previous.status().equals(status) || !title.equals(previous.title())
                 || !criteria.equals(previous.falsificationCriteria()));
         String revisionError = validateRevision(revised, round, lastRound, status, args);
         if (revisionError != null) return revisionError;
 
-        // 终态结论或显式携带 evidenceCallId 时，必须对照当前版本的工具观察完成实证核验
+        // 还在调查时可以保留原证据。要下结论，或指定了工具调用，就得回到那次实际输出核对
         int evidenceVersion = 0;
         if (!VERDICTS.contains(status) && callId.isEmpty()) {
             if (previous != null && evidence.equals(previous.evidence())) {
@@ -245,10 +248,13 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
                 return verified.getError();
             }
             callId = verified.getCallId();
+
+            // 只保存工具结果里真正找到的原话，不能把模型补写的内容也当成证据
             evidence = verified.getMatchedQuote();
             evidenceVersion = version;
         }
 
+        // 确认这一条能写进去以后再分配编号，避免失败的请求占用编号
         if (id.isEmpty()) {
             do {
                 id = "H" + ++sequence;

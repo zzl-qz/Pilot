@@ -197,6 +197,8 @@ class DeliveryDiffGuard {
         if (!Files.isDirectory(workspaceRoot) || !insideGitRepository(workspaceRoot)) {
             return "";
         }
+
+        // 只需要测试文件里真正增删的行。文件名放到 -- 后面，避免被 Git 当成选项
         List<String> command = new ArrayList<>();
         command.add("git");
         command.add("diff");
@@ -206,7 +208,7 @@ class DeliveryDiffGuard {
         command.addAll(testPaths);
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.directory(workspaceRoot.toFile());
-        // 丢弃 stderr 并禁用交互式凭据提示，防止 Windows/macOS/Linux 管道缓冲写满或挂起阻塞整个 Agent 线程。
+        // 不读取错误输出，也不等用户在终端输入凭据
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
         pb.environment().put("GIT_TERMINAL_PROMPT", "0");
         Process process = null;
@@ -214,6 +216,8 @@ class DeliveryDiffGuard {
             process = pb.start();
             process.getOutputStream().close();
             final Process started = process;
+
+            // 边等进程结束边读结果，否则差异太大时 Git 可能卡在写输出这一步
             CompletableFuture<byte[]> reader = CompletableFuture.supplyAsync(() -> {
                 try (var in = started.getInputStream()) {
                     return in.readNBytes(MAX_GIT_DIFF_BYTES);
@@ -227,6 +231,8 @@ class DeliveryDiffGuard {
                 return "";
             }
             byte[] stdout = reader.get(1, TimeUnit.SECONDS);
+
+            // 命令失败时即使读到部分文字也不能拿它判断测试有没有改过
             if (process.exitValue() != 0) {
                 return "";
             }

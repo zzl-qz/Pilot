@@ -82,7 +82,7 @@ final class WebSearchFormatter {
             }
         }
 
-        // 单一 SearXNG 模式保持既有确定性错误文案，兼容旧调用与测试
+        // 只查 SearXNG 时沿用旧的报错格式，调用方可以直接看到它返回的原因。
         if (plan.size() == 1 && plan.get(0) == WebSearchProvider.SEARXNG && outcomes.size() == 1) {
             ProviderOutcome only = outcomes.get(0);
             if (only.error() != null) {
@@ -110,6 +110,7 @@ final class WebSearchFormatter {
             collectUniqueSuggestions(outcome.suggestions(), suggestions, 5);
         }
 
+        // 只要有一家正常答复，就按没搜到处理。所有来源都出错时，才提示搜索不可用。
         if (anySuccessResponse) {
             StringBuilder text = new StringBuilder("未找到网页结果。\n已尝试来源: ").append(String.join("；", summaryParts));
             if (!suggestions.isEmpty()) {

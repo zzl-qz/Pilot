@@ -43,11 +43,13 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
                 .filter(s -> s != null && !s.isBlank())
                 .map(String::strip)
                 .toList();
+
+        // 没给工具名就只做检索，让调用方先看有哪些工具可选。
         if (names.isEmpty()) {
             return searchResponse(args.query());
         }
 
-        // 区分本次新启用、此前已启用、默认核心就绪、不可用与未知工具，避免模型误判反复开启
+        // 先记下已经打开的工具，才能告诉模型哪些可以直接用，哪些要等下一轮才拿到参数说明。
         List<String> previouslyEnabled = registry.enabledDeferredTools();
         ToolRegistry.EnableResult result = registry.enableDetailed(names);
         List<String> newlyOpened = result.opened().stream()
@@ -70,6 +72,8 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
             lines.add("以下内置核心工具默认已就绪，可直接调用（无需再次 enable_tools）：" + String.join("、", result.alreadyCore()) + "。");
             appendToolSummaries(lines, result.alreadyCore());
         }
+
+        // 已知但暂时用不了的工具要说清原因，拼错名字的交给后面单独提示。
         if (!result.unavailable().isEmpty()) {
             String details = result.unavailable().entrySet().stream()
                     .map(e -> e.getKey() + "（" + e.getValue() + "）")

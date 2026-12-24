@@ -109,20 +109,24 @@ class DeliveredViewTracker {
     }
 
     /**
-     * 登记本次实际向模型交付的行区间，自动合并重叠或相邻闭区间并滚动淘汰过期的近期片段
+     * 分开记两件事，这个版本的文件总共读过哪些行，以及最近几次每次读的是哪一段。
      */
     void record(Path key, String stamp, LineRange added, int totalLines) {
+        // 已经读到文件末尾时，最后只剩一两行很正常，不算刻意拆成小段反复读
         boolean tiny = added.length() <= ReadTracker.TINY_READ_LINES && added.end() < totalLines;
         long seq = activitySeq.incrementAndGet();
         int currentWriteEpoch = writeEpoch.get();
         DeliveredSlice nextSlice = new DeliveredSlice(added, seq, currentWriteEpoch);
 
         views.compute(key, (ignored, current) -> {
+            // 文件换过版本，原来的行号可能已经对不上，从这次读取重新算
             if (current == null || !stamp.equals(current.getStamp())) {
                 return new DeliveredState(stamp, totalLines, List.of(added), tiny ? 1 : 0, List.of(nextSlice));
             }
             List<LineRange> merged = LineRange.merge(current.getRanges(), added);
             int nextTiny = tiny ? current.getTinyReads() + 1 : current.getTinyReads();
+
+            // 判断是否刚刚读过时，只看上次写入之后的近期片段。合并后的范围仍留给全文检查
             List<DeliveredSlice> recent = new ArrayList<>(current.getRecentSlices().size() + 1);
             for (DeliveredSlice existing : current.getRecentSlices()) {
                 if (existing.getWriteEpoch() == currentWriteEpoch

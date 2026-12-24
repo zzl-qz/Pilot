@@ -78,7 +78,8 @@ class CommandTaskLogStore {
     void drainProcessOutput(CommandTaskEntry entry, BiConsumer<CommandTaskStatus, String> stopRequester) {
         StreamingRedactor redactor = new StreamingRedactor(entry.getSecrets());
         OutputDecoder decoder = new OutputDecoder();
-        try (InputStream in = entry.getProcess().getInputStream()) { // 先持续抽干管道，EOF 后再把解码器/脱敏器缓冲刷净
+        // 子进程关闭管道后，解码和脱敏还可能留着半个字符或一段未确认的内容。
+        try (InputStream in = entry.getProcess().getInputStream()) {
             drainInputStream(in, entry, redactor, decoder, stopRequester);
             flushTailOutput(entry, redactor, decoder, stopRequester);
         } catch (IOException e) {
@@ -97,13 +98,15 @@ class CommandTaskLogStore {
         long inputChars = 0L;
         byte[] buffer = new byte[READ_BUFFER_BYTES];
         int count;
-        while ((count = in.read(buffer)) >= 0) { // 每读到一批字节立刻解码脱敏写入，不等攒满换行
+        // 有的命令一直不换行，读到一段就处理一段，不能等整行凑齐。
+        while ((count = in.read(buffer)) >= 0) {
             String decoded = decoder.decode(buffer, count, false);
             if (rollingLogs) {
                 append(entry, SecretScrubber.scrub(redactor.accept(decoded, false)), stopRequester);
                 continue;
             }
-            int accepted = (int) Math.min(decoded.length(), outputLimit - inputChars); // 非滚动模式硬卡上限，超了马上停进程
+            // 普通日志达到上限就请求停止，最后这一批只保留剩余额度装得下的部分。
+            int accepted = (int) Math.min(decoded.length(), outputLimit - inputChars);
             inputChars += accepted;
             String chunk = decoded.substring(0, Math.max(0, accepted));
             append(entry, SecretScrubber.scrub(redactor.accept(chunk, false)), stopRequester);
@@ -260,11 +263,13 @@ class CommandTaskLogStore {
         if (!entry.isLogRolled()) {
             return;
         }
-        long now = System.nanoTime(); // 非强制刷盘时按 200ms 节流，防止高频日志把磁盘 IO 打满
+        // 日志密集时隔一段时间再写盘，结束时强制写完最后一批。
+        long now = System.nanoTime();
         if (!force && now - entry.getLastRolledFlushNanos() < ROLLING_FLUSH_INTERVAL_NANOS) {
             return;
         }
-        entry.setLastRolledFlushNanos(now); // 拼接头尾并做最终字节上限兜底，然后覆盖落盘
+        // 保留开头和最新的输出，拼好后再检查一次总字节数。
+        entry.setLastRolledFlushNanos(now);
         String combined = entry.getRolledHead() + entry.getRolledMarker()
             + entry.getRolledTail().substring(entry.getRolledTailStart());
         byte[] encoded = combined.getBytes(StandardCharsets.UTF_8);
@@ -298,7 +303,8 @@ class CommandTaskLogStore {
         if (maxBytes <= 0 || text.isEmpty()) {
             return "";
         }
-        int end = 0; // 按码点累加字节数，超预算立刻停
+        // 按完整字符累计字节数，避免刚好在一个汉字中间截断。
+        int end = 0;
         long bytes = 0L;
         while (end < text.length()) {
             int cp = text.codePointAt(end);
@@ -317,14 +323,16 @@ class CommandTaskLogStore {
         if (entry.getRolledTailBudget() <= 0 || chunk.isEmpty()) {
             return;
         }
-        StringBuilder tail = entry.getRolledTail(); // 追加新内容后，从逻辑起点往后滑，把超预算的最老字符丢掉
+        // 先移动起点，把最旧的文字排除在显示范围之外。
+        StringBuilder tail = entry.getRolledTail();
         tail.append(chunk);
         entry.addRolledTailBytes(chunkBytes);
         while (entry.getRolledTailBytes() > entry.getRolledTailBudget() && entry.getRolledTailStart() < tail.length()) {
             int cp = tail.codePointAt(entry.getRolledTailStart());
             entry.advanceRolledTailStart(Character.charCount(cp), utf8Size(cp));
         }
-        if (entry.getRolledTailStart() >= Math.min(ROLLING_COMPACT_CAP, entry.getRolledTailBudget())) { // 废弃前缀攒够了再一次性物理删掉
+        // 攒够一段再真正删掉，免得每次追加都搬动整段文字。
+        if (entry.getRolledTailStart() >= Math.min(ROLLING_COMPACT_CAP, entry.getRolledTailBudget())) {
             tail.delete(0, entry.getRolledTailStart());
             entry.setRolledTailStart(0);
         }
@@ -341,14 +349,16 @@ class CommandTaskLogStore {
 
         // 合并上次残留半字符与本批字节：先试严格 UTF-8，报错则永久切到 GBK 重解本批
         String decode(byte[] chunk, int length, boolean endOfInput) {
-            carry.write(chunk, 0, length); // 拼上跨批残留字节，清空 carry 准备本次解码
+            // 上次可能只读到一个字符的前几个字节，先和这批接起来。
+            carry.write(chunk, 0, length);
             byte[] bytes = carry.toByteArray();
             carry.reset();
             if (gbkMode) return decodeGbk(bytes, endOfInput);
             CharBuffer out = CharBuffer.allocate(bytes.length + 1);
             ByteBuffer in = ByteBuffer.wrap(bytes);
             CoderResult result = utf8.decode(in, out, endOfInput);
-            if (result.isUnderflow()) { // 合法 UTF-8（末尾半个字符留进 carry 等下一批）
+            // 末尾的字节还不够拼出完整字符时，先留给下一批。
+            if (result.isUnderflow()) {
                 saveCarry(bytes, in, false);
                 out.flip();
                 return out.toString();
@@ -362,7 +372,8 @@ class CommandTaskLogStore {
             StringBuilder text = new StringBuilder(bytes.length);
             ByteBuffer in = ByteBuffer.wrap(bytes);
             CharBuffer out = CharBuffer.allocate(Math.max(64, bytes.length + 1));
-            while (in.hasRemaining()) { // 循环解码直到缓冲耗尽，末尾残字节留在 carry 等下一批拼接
+            // GBK 的双字节字符也可能分两次读到，末尾落单的字节要保留。
+            while (in.hasRemaining()) {
                 CoderResult result = gbk.decode(in, out, endOfInput);
                 out.flip();
                 text.append(out);
@@ -398,7 +409,8 @@ class CommandTaskLogStore {
             pending.append(input);
             StringBuilder output = new StringBuilder();
             int offset = 0;
-            while (offset < pending.length()) { // -1 表示可能是某个密钥的前缀，先停在这等下批数据
+            // 返回负数说明末尾可能是密钥的开头，先等下一批，避免提前把前几位写进日志。
+            while (offset < pending.length()) {
                 int match = matchSecretAt(offset, end);
                 if (match < 0) break;
                 if (match > 0) {
@@ -406,7 +418,8 @@ class CommandTaskLogStore {
                     offset += match;
                     continue;
                 }
-                char value = pending.charAt(offset); // 末尾落单高代理也先等下一批低代理，防止劈断 emoji
+                // 有些字符由两个 UTF-16 单元组成。只读到前半个时，也要等下一批。
+                char value = pending.charAt(offset);
                 if (Character.isHighSurrogate(value) && offset + 1 == pending.length() && !end) break;
                 output.append(value);
                 offset++;

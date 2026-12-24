@@ -117,6 +117,8 @@ final class WindowsTokenSandbox {
         if (status != 0) {
             return OsSandbox.refused("隔离：命令未启动（Windows 受限令牌建立失败，沙箱未能建立，退出码 " + status + "）");
         }
+
+        // 能创建令牌，还得确认用它能启动子进程。用户目录的权限常常卡在这一步。
         if (!smokePassed(runner)) {
             return OsSandbox.refused("隔离：命令未启动（Windows 受限令牌无法启动子进程，沙箱未能建立；"
                     + "运行 scripts/repair-windows-sandbox-acl.ps1 排查文件权限后重试）");
@@ -225,6 +227,8 @@ final class WindowsTokenSandbox {
         try {
             Process process = new ProcessBuilder(argv).redirectErrorStream(true).start();
             StringBuilder out = new StringBuilder();
+
+            // 先让另一个线程读走输出。否则管道写满后，父子进程会一直等着对方。
             Thread reader = new Thread(() -> {
                 try {
                     out.append(new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
@@ -250,6 +254,8 @@ final class WindowsTokenSandbox {
                 return null;
             }
             String detail = out.toString().strip();
+
+            // 旧版运行器不支持单独做准备，下次在同一目录启动时就跳过这次探测。
             if (detail.contains("unknown option --prepare")) {
                 rememberBounded(PREPARED_KEYS, key);
                 return null;

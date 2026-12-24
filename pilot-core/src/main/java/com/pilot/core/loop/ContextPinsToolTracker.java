@@ -175,6 +175,7 @@ final class ContextPinsToolTracker {
     // 处理命令类工具回执：维护后台任务表、记录合格验证命令结果，以及更新/自愈命令死路
     private static void processCommandToolResult(ToolCall call, String text, boolean nestedSandbox,
         ContextPinsState state) {
+        // 优先记命令结果里实际执行的内容，没回显时再找这次调用的参数
         String header = commandHeader(text);
         String rawCmd = extractRawCommandLine(header);
         if (rawCmd.isEmpty() && ToolNames.RUN_COMMAND.equals(call.name()) && call.args() != null
@@ -182,6 +183,8 @@ final class ContextPinsToolTracker {
             rawCmd = ContextPinsState.singleLine(argCmd);
         }
         String status = extractStatus(header);
+
+        // 后台命令还在跑时只更新任务记录，停止命令自身的返回也不能当成原命令的结果
         updatePendingCommand(TASK_ID_LINE.matcher(header), status, rawCmd, state);
         if (CommandTaskStatus.active(status) || ToolNames.STOP_COMMAND.equals(call.name())) {
             return;
@@ -202,11 +205,15 @@ final class ContextPinsToolTracker {
         String workdir = directory.find() ? directory.group(1).strip()
             : call.args() != null && call.args().get("workdir") instanceof String dir ? dir.strip() : "";
         String scoped = workdir.isBlank() || ".".equals(workdir) ? rawCmd : rawCmd + " [workdir=" + workdir + "]";
+
+        // 工作目录不同就算两次检查。命令太长时保留短摘要，区分只在末尾不同的命令
         String displayCmd = ContextPinsState.summarizeCommand(scoped, ContextPinsState.MAX_COMMAND_CHARS);
         if (!displayCmd.equals(scoped)) {
             displayCmd += " #" + Sha256.hex(VerificationCheck.commandKey(scoped)).substring(0, 16);
         }
         String cmdKey = VerificationCheck.commandKey(displayCmd);
+
+        // 退出码是 0 还不够，文件变更追踪不完整时也不能把这次检查记成通过
         boolean untrackedVerify = text.contains(VERIFICATION_UNTRACKED_NOTE);
         boolean failed = ToolResults.isError(text) || ToolResults.isChangeTrackingIncomplete(text) || nestedSandbox
             || untrackedVerify || (exitCode != null && exitCode != 0)
@@ -216,6 +223,8 @@ final class ContextPinsToolTracker {
             recordVerificationCheck(kind, displayCmd, cmdKey, header, text, exitCode, status, passed, untrackedVerify,
                 state);
         }
+
+        // 同一条命令后来跑通了，就别再把之前的失败当成还没解决的问题
         if (passed && !rawCmd.isEmpty()) {
             ContextPinsDeadEnds.healCommandDeadEnds(state, rawCmd);
             return;

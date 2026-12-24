@@ -146,7 +146,8 @@ class ServiceReadinessProbe implements AutoCloseable {
                 if (chunk == null || chunk.text().isEmpty() || chunk.nextOffset() <= offset) {
                     return false;
                 }
-                offset = chunk.nextOffset(); // 推进偏移并裁剪超长窗口，只保留后半段和重叠区
+                // 下一轮只读新日志，旧日志保留末尾一段，防止匹配的文字刚好横跨两批。
+                offset = chunk.nextOffset();
                 window.append(chunk.text());
                 if (window.length() > PATTERN_BUFFER_MAX_CHARS) {
                     window.delete(0, window.length() - Math.max(PATTERN_OVERLAP_CHARS, PATTERN_BUFFER_MAX_CHARS / 2));
@@ -281,7 +282,8 @@ class ServiceReadinessProbe implements AutoCloseable {
         }
         String effectivePortEnv = portEnv == null || portEnv.isBlank() ? DEFAULT_PORT_ENV : portEnv.strip();
         String trimmed = rawReadyUrl.strip();
-        boolean placeholder = hasPortPlaceholder(trimmed, effectivePortEnv); // 写了端口占位符但没配端口来源，直接报错
+        // 地址里留了端口占位符，得先确认启动时从哪里取端口。
+        boolean placeholder = hasPortPlaceholder(trimmed, effectivePortEnv);
         if (placeholder && !hasPort) {
             return "readyUrl 包含端口占位符，但未设置 port 或 autoPort=true";
         }
@@ -407,7 +409,8 @@ class ServiceReadinessProbe implements AutoCloseable {
         if (location.isEmpty()) {
             return ProbeResult.notReady("HTTP " + statusCode + " 缺少 Location (" + target.getUri() + ")");
         }
-        ValidatedReadyUrl redirected; // 解析相对/绝对 Location 并复走完整回环安全校验
+        // 重定向后的地址可能指向另一台机器，拼出完整地址后要重新确认它仍指向本机。
+        ValidatedReadyUrl redirected;
         try {
             redirected = validateLoopbackReadyUrl(target.getUri().resolve(location).toString());
         } catch (IllegalArgumentException e) {

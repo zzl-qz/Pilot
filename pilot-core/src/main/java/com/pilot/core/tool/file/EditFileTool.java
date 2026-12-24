@@ -104,6 +104,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
             EditableText.DecodedText decoded = null;
             ExactEditBatch.Applied applied;
             try {
+                // 在内存里试完所有替换。哪怕只有最后一处没匹配上，前面的改动也不会写进文件。
                 decoded = EditableText.readDecodedForReplacement(file, rawPath);
                 applied = ExactEditBatch.apply(decoded.text(), edits, rawPath);
             } catch (IllegalArgumentException e) {
@@ -112,7 +113,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
                 return formatMatchFailure(null, e.getMessage(), lineCount);
             }
 
-            // 捕获诊断基线与写前快照，再二次复核新鲜度后原子落盘
+            // 留一份修改前的报错和文件快照。做这两件事也要花时间，写回前再确认文件没被别人改过。
             diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
             snapshots.beforeWrite(file);
             guardError = checkObserved(file, rawPath, true);
@@ -124,6 +125,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
             reads.observedEdit(file, applied.changes());
             reads.noteWrite();
 
+            // 对照前后两版，看看这次编辑有没有把刚改过的内容又改回去。
             oscillating = oscillationTracker.recordEdit(file, decoded.text(), applied.content());
             display = paths.display(file);
             String summary = formatSingleEditSummary(display, applied);

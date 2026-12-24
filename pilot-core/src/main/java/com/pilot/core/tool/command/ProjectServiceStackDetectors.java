@@ -182,7 +182,8 @@ final class ProjectServiceStackDetectors {
 
     // 按当前目录 -> 仓库根顺序检查 lockfile，依次优先 pnpm / yarn / bun，最后兜底 npm
     private static String detectNodePackageManager(Path realRoot, Path dir, boolean windows) {
-        for (Path base : List.of(dir, realRoot)) { // 支持 monorepo：子目录没 lockfile 时回查仓库根目录
+        // 多个子项目可能共用一份锁文件，当前目录没找到就再看仓库根目录。
+        for (Path base : List.of(dir, realRoot)) {
             if (ProjectServiceDetector.isSafeRegularFile(realRoot, base.resolve("pnpm-lock.yaml"))) {
                 return windows ? "pnpm.cmd" : "pnpm";
             }

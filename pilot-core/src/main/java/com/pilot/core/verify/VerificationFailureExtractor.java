@@ -163,6 +163,8 @@ public final class VerificationFailureExtractor {
             collectTaggedErrorLines(text, suite, target);
             return;
         }
+
+        // Surefire 常把同一次失败打印两遍，先把只写耗时的标题和具体报错分开。
         Matcher matcher = SUREFIRE_ERROR_LINE.matcher(text);
         List<TestFailureDetail> details = new ArrayList<>();
         List<TestFailureDetail> headers = new ArrayList<>();
@@ -181,7 +183,7 @@ public final class VerificationFailureExtractor {
             }
         }
 
-        // 优先保留具体断言明细，仅对没有明细覆盖的失败用例补充耗时标题行
+        // 同一个测试优先给出断言失败的原因，只有找不到详情时才补上标题。
         Set<String> coveredTargets = new LinkedHashSet<>();
         for (TestFailureDetail item : details) {
             if (target.size() >= MAX_ITEMS * 2) {

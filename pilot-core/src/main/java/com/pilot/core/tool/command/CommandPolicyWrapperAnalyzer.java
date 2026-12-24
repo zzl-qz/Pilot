@@ -104,7 +104,8 @@ final class CommandPolicyWrapperAnalyzer {
     private static int unwrapCommandWrapper(List<String> tokens) {
         int idx = 1;
         boolean queryOnly = false;
-        while (idx < tokens.size()) { // 跳过开关参数，遇到 -- 或第一个非选项词即停
+        // 跳过包装命令自己的选项，双横线后面才是它要启动的程序。
+        while (idx < tokens.size()) {
             String t = tokens.get(idx);
             if ("--".equals(t)) {
                 idx++;
@@ -127,7 +128,8 @@ final class CommandPolicyWrapperAnalyzer {
     // 跳过包装命令自身的选项（区分带值参数和纯开关），定位内层真实命令的起始下标
     private static int skipFlagOptions(List<String> tokens, Set<String> valuedFlags, boolean requireNonSingleDash) {
         int idx = 1;
-        while (idx < tokens.size()) { // 带值选项多跳 1 格，遇到 -- 或首个普通参数结束
+        // 选项带值时要连值一起跳过，避免把值认成命令名。
+        while (idx < tokens.size()) {
             String t = tokens.get(idx);
             if ("--".equals(t)) {
                 idx++;
@@ -190,7 +192,8 @@ final class CommandPolicyWrapperAnalyzer {
     private static int consumeXargsShortFlags(String flag, List<String> tokens, int idx, List<String> argFiles) {
         boolean consumesNext = false;
         boolean argFileNext = false;
-        for (int c = 1; c < flag.length(); c++) { // 遍历合并短参：带值选项会吃掉本段剩余字符或下一个 token
+        // 短选项可以连写。遇到带值的选项，值既可能紧跟在后面，也可能单独占一个参数。
+        for (int c = 1; c < flag.length(); c++) {
             char opt = flag.charAt(c);
             if (opt == 'e') break;
             if ("nPLIJdEsaRS".indexOf(opt) < 0) continue;
@@ -344,7 +347,8 @@ final class CommandPolicyWrapperAnalyzer {
 
     // 校验 xargs -a/--arg-file 指定的文件必须在工作区内且不是敏感凭据
     private static String validateXargsArgFiles(List<String> argFiles, Path workdir, PathValidator paths) {
-        for (String argFile : argFiles) { // 逐个拦截波浪号、敏感凭据和越出工作区的路径
+        // xargs 还可以从文件读参数，这些文件也要逐个检查。
+        for (String argFile : argFiles) {
             if (argFile == null || argFile.isBlank() || argFile.startsWith("~")) {
                 return "xargs -a/--arg-file 路径必须在工作区内：" + argFile;
             }
@@ -393,7 +397,8 @@ final class CommandPolicyWrapperAnalyzer {
     // 跳过 echo 选项和 printf 格式串，逐个校验准备送进 xargs 的路径参数
     private static String validateXargsEchoArgs(String innerLeaf, List<String> echoTokens, Path workdir,
                                                 PathValidator paths) {
-        int start = 1; // 跳过 echo -n/-e 开关和 printf 的 % 格式化模板
+        // echo 的开关和 printf 的格式串控制输出方式，检查路径时从它们后面开始。
+        int start = 1;
         String head = CommandPolicy.leaf(echoTokens.getFirst());
         while (start < echoTokens.size() && "echo".equals(head) && echoTokens.get(start).matches("-[neE]+")) {
             start++;
@@ -412,7 +417,8 @@ final class CommandPolicyWrapperAnalyzer {
     private static String validateXargsEchoToken(String innerLeaf, String rawToken, Path workdir,
                                                  PathValidator paths) {
         String raw = CommandRiskGuard.stripQuotes(rawToken);
-        for (String part : raw.split("[\\s\\u0000]+")) { // 逐项卡死变量展开、敏感凭据和越界路径
+        // 一个参数也能传进好几条路径，要拆开逐条检查，防止后面的路径越过工作区。
+        for (String part : raw.split("[\\s\\u0000]+")) {
             if (part.isEmpty()) continue;
             if (part.indexOf('$') >= 0 || part.indexOf('`') >= 0 || part.startsWith("~")) {
                 return "禁止通过 xargs 向 " + innerLeaf + " 传递动态或工作区外路径：" + part;

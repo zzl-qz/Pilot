@@ -211,7 +211,8 @@ final class MavenServiceDetector {
         if (depth >= MAX_MAVEN_DEPTH) {
             return;
         }
-        Matcher m = XML_MODULE.matcher(pom); // 逐条收齐子模块，如果子模块自身还是聚合父模块再下钻一层
+        // 一个子模块还可能有自己的模块清单，继续从它的 pom.xml 往下找。
+        Matcher m = XML_MODULE.matcher(pom);
         while (m.find()) {
             String rel = m.group(1).strip().replace('\\', '/');
             if (rel.isEmpty() || rel.contains("..")) {
@@ -388,7 +389,8 @@ final class MavenServiceDetector {
 
     // 按模块名/目录名关键字粗分启动顺序：1=注册/配置中心、2=网关、3=普通业务服务、4=控制台/监控
     private static int classifyStartupTier(String name, String relWorkdir) {
-        int slash = relWorkdir.lastIndexOf('/'); // 拼上模块名和最后一段目录名做大小写无关关键字匹配
+        // 项目名和目录名有时不一样，两边都看，避免漏掉可启动的模块。
+        int slash = relWorkdir.lastIndexOf('/');
         String leaf = slash >= 0 ? relWorkdir.substring(slash + 1) : relWorkdir;
         String lower = (name + " " + leaf).toLowerCase(Locale.ROOT);
         if (lower.contains("nameserver") || lower.contains("registry") || lower.contains("eureka")

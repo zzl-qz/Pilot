@@ -217,6 +217,8 @@ final class FileOutlineReferenceAnalyzer {
                                              List<DefinitionHit> definitions, List<FileReferences> refFiles,
                                              AtomicInteger scannedFiles) {
         String fileName = file.getFileName().toString();
+
+        // 只有没指定文件范围时才按默认规则过滤。用户点名要找的文件也可能是隐藏文件。
         if (globFilter == null
                 && (fileName.startsWith(".") || fileName.endsWith(".min.js") || fileName.endsWith(".min.css"))) {
             return;
@@ -236,7 +238,7 @@ final class FileOutlineReferenceAnalyzer {
             return;
         }
 
-        // 先收集定义行并利用缓存标识符集合尝试零读盘跳过
+        // 把定义所在的行记下来，后面逐行找引用时跳过，避免把声明算成一次使用。
         boolean hasExactDef = false;
         Set<Integer> defLines = new HashSet<>();
         for (Symbol extracted : parsed.getSymbols()) {
@@ -246,6 +248,8 @@ final class FileOutlineReferenceAnalyzer {
             defLines.add(extracted.getLine());
             hasExactDef = true;
         }
+
+        // 没有同名定义，缓存也能排除这个名字，就不用再读一遍正文。
         if (!hasExactDef && RepoMapBuilder.canSkipReferenceScan(parsed, symbol)) {
             return;
         }

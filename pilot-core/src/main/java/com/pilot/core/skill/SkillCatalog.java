@@ -206,6 +206,8 @@ public class SkillCatalog {
             if (slug.isEmpty() || slug.startsWith("#") || !VALID_NAME.matcher(slug).matches()) {
                 continue;
             }
+
+            // 外部技能已经用过这个名字，就让它覆盖内置版本。
             if (byName.containsKey(slug)) {
                 continue;
             }
@@ -213,6 +215,8 @@ public class SkillCatalog {
             if (content == null || content.isBlank()) {
                 continue;
             }
+
+            // 逐个解析，某一份 SKILL.md 写错了也不影响后面的技能。
             SkillFrontmatter.Parsed parsed;
             try {
                 parsed = SkillFrontmatter.parse(content);
@@ -227,7 +231,7 @@ public class SkillCatalog {
             }
             String command = parsed.getCommand();
             if (command != null && !commands.add(command)) {
-                // 外部技能优先占用同名快捷指令，内置技能保留本身但让出快捷命令
+                // 只撞了快捷指令，技能本身还能按名字用。
                 command = null;
             }
             Path virtualDir = Path.of("builtin", slug);

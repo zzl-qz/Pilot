@@ -306,11 +306,12 @@ final class RunCommandScriptBuilder {
         StringBuilder out = new StringBuilder();
         boolean inlineHeredoc = segment.stdinText() != null;
         if (WINDOWS) {
-            // 用独立脚本块将本段环境变量限制在当前命令，避免前缀变量泄漏到后续段
+            // PowerShell 把这段命令放进脚本块，先设置环境变量，再把输入接到命令前面。
             out.append("& { ");
             check.getEnv().forEach(
                 (name, value) -> out.append("$env:").append(name).append('=').append(psQuote(value)).append("; "));
             if (inlineHeredoc) {
+                // 正文可能带引号、换行或变量名，先编码再交给 PowerShell 解码，避免把内容当脚本执行。
                 String encodedBody =
                     Base64.getEncoder().encodeToString(segment.stdinText().getBytes(StandardCharsets.UTF_8));
                 out.append("[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('")
@@ -324,6 +325,7 @@ final class RunCommandScriptBuilder {
             out.append("& ").append(psQuote(tokens.get(0)));
         } else {
             if (inlineHeredoc) {
+                // 把正文作为 printf 的参数传入，里面的百分号就不会被当成格式符。
                 out.append("{ printf '%s' ").append(CommandChain.quote(segment.stdinText())).append(" | ");
             }
             check.getEnv()

@@ -192,7 +192,8 @@ final class ServiceRecipeSupport {
         if (rawWorkdir == null || rawWorkdir.isBlank()) {
             return ".";
         }
-        try { // 尽量解真实路径再相对化，消掉软链或大小写路径差异
+        // 先解析符号链接再算相对路径，避免同一目录因为写法不同被当成两个。
+        try {
             Path realRoot = root.toRealPath();
             Path resolved = Path.of(rawWorkdir).toAbsolutePath().normalize();
             if (Files.exists(resolved)) {
@@ -222,7 +223,8 @@ final class ServiceRecipeSupport {
         if (candidate == null || !Files.isRegularFile(candidate)) {
             return "";
         }
-        try { // 先校验真实路径仍在工作区内且体积没超限，再一次性读入 UTF-8 文本
+        // 读之前确认链接指向的文件仍在工作区内，也别把大文件整个读进内存。
+        try {
             Path real = candidate.toRealPath();
             if (!real.startsWith(realRoot) || Files.size(real) > MAX_INSPECT_BYTES) {
                 return "";
@@ -257,12 +259,14 @@ final class ServiceRecipeSupport {
     /** 检查已构建 JAR 是否比 pom.xml 或 src/main 源码更旧（超过 1 秒容差），防止拿陈旧包当最新构件 */
     static boolean isBuiltJarStale(Path modDir, Path jarFile, int maxSourceScanFiles) {
         try {
-            long jarMillis = Files.getLastModifiedTime(jarFile).toMillis(); // 先比对 pom.xml，改了依赖配置包必然过时
+            // pom.xml 比包更新时，包里的依赖可能已经过时。
+            long jarMillis = Files.getLastModifiedTime(jarFile).toMillis();
             Path pomFile = modDir.resolve("pom.xml");
             if (Files.isRegularFile(pomFile) && Files.getLastModifiedTime(pomFile).toMillis() - jarMillis > 1_000L) {
                 return true;
             }
-            Path srcMain = modDir.resolve("src/main"); // 再抽样扫描 src/main，任一源文件比 jar 新即判陈旧
+            // 再看源码的修改时间，找到一个比包新的文件就够了。
+            Path srcMain = modDir.resolve("src/main");
             if (!Files.isDirectory(srcMain)) {
                 return false;
             }
@@ -281,7 +285,8 @@ final class ServiceRecipeSupport {
         if (name.isBlank() || body.isBlank() || startsWithNonServerCommand(body)) {
             return -1;
         }
-        String lower = name.toLowerCase(Locale.ROOT); // 按 :/_/- 拆段，首段必须是服务启动词且后续段不含排除词
+        // 脚本名要分段看，像 dev:test 这样的名字虽然以 dev 开头，也不能当作启动命令。
+        String lower = name.toLowerCase(Locale.ROOT);
         String[] parts = lower.split("[:_-]+");
         if (parts.length < 2) {
             return -1;
@@ -295,7 +300,8 @@ final class ServiceRecipeSupport {
                 return -1;
             }
         }
-        if ("start".equals(head) && "dev".equals(parts[1])) { // start:dev 最贴近本地开发启动，排最前
+        // 同一个项目有多个启动脚本时，优先用专门给本地开发准备的 start:dev。
+        if ("start".equals(head) && "dev".equals(parts[1])) {
             return 10;
         }
         return switch (head) {
@@ -395,7 +401,8 @@ final class ServiceRecipeSupport {
         ServiceHarness.ServiceInfo info, String rawReadyUrl, String rawReadyPattern) {
         String portEnv = info.portEnv() == null || info.portEnv().isBlank() ? ServiceReadinessProbe.DEFAULT_PORT_ENV
             : info.portEnv();
-        String templateReadyUrl = formatTemplateReadyUrl(rawReadyUrl, info.url(), portEnv, info.port()); // 端口占位模板化，下次换端口也能直接用
+        // 把这次分配的端口换成占位符，下次启动换了端口也能复用这个地址。
+        String templateReadyUrl = formatTemplateReadyUrl(rawReadyUrl, info.url(), portEnv, info.port());
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("name", info.name());
         entry.put("kind", "runtime-verified");

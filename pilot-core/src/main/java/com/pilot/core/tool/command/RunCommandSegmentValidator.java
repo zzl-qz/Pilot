@@ -83,7 +83,8 @@ final class RunCommandSegmentValidator {
         SegmentCheck(List<String> tokens, List<String> effectiveTokens, Map<String, String> env, boolean readOnly,
             boolean trackChanges, Path redirect, boolean append, Path inputRedirect, Path stderrRedirect,
             boolean stderrAppend, Path cdTarget, String hostInstallReason, String confirmReason, String error) {
-            this.tokens = tokens; // 原始规整参数
+            // 保留原命令，同时记下去掉包装命令后的参数，后面检查实际要执行的程序。
+            this.tokens = tokens;
             this.effectiveTokens = effectiveTokens;
             this.env = env;
             this.readOnly = readOnly;
@@ -126,7 +127,8 @@ final class RunCommandSegmentValidator {
     static LeadingCdResult stripLeadingCd(PathValidator paths, List<CommandChain.Segment> segments,
         List<String> operators, Path workdir) {
         Path current = workdir;
-        while (!segments.isEmpty() && "cd".equals(segments.getFirst().tokens().getFirst())) { // 逐个吃掉开头的 cd
+        // 开头可能连续切换好几次目录，每一步都以上一次的结果为准。
+        while (!segments.isEmpty() && "cd".equals(segments.getFirst().tokens().getFirst())) {
             List<String> cd = segments.getFirst().tokens();
             int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(cd);
             if (segments.size() == 1 || targetIdx < 0
@@ -134,7 +136,8 @@ final class RunCommandSegmentValidator {
                 return new LeadingCdResult(current,
                     "ERROR: cd 只能写成命令开头的 \"cd 目录 && 命令\"；目录不会保留到下一次调用，请改用 workdir 参数");
             }
-            String cdTarget = cd.get(targetIdx); // 逐级拼在当前目录后面校验，防止逃出工作区
+            // 逐段检查路径，不能中途走出工作区，最后再切回来。
+            String cdTarget = cd.get(targetIdx);
             try {
                 current = paths.resolve(current.resolve(cdTarget).toString());
             } catch (RuntimeException e) {
@@ -295,7 +298,8 @@ final class RunCommandSegmentValidator {
     private static SegmentCheck checkInlineCdSegment(PathValidator paths, CommandChain.Segment segment, int index,
         int totalSegments, List<String> operators, Path activeWorkdir) {
         List<String> tokens = segment.tokens();
-        int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(tokens); // 先卡写法：不能带重定向、不能沾管道、不能放末尾
+        // cd 只影响本次调用后面的命令，单独放在末尾或接到管道里都不能按预期切换目录。
+        int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(tokens);
         if (targetIdx < 0 || segment.redirectTo() != null || segment.redirectFrom() != null
             || segment.stderrRedirectTo() != null) {
             return SegmentCheck.error("cd 必须写成 \"cd 目录\"，不能带重定向或多余参数");
@@ -307,7 +311,8 @@ final class RunCommandSegmentValidator {
         if (index == totalSegments - 1) {
             return SegmentCheck.error("cd 不能放在命令末尾；目录不会保留到下一次调用");
         }
-        String rawTarget = tokens.get(targetIdx); // 禁止 cd - / cd ~ 逃出工作区，再解析绝对路径校验
+        // 减号和波浪号会让 shell 自己选目录，无法在执行前确认目的地。
+        String rawTarget = tokens.get(targetIdx);
         if (rawTarget.isBlank() || "-".equals(rawTarget) || rawTarget.startsWith("~")) {
             return SegmentCheck.error("cd 目标必须在工作区内：" + rawTarget);
         }
@@ -327,7 +332,8 @@ final class RunCommandSegmentValidator {
     // 回退路径下提前拆壳检查 xargs，结合上游管道输出判断会不会拼出高危命令
     private static String checkFallbackXargs(PathValidator paths, CommandChain.Segment segment, Path workdir,
         List<List<String>> priorSegments) {
-        CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens()); // 先剥环境变量前缀，再拆 env/nice 壳
+        // 即使前面有环境变量、env 或 nice，也得找到真正执行的 xargs。
+        CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
         if (prefix.error() != null || prefix.tokens().isEmpty()) {
             return null;
         }
@@ -346,7 +352,8 @@ final class RunCommandSegmentValidator {
     // 汇总本段是否需要人工二次确认：先看命令本身风险，再看三个重定向有没有碰敏感凭据文件
     private static String resolveConfirmReason(List<String> effectiveTokens, String stdinText,
         CommandChain.Segment segment) {
-        String confirmReason = CommandPolicy.confirmReason(effectiveTokens, stdinText); // 命令本身没命中，再逐个查重定向路径
+        // 命令本身无需确认时，还要看重定向会读写哪些文件。
+        String confirmReason = CommandPolicy.confirmReason(effectiveTokens, stdinText);
         if (confirmReason == null && segment.redirectTo() != null
             && SensitiveFileGuard.isSensitivePath(segment.redirectTo())) {
             confirmReason = "高危命令需二次确认：重定向输出目标属于疑似敏感凭据或密钥文件（" + segment.redirectTo() + "）";
@@ -365,7 +372,8 @@ final class RunCommandSegmentValidator {
     // 校验子代理读写作用域（禁只读任务重定向写文件）、包管理器目标目录和通用参数安全边界
     private static String checkScopeAndArgs(PathValidator paths, AgentScope scope, List<String> tokens,
         List<String> effectiveTokens, Path effectiveWorkdir, CommandChain.Segment segment) {
-        if (scope != null && !scope.writable() // 只读作用域禁非空设备重定向，但允许 >/dev/null
+        // 只读时允许把输出丢进空设备，不能借重定向写入普通文件。
+        if (scope != null && !scope.writable()
             && ((segment.redirectTo() != null && !RunCommandScriptBuilder.isNullDeviceRedirect(segment.redirectTo()))
                 || segment.stderrRedirectTo() != null)) {
             return "只读任务不允许输出重定向写文件";
@@ -448,7 +456,8 @@ final class RunCommandSegmentValidator {
             return new ResolvedRedirect(null, false, null);
         }
         Path inputRedirect;
-        if (CurlCommandPolicy.isSafeTempFile(rawInput)) { // 放行临时文件（如 curl/脚本生成的中间载荷），其余走工作区校验
+        // 允许读指定的临时文件，其他输入路径都要重新检查是否在工作区内。
+        if (CurlCommandPolicy.isSafeTempFile(rawInput)) {
             inputRedirect = Path.of(rawInput.strip()).toAbsolutePath().normalize();
         } else {
             try {
@@ -466,7 +475,8 @@ final class RunCommandSegmentValidator {
         if (rawErr == null) return new ResolvedRedirect(null, false, null);
         Path stderrRedirect;
         boolean track = false;
-        if (CurlCommandPolicy.isSafeTempFile(rawErr)) { // 写到临时目录不算工作区改动，写工作区才需要追文件变化
+        // 临时文件不计入工作区变更，写进项目里的错误日志才需要跟踪。
+        if (CurlCommandPolicy.isSafeTempFile(rawErr)) {
             stderrRedirect = Path.of(rawErr.strip()).toAbsolutePath().normalize();
         } else {
             try {

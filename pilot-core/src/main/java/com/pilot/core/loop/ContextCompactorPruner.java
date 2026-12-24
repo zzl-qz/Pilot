@@ -235,8 +235,12 @@ final class ContextCompactorPruner {
                 && ContextCompactor.estimateTokens(messages) <= tokenCap)) {
             return 0;
         }
+
+        // 先记下还没处理过的消息有几条，后面删旧内容时不能碰到它们
         int pending = messages.size() - observedThrough;
         List<Message> snapshot = List.copyOf(messages);
+
+        // 保留关键进展也要占空间，先估出这部分需要给文字和附件说明留多少位置
         String pinnedState =
             ContextPins.capture(snapshot, snapshot.size(), ContextCompactorArtifacts.sourceFingerprint(snapshot));
         int pinCap = Math.min(DROP_PIN_MAX_CHARS, Math.max(256, charCap / 3));
@@ -264,6 +268,8 @@ final class ContextCompactorPruner {
             if (end > messages.size() - pending) {
                 break;
             }
+
+            // 删掉前先把附件单独收好。工具输出如果还没存过，稍后要明确提醒模型
             if (messages.subList(1, end).stream().anyMatch(ContextCompactorPruner::isUnarchivedToolOutput)) {
                 droppedUnarchived = true;
             }
@@ -274,6 +280,8 @@ final class ContextCompactorPruner {
             messages.subList(1, end).clear();
         }
         if (dropped <= 0) return 0;
+
+        // 按实际丢掉的范围重新提取进展，别把还在对话里的内容又重复写一遍
         int droppedEnd = Math.min(snapshot.size(), 1 + dropped);
         String droppedPins = ContextPins.capture(snapshot, droppedEnd,
             ContextCompactorArtifacts.sourceFingerprint(snapshot.subList(0, droppedEnd)));

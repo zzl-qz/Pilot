@@ -243,7 +243,8 @@ final class CommandRiskGuard {
     // 跳过 git 全局选项（如 -C dir、-c k=v、--no-pager），返回真正子命令（push/status 等）的下标
     static int gitSubcommandIndex(List<String> tokens) {
         int i = 1;
-        while (i < tokens.size()) { // 带值全局选项跳两格，其余短/长开关跳一格，首个非选项即子命令
+        // 有些 Git 全局选项会带一个值，例如 -C 后面的目录，不能把它当成子命令。
+        while (i < tokens.size()) {
             String token = tokens.get(i);
             if (GIT_VALUED_GLOBAL_FLAGS.contains(token)) {
                 i += 2;

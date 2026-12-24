@@ -180,7 +180,7 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         int startLine = requestedStart == null ? 1 : requestedStart;
         int lineCount = Math.min(requestedCount == null ? DEFAULT_LINES : requestedCount, MAX_LINES);
 
-        // 解析路径并校验敏感文件、存在性与文件类型
+        // 先检查能不能读，再提示文件是否存在，避免把受限路径的信息透露出去。
         ResolvedTarget target;
         try {
             target = resolveForRead(rawPath);
@@ -193,6 +193,7 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
             return denied;
         }
 
+        // 附件可能在工作区外，读不到时也别拿工作区里的同名文件来猜。
         String displayPath = target.isAttachment() ? file.toString() : paths.display(file);
         if (!Files.exists(file)) {
             String hint = target.isAttachment() ? "" : WorkspacePathSuggester.formatHint(paths, rawPath, true);

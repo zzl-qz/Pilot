@@ -26,6 +26,7 @@ class HypothesisObservation {
      * 核对模型给出的证据引用是否命中本次工具实际交付的原文行或文件行范围
      */
     String match(String citation) {
+        // 命令输出没有文件行号，引用要能对上一整行，允许省略行首的日志级别。
         if (path.isEmpty()) {
             return output.lines()
                     .map(String::strip)
@@ -40,7 +41,7 @@ class HypothesisObservation {
         String rangeStartBody = null;
         boolean rangeEndFound = false;
 
-        // 只认 read_file 实际交付的编号行，跳过总行数提示、重复读取提示等元数据
+        // 只看 read_file 返回的带行号正文，别把总行数或重复读取提示当成证据。
         for (var lines = output.lines().iterator(); lines.hasNext();) {
             String line = lines.next().strip();
             int separator = line.indexOf(" | ");
@@ -68,6 +69,7 @@ class HypothesisObservation {
             if (parsed == range.getEnd()) rangeEndFound = true;
         }
 
+        // 引用一段代码时要见过首尾两行。若引用还带了原文，就拿它跟首行核对。
         if (range != null && rangeStartBody != null && rangeEndFound
                 && (range.getExpectedBody().isEmpty() || range.getExpectedBody().equals(rangeStartBody))) {
             return path + ":" + range.getStart() + "-" + range.getEnd() + " " + rangeStartBody;

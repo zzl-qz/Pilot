@@ -161,7 +161,7 @@ final class WorkspacePathSuggester {
         List<Candidate> matches = new ArrayList<>();
         int[] visited = {0};
 
-        // 遇到构建/依赖目录或敏感目录直接剪枝整棵子树，访问到上限立刻停手
+        // 目录和文件共用一个计数器，项目里只有大量空目录时也能及时停下
         try {
             Files.walkFileTree(root, new SimpleFileVisitor<>() {
                 @Override
@@ -174,6 +174,7 @@ final class WorkspacePathSuggester {
                     }
                     String display = paths.display(dir);
                     if (guard.checkDirectory(display, dir).blocked()) return FileVisitResult.SKIP_SUBTREE;
+                    // 只找文件时仍要往目录里走，只是目录本身不参与排名
                     if (!filesOnly && paths.allows(dir)) {
                         scoreEntry(display, name == null ? "" : name.toString(), targetName, targetStem,
                                 parentTokens, matches);
@@ -183,6 +184,7 @@ final class WorkspacePathSuggester {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    // 推荐路径也会把文件名展示给模型，不能把无权读取的文件当成拼写建议
                     if (++visited[0] > MAX_VISITED_NODES) {
                         return FileVisitResult.TERMINATE;
                     }

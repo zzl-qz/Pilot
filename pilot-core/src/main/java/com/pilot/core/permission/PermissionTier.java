@@ -58,17 +58,20 @@ public enum PermissionTier {
     }
 
     /**
-     * 统一判定某次工具调用落入哪一层安全边界
+     * 审批卡要告诉用户，这次操作影响到哪里，出了问题能不能撤回。
      */
     public static PermissionTier classify(String toolName, Map<String, Object> args, boolean sandboxEnabled,
             boolean destructive, boolean unsandboxed, boolean outsideWorkspace) {
         String normalized = Copies.trimmed(toolName).toLowerCase(Locale.ROOT);
+        // 先看不可撤回的影响。比如执行 git push，回滚本地文件也撤不回已经推到远端的提交
         if (destructive || IRREVERSIBLE_TOOLS.contains(normalized)) {
             return OUT_OF_SANDBOX_IRREVERSIBLE;
         }
         if (hasIrreversibleArg(normalized, args)) {
             return OUT_OF_SANDBOX_IRREVERSIBLE;
         }
+
+        // 能撤回也不代表只影响工作区，尤其是没开沙箱时执行的命令
         if (unsandboxed || outsideWorkspace || NETWORK_OR_REMOTE_TOOLS.contains(normalized)) {
             return OUT_OF_SANDBOX_REVERSIBLE;
         }
@@ -79,7 +82,7 @@ public enum PermissionTier {
     }
 
     /**
-     * 检查命令文本是否命中不可逆破坏、外发或发布特征（与规则校验共享同一真源）
+     * 实际执行命令和保存放行规则时，都按同一份清单检查命令文本。
      */
     public static boolean hasIrreversibleCommandText(String rawCommand) {
         if (rawCommand == null || rawCommand.isBlank()) {
@@ -95,15 +98,17 @@ public enum PermissionTier {
     }
 
     /**
-     * 判定某条放行规则（工具名 + 匹配模式）所属的安全层级，供永久放行与会话临时允许入口统一拦截不可逆目标
+     * 保存放行规则时还不知道下次会传什么参数，要按这条规则可能放过的操作来判断。
      */
     public static PermissionTier classifyRule(String toolName, String pattern) {
         String normalizedTool = Copies.trimmed(toolName).toLowerCase(Locale.ROOT);
         String cleanPattern = Copies.trimmed(pattern);
+        // 允许所有工具也就允许了发布和推送，不能把通配符当成普通工具名
         if (normalizedTool.isEmpty() || "*".equals(normalizedTool) || IRREVERSIBLE_TOOLS.contains(normalizedTool)) {
             return OUT_OF_SANDBOX_IRREVERSIBLE;
         }
         if ("run_command".equals(normalizedTool)) {
+            // 整条命令都没限制时先拦下。指定了前缀的规则，去掉末尾的 :* 再检查命令本身
             if (cleanPattern.isEmpty() || "*".equals(cleanPattern) || ":*".equals(cleanPattern)) {
                 return OUT_OF_SANDBOX_IRREVERSIBLE;
             }
@@ -112,6 +117,8 @@ public enum PermissionTier {
                     : cleanPattern;
             return hasIrreversibleCommandText(probe) ? OUT_OF_SANDBOX_IRREVERSIBLE : OUT_OF_SANDBOX_REVERSIBLE;
         }
+
+        // 上传和下载会在站点和本机之间传文件，不能沿用普通浏览操作的放行范围
         if ("browser".equals(normalizedTool)) {
             String lower = cleanPattern.toLowerCase(Locale.ROOT);
             if (lower.startsWith("upload:") || "upload".equals(lower)

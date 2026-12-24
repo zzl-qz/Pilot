@@ -381,7 +381,7 @@ class AgentLoopContextSupport {
      * 构造暴露给 {@link LoopModelCaller} 的宿主机回调视图
      */
     LoopModelCaller.Host createModelCallerHost() {
-        // 用匿名适配器把 AgentLoopState 和当前类收口成窄接口，不让模型调用器直接依赖整坨运行态
+        // 模型请求期间仍要能停下来处理取消或用户补充的指令，这些操作沿用主循环的处理方式
         return new LoopModelCaller.Host() {
             @Override
             public boolean cancelled() {
@@ -403,6 +403,7 @@ class AgentLoopContextSupport {
                 return state.getPendingInput().get();
             }
 
+            // 计划可能刚被用户改过，调用时再取当前状态
             @Override
             public ExecutionPolicy executionPolicy() {
                 return state.getExecutionPolicy();
@@ -428,6 +429,7 @@ class AgentLoopContextSupport {
                 return state.requestMessages(messages, guidance);
             }
 
+            // 阶段提示可能只对这一轮有用，读、清除和扣减轮次都操作同一份记录
             @Override
             public boolean hasPhaseHint() {
                 return state.getPhaseHint().hasHint();

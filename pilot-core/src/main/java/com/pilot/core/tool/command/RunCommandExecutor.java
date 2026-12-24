@@ -395,7 +395,8 @@ class RunCommandExecutor {
         while ((count = stream.read(chunk)) != -1) {
             int remaining = RunCommandOutputFormatter.MAX_SYNC_OUTPUT_BYTES - output.size();
             if (remaining <= 0) {
-                truncated = true; // 超过上限后继续消费管道但不存内存，防子进程写阻塞
+                // 超出的内容丢掉，但要继续读。否则管道一满，子进程就写不下去了。
+                truncated = true;
                 continue;
             }
             output.write(chunk, 0, Math.min(count, remaining));

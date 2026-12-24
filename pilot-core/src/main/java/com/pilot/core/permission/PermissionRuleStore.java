@@ -205,6 +205,7 @@ public final class PermissionRuleStore {
                     return rules;
                 }
                 synchronized (this) {
+                    // 等锁时别人可能已经读过新配置，再比一次，省得重复读盘。
                     String again = fingerprint(workspace);
                     if (!again.equals(stamp)) {
                         rules = load(workspace);

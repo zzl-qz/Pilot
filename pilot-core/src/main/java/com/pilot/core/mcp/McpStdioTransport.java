@@ -131,6 +131,8 @@ class McpStdioTransport {
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         AtomicBoolean dispatched = new AtomicBoolean();
         AtomicBoolean writtenOk = new AtomicBoolean();
+
+        // 先登记谁在等这条回复，再发请求。服务端回得再快，读线程也能按编号找到它。
         pending.put(id, future);
         try {
             Map<String, Object> message = new LinkedHashMap<>();
@@ -138,6 +140,8 @@ class McpStdioTransport {
             message.put("id", id);
             message.put("method", method);
             message.put("params", params);
+
+            // 写请求和等回复共用一个截止时间，发送慢了就少等一会儿。
             write(message, deadline, dispatched).get(McpClient.remaining(deadline), TimeUnit.NANOSECONDS);
             writtenOk.set(true);
             JsonNode reply = future.get(McpClient.remaining(deadline), TimeUnit.NANOSECONDS);
@@ -152,7 +156,7 @@ class McpStdioTransport {
             if (writtenOk.get()) {
                 sendCancelNotification(id, "timeout");
             }
-            // 可安全取消的只读元数据单次响应超时仅取消本次请求，连续 3 次超时再熔断重建；写调用或发送阻塞立即断开
+            // 只读查询发出后偶尔等不到回复，可以只取消这一条。连续三次超时、发送卡住或涉及写入，都得断开连接。
             boolean softCancel = writtenOk.get() && isReadOnlyMetadataMethod(method)
                     && consecutiveReadTimeouts.incrementAndGet() < 3;
             if (!softCancel) {

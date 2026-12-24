@@ -130,8 +130,8 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
     /** 把各个 LSP 语义动作路由到对应客户端调用，对可选扩展能力（implementation/typeDefinition/callHierarchy）先查能力声明 */
     private String dispatchAction(String normalized, String rawAction, Args args, LspClient client, Path file,
         LspManager.ServerSpec spec) throws IOException {
-        // 常规动作（definition/references/hover/document_symbols/diagnostics）直接发请求；
-        // 可选能力先核对 serverCapabilities，明确不支持时直接告诉模型改用其他工具
+        // 查定义、找引用这类常用操作直接发给语言服务。
+        // 查实现、类型定义和调用关系要先看服务是否支持，免得把“不支持”误当成“没找到”。
         return switch (normalized) {
             case "definition" -> {
                 int[] pos = requirePosition(args);
@@ -140,6 +140,8 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             }
             case "references" -> {
                 int[] pos = requirePosition(args);
+
+                // 查引用默认把声明本身也列出来，调用方可以要求只看用到它的地方。
                 boolean includeDecl = args == null || args.includeDeclaration() == null || args.includeDeclaration();
                 yield LspToolFormatter.formatLocations(paths, "引用位置",
                     client.references(file, spec.languageId(), pos[0], pos[1], includeDecl));

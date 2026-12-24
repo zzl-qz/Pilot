@@ -156,6 +156,7 @@ public class RetryBudget {
      * 按分级退避档位与可选服务端 Retry-After 毫秒提示裁决下一次重试等待
      */
     public synchronized Decision afterFailure(String reason, Tier tier, long retryAfterMs) {
+        // 从第一次失败开始计时，后续的等待也占这段总时间
         long now = clock.getAsLong();
         if (!started) {
             started = true;
@@ -167,6 +168,8 @@ public class RetryBudget {
         long elapsed = Math.max(0L, now - startedAt);
         long remaining = settings.maxElapsedMs() <= 0 ? -1 : Math.max(0L, settings.maxElapsedMs() - elapsed);
         Tier effectiveTier = tier == null ? Tier.DEFAULT : tier;
+
+        // 连续断网单独计数。中间只要有一次换成别的错误，就不能当成一直连不上
         boolean connectionDrop = effectiveTier == Tier.NETWORK && ModelRetryPolicy.connectionLost(reason);
         consecutiveNetworkFailures = connectionDrop ? consecutiveNetworkFailures + 1 : 0;
         long delay = delayFor(Math.max(1, consecutiveFailures), effectiveTier);
@@ -180,6 +183,8 @@ public class RetryBudget {
             return new Decision(false, attempts, 0, elapsed, remaining, true,
                 clip(reason) + "（连续失败 " + consecutiveFailures + " 次，已熔断）");
         }
+
+        // 没触发连续失败限制，也得检查这轮还能重试几次、还能等多久
         if (attempts > settings.maxAttempts()) {
             return new Decision(false, attempts, 0, elapsed, remaining, false,
                 clip(reason) + "（重试次数已达上限 " + settings.maxAttempts() + "）");
@@ -196,7 +201,7 @@ public class RetryBudget {
             return new Decision(false, attempts, 0, elapsed, remaining, false,
                 clip(reason) + "（服务端要求冷却 " + retryAfterMs + " 毫秒，超过可用等待时间）");
         }
-        // 429 严格遵守服务端最早可重试时间；5xx 常见粗粒度 Retry-After 按上限封顶继续重试
+        // 限流时不能早于服务指定的时间重试。服务端故障给出的等待时间则有上限
         long effectiveHint = strictRateLimit ? retryAfterMs : Math.min(hintCap, retryAfterMs);
         long spread =
             strictRateLimit || effectiveTier == Tier.SERVER_ERROR ? Math.min(1_000L, effectiveHint / 10) : 0;

@@ -124,7 +124,7 @@ class RunFinisher {
         String lintSummary = lintNote.get();
         boolean showLintNote =
             !changed.isEmpty() && lintSummary != null && !lintSummary.isBlank() && !stopsOnLintFailure.getAsBoolean();
-        // 非只读会话且未经 Goal 独立核验时，只要存在 blocked 计划项就绝不伪装成 RunCompleted
+        // 计划里明确卡住的步骤，和只是还没打勾的步骤，决定能否结束时要分开看
         boolean blockedIncomplete = !readOnlySession && !verifiedByGoal && hasBlocked;
         boolean openIncomplete =
             completionEnabled && !readOnlySession && !verifiedByGoal && hasOpen && !verifiedDelivery;
@@ -132,6 +132,8 @@ class RunFinisher {
             if (showLintNote) {
                 content = appendNoteBlock(content, List.of("代码规范检查提示（" + lintSummary + "），已记录并放行，可在后续按需处理。"));
             }
+
+            // 还有事情没做完，历史记录和页面都要显示同一份进度，下轮才知道从哪里继续
             String partial = appendPartialSummary(content, planSummary);
             messages.set(messages.size() - 1, Message.assistant(partial, List.of(), reasoning));
             finalBlock.emit(partial, reasoning, events);
@@ -141,6 +143,8 @@ class RunFinisher {
             return new AgentLoop.Result(partial, RunFailureCode.TASK_INCOMPLETE.name(), conversation.apply(messages),
                 changed, checksOut, planSummary.plan());
         }
+
+        // 改动已经验证过但清单还没勾完时，保留结果，同时把未同步的步骤告诉用户
         ArrayList<String> notes = new ArrayList<>(2);
         if (showLintNote) {
             notes.add("代码规范检查提示（" + lintSummary + "），已记录并放行，可在后续按需处理。");
@@ -156,6 +160,8 @@ class RunFinisher {
         List<String> reportedOpenSteps =
             (completionEnabled || verifiedByGoal) && (readOnlySession || verifiedDelivery || verifiedByGoal) ? List.of()
                 : planSummary.openSteps();
+
+        // 先发完最后一段回答再通知任务结束，免得前端收到完成消息就停止监听
         finalBlock.emit(content.isBlank() ? "" : content, reasoning, events);
         events.accept(new RunCompleted(summary, changed, checksOut, planSummary.done(), planSummary.plan().size(),
             reportedOpenSteps));

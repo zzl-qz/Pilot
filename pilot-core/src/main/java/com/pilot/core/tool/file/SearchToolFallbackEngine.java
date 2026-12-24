@@ -89,6 +89,7 @@ final class SearchToolFallbackEngine {
             Files.walkFileTree(base, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
+                    // 目录里可能全是子目录，不能只等遇到普通文件才检查有没有超时
                     if (System.nanoTime() > deadline) {
                         timedOut[0] = true;
                         return FileVisitResult.TERMINATE;
@@ -97,6 +98,8 @@ final class SearchToolFallbackEngine {
                         capped[0] = true;
                         return FileVisitResult.TERMINATE;
                     }
+
+                    // 整个目录都不允许读，就不再逐个查看下面的文件
                     if (attributes.isSymbolicLink()) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
@@ -112,6 +115,7 @@ final class SearchToolFallbackEngine {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                    // 被过滤掉的文件也花了遍历时间，所以先计数，再看它是否符合搜索条件
                     if (System.nanoTime() > deadline) {
                         timedOut[0] = true;
                         return FileVisitResult.TERMINATE;
@@ -128,6 +132,7 @@ final class SearchToolFallbackEngine {
                     if (!matchesCompiledGlob(base, file, compiledGlob, basenameOnly)) {
                         return FileVisitResult.CONTINUE;
                     }
+                    // 调用方已经收够结果就可以停，没必要再走完整棵目录树
                     return stopAfter.test(file) ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
                 }
 

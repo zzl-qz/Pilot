@@ -350,7 +350,8 @@ final class ServiceLaunchPlanner {
         if (target == null || port < 1 || port > 65535) {
             return null;
         }
-        URI uri = target.getUri(); // 保留原协议、路径和查询串，仅替换端口（IPv6 补回方括号）
+        // 只换端口，保留协议、路径和查询参数。IPv6 地址拼回网址时要加方括号。
+        URI uri = target.getUri();
         String host = "::1".equals(target.getHost()) ? "[::1]" : target.getHost();
         String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
         String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
@@ -406,7 +407,8 @@ final class ServiceLaunchPlanner {
 
     // 串联校验附加环境变量、主端口/探活端口范围与 readyUrl 静态安全性
     private static String validatePortsEnvAndReadyUrl(ServiceHarness.StartRequest request, String portEnv) {
-        String envError = validateExtraEnv(request.env()); // 先拦非法或受保护环境变量，再查端口和探活地址
+        // 环境变量、端口和就绪检查地址都要在启动前核实，免得进程启动后才发现连不上。
+        String envError = validateExtraEnv(request.env());
         if (envError != null) {
             return envError;
         }
@@ -451,7 +453,8 @@ final class ServiceLaunchPlanner {
         if (env == null || env.isEmpty()) {
             return null;
         }
-        for (Map.Entry<String, String> entry : env.entrySet()) { // 既卡格式又防覆盖 PATH/LD_PRELOAD 等高危变量
+        // 变量名写对了也要看它会不会改变可执行文件或动态库的查找位置。
+        for (Map.Entry<String, String> entry : env.entrySet()) {
             String key = entry.getKey();
             if (key == null || !ServiceReadinessProbe.ENV_NAME_PATTERN.matcher(key).matches()) {
                 return "环境变量名无效：" + key;

@@ -151,9 +151,13 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         if (request.stdin() != null && !request.stdin().isEmpty()) {
             argv.add("-i");
         }
+
+        // 只用本地已有的镜像，启动命令时不额外联网下载。
         argv.add("--pull=never");
         argv.add("--init");
         argv.add("--network=" + (request.network() ? "bridge" : "none"));
+
+        // 容器的根目录只读，临时文件单独放进限大小的 /tmp。
         argv.add("--read-only");
         argv.add("--tmpfs");
         argv.add("/tmp:rw,noexec,nosuid,size=256m");
@@ -167,7 +171,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         argv.add(request.limits().memoryMb() + "m");
         argv.add("--cpus");
         argv.add(String.valueOf(request.limits().cpus()));
-        // Linux bind mount 的构建产物归宿主工作区属主，避免遗留 root 权限目录
+        // Linux 下默认用工作区属主的身份跑，免得构建产物归 root，用户自己删不掉。
         argv.add("--user");
         argv.add(containerUser.isEmpty() ? workspaceOwner(root) : containerUser);
         argv.add("--mount");
