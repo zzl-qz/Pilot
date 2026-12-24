@@ -319,11 +319,9 @@ class SubagentServiceRegistry {
     private List<String> expandSubtreeLayer(List<String> frontier, Set<String> visited, List<LiveAgent> matches) {
         List<String> next = new ArrayList<>();
         for (LiveAgent agent : liveAgents.values()) {
-            // 这里先记下访问过的编号，再判断父会话。更深层的任务也会提前被记下，下一轮就可能漏掉。
-            if (agent.completion.isDone() || !visited.add(agent.agentId)
-                || !frontier.contains(agent.parentSessionId)) {
-                continue;
-            }
+            if (agent.completion.isDone() || !frontier.contains(agent.parentSessionId)) continue;
+            // 只给这一层找到的任务做标记。孙任务还得等下一轮拿到它的父会话编号才能匹配。
+            if (!visited.add(agent.agentId)) continue;
             matches.add(agent);
             next.add(agent.childSessionId);
         }

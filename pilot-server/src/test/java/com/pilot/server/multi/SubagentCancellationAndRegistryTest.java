@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -47,6 +48,7 @@ import com.pilot.core.workspace.AgentScope;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.multi.SubagentLiveState.LiveAgent;
 import com.pilot.server.store.SqliteStore;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
@@ -191,6 +193,68 @@ class SubagentCancellationAndRegistryTest {
         assertTrue(service.list(rootSession).stream().noneMatch(s -> "running".equals(s.status())),
             service.list(rootSession).toString());
         service.shutdown();
+    }
+
+    @Test
+    void cancellingDescendantsReachesEveryLevelButLeavesOtherBranchesAlone() {
+        var registry = new SubagentServiceRegistry(new JdbcSubagentStore((SqliteStore)null, mapper),
+            new ConcurrentHashMap<>());
+        try {
+            LiveAgent parent = registerAgent(registry, "root", "parent", "run");
+            LiveAgent child = registerAgent(registry, "parent", "child", "child-run");
+            LiveAgent grandchild = registerAgent(registry, "child", "grandchild", "nested-run");
+            LiveAgent leaf = registerAgent(registry, "grandchild", "leaf", "leaf-run");
+            LiveAgent sibling = registerAgent(registry, "root", "sibling", "run");
+            LiveAgent finished = registerAgent(registry, "child", "finished", "finished-run");
+            finished.completion.complete(null);
+
+            registry.cancelDescendants("parent");
+
+            assertTrue(child.cancelled.get());
+            assertTrue(grandchild.cancelled.get(), "遍历第一层时不能提前把孙任务标为已访问");
+            assertTrue(leaf.cancelled.get());
+            assertFalse(parent.cancelled.get());
+            assertFalse(sibling.cancelled.get());
+            assertFalse(finished.cancelled.get());
+        } finally {
+            registry.shutdown();
+        }
+    }
+
+    @Test
+    void cancellingRunReachesNestedPipelineTasksWithTheirOwnRunIds() {
+        var registry = new SubagentServiceRegistry(new JdbcSubagentStore((SqliteStore)null, mapper),
+            new ConcurrentHashMap<>());
+        try {
+            LiveAgent direct = registerAgent(registry, "root", "direct", "run");
+            LiveAgent pipeline = registerAgent(registry, "root", "pipeline", "run:pipeline");
+            LiveAgent child = registerAgent(registry, "pipeline", "child", "child-run");
+            LiveAgent leaf = registerAgent(registry, "child", "leaf", "leaf-run");
+            LiveAgent unrelated = registerAgent(registry, "root", "other", "other-run");
+
+            registry.cancelRunAgents("run");
+
+            assertTrue(direct.cancelled.get());
+            assertTrue(pipeline.cancelled.get());
+            assertTrue(child.cancelled.get());
+            assertTrue(leaf.cancelled.get(), "流水线下面的任务换了运行编号，也要沿父会话继续取消");
+            assertFalse(unrelated.cancelled.get());
+        } finally {
+            registry.shutdown();
+        }
+    }
+
+    private static LiveAgent registerAgent(SubagentServiceRegistry registry, String parent, String child, String run) {
+        LiveAgent live = new LiveAgent("agent-" + child, parent, "root", run, child, child) {
+            @Override
+            void cancel() {
+                super.cancel();
+                // 模拟工作线程收到取消后立即退出，不让测试依赖线程调度或等待超时。
+                completion.complete(null);
+            }
+        };
+        registry.registerLive(live.agentId, live);
+        return live;
     }
 
     @Test
