@@ -16,15 +16,13 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.message.Message;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.util.FileTrees;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -32,15 +30,17 @@ import tools.jackson.databind.json.JsonMapper;
  * CLI 交互会话持久化仓库：按工作区保存在 {@code <workspace>/.pilot/cli-sessions/<sessionId>.json}，
  * 采用原子落盘与严格会话 ID 校验，支持 {@code --resume}、{@code --list-sessions} 与 {@code /rewind}。
  */
-public final class CliSessionStore {
-    private static final Logger log = LoggerFactory.getLogger(CliSessionStore.class);
-    private static final Pattern SAFE_SESSION_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
-    private static final DateTimeFormatter ID_TIME_FORMAT =
-        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
-    private static final int MAX_TITLE_LENGTH = 60;
+@Slf4j
+public class CliSessionStore {
 
-    private final Path sessionsDir;
-    private final ObjectMapper mapper;
+    private static final Pattern SAFE_SESSION_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$"); // 安全会话 ID 字符集
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+"); // 标题与摘要空白折叠正则
+    private static final DateTimeFormatter ID_TIME_FORMAT =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC); // 会话 ID UTC 时间戳格式
+    private static final int MAX_TITLE_LENGTH = 60; // 自动推导会话标题最大字符数
+
+    private final Path sessionsDir; // 规范化后的会话存储目录
+    private final ObjectMapper mapper; // 会话 JSON 编解码器
 
     /** 单轮问答快照。 */
     public record CliTurn(int turnIndex, String userPrompt, String assistantText, List<String> changedFiles,
@@ -76,15 +76,19 @@ public final class CliSessionStore {
         }
     }
 
+    /** 上下文压缩结果：保留最近几轮原样消息，并将更早轮次折叠为紧凑摘要。 */
+    public record Compaction(boolean compacted, List<Message> messages, int beforeCount, int afterCount,
+        int beforeChars, int afterChars) {
+    }
+
     public CliSessionStore(Path sessionsDir) {
-        Checks.isNotNull(sessionsDir, () -> new IllegalArgumentException("sessionsDir must not be null"));
-        this.sessionsDir = sessionsDir.toAbsolutePath().normalize();
+        this.sessionsDir = Checks.isNotNull(sessionsDir, "sessionsDir 不能为空").toAbsolutePath().normalize();
         this.mapper = JsonMapper.builder().build();
     }
 
     public static CliSessionStore forWorkspace(Path workspace) {
-        Checks.isNotNull(workspace, () -> new IllegalArgumentException("workspace must not be null"));
-        return new CliSessionStore(workspace.toAbsolutePath().normalize().resolve(".pilot").resolve("cli-sessions"));
+        Path root = Checks.isNotNull(workspace, "workspace 不能为空").toAbsolutePath().normalize();
+        return new CliSessionStore(root.resolve(".pilot").resolve("cli-sessions"));
     }
 
     public Path sessionsDir() {
@@ -92,7 +96,7 @@ public final class CliSessionStore {
     }
 
     public static String sanitizeSessionId(String raw) {
-        String candidate = Checks.isNotBlank(raw, () -> new IllegalArgumentException("会话 ID 不能为空"));
+        String candidate = Checks.isNotBlank(raw, "会话 ID 不能为空");
         Checks.isTrue(SAFE_SESSION_ID.matcher(candidate).matches(),
             () -> new IllegalArgumentException("会话 ID 仅支持 1-64 位字母、数字、下划线或短横线：" + raw));
         return candidate;
@@ -118,7 +122,7 @@ public final class CliSessionStore {
     }
 
     public CliSessionRecord save(CliSessionRecord session) throws IOException {
-        Checks.isNotNull(session, () -> new IllegalArgumentException("session must not be null"));
+        Checks.isNotNull(session, "session 不能为空");
         String safeId = sanitizeSessionId(session.sessionId());
         String now = Instant.now().toString();
         String createdAt = session.createdAt().isBlank() ? now : session.createdAt();
@@ -171,7 +175,7 @@ public final class CliSessionStore {
 
     public CliSessionRecord appendTurn(CliSessionRecord session, String userPrompt, String assistantText,
         List<String> changedFiles) throws IOException {
-        Checks.isNotNull(session, () -> new IllegalArgumentException("session must not be null"));
+        Checks.isNotNull(session, "session 不能为空");
         List<CliTurn> updatedTurns = new ArrayList<>(session.turns());
         int nextIndex = updatedTurns.size() + 1;
         String now = Instant.now().toString();
@@ -185,8 +189,8 @@ public final class CliSessionStore {
 
     /** 从会话尾部回退指定轮次并原子落盘，返回裁剪后的最新记录。 */
     public CliSessionRecord rewind(CliSessionRecord session, int turnsToDrop) throws IOException {
-        Checks.isNotNull(session, () -> new IllegalArgumentException("session must not be null"));
-        Checks.isTrue(turnsToDrop >= 1, () -> new IllegalArgumentException("回退轮数必须大于等于 1"));
+        Checks.isNotNull(session, "session 不能为空");
+        Checks.isTrue(turnsToDrop >= 1, "回退轮数必须大于等于 1");
         int keep = Math.max(0, session.turns().size() - turnsToDrop);
         List<CliTurn> remaining = new ArrayList<>(session.turns().subList(0, keep));
         String title = remaining.isEmpty() ? "" : deriveTitle(session.title(), remaining);
@@ -194,11 +198,6 @@ public final class CliSessionStore {
             session.model(), session.permissionMode(), session.reasoningEffort(), session.createdAt(),
             Instant.now().toString(), remaining);
         return save(updated);
-    }
-
-    /** 上下文压缩结果：保留最近几轮原样消息，并将更早轮次折叠为紧凑摘要。 */
-    public record Compaction(boolean compacted, List<Message> messages, int beforeCount, int afterCount,
-        int beforeChars, int afterChars) {
     }
 
     /** 将持久化轮次转换为可直接喂给 {@code AgentLoop.run(prompt, history, listener)} 的对话历史。 */
@@ -250,7 +249,7 @@ public final class CliSessionStore {
             if (!"user".equals(msg.role()) && !"assistant".equals(msg.role())) {
                 continue;
             }
-            String text = msg.content().strip().replaceAll("\\s+", " ");
+            String text = WHITESPACE.matcher(msg.content().strip()).replaceAll(" ");
             if (text.isEmpty()) {
                 continue;
             }
@@ -296,7 +295,7 @@ public final class CliSessionStore {
         if (turns == null || turns.isEmpty()) {
             return "";
         }
-        String firstPrompt = turns.getFirst().userPrompt().strip().replaceAll("\\s+", " ");
+        String firstPrompt = WHITESPACE.matcher(turns.getFirst().userPrompt().strip()).replaceAll(" ");
         if (firstPrompt.length() <= MAX_TITLE_LENGTH) {
             return firstPrompt;
         }

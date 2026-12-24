@@ -17,19 +17,20 @@ import com.pilot.kit.util.Checks;
  * 交互式 CLI 终端审批代理：在终端向用户展示工具名、操作摘要与风险等级，
  * 支持单次放行（y）、本会话同类放行（a）与默认拒绝（N / 空行 / EOF）。
  */
-public final class InteractiveCliApprovalBroker implements ApprovalBroker {
-    static final String APPROVAL_PROMPT = "允许执行？ [y]允许 / [a]本会话同类放行 / [N]拒绝 > ";
-    private static final String ANSI_YELLOW = "\u001B[33m";
-    private static final String ANSI_RED = "\u001B[31m";
-    private static final String ANSI_DIM = "\u001B[2m";
-    private static final String ANSI_RESET = "\u001B[0m";
+public class InteractiveCliApprovalBroker implements ApprovalBroker {
 
-    private final BufferedReader input;
-    private final PrintStream out;
-    private final boolean ansiEnabled;
-    private final Object promptLock = new Object();
-    private final Set<String> sessionAllowedKeys = ConcurrentHashMap.newKeySet();
-    private final Map<String, String> rejectionReasons = new ConcurrentHashMap<>();
+    static final String APPROVAL_PROMPT = "允许执行？ [y]允许 / [a]本会话同类放行 / [N]拒绝 > "; // 终端审批输入提示语
+    private static final String ANSI_YELLOW = "\u001B[33m"; // 普通风险审批标题样式
+    private static final String ANSI_RED = "\u001B[31m"; // 高风险不可逆审批标题样式
+    private static final String ANSI_DIM = "\u001B[2m"; // 弱化提示样式
+    private static final String ANSI_RESET = "\u001B[0m"; // ANSI 样式重置码
+
+    private final BufferedReader input; // 终端标准输入读取器（可为空表示非交互）
+    private final PrintStream out; // 审批卡片输出流
+    private final boolean ansiEnabled; // 是否输出 ANSI 颜色控制符
+    private final Object promptLock = new Object(); // 串行化终端交互问答的锁
+    private final Set<String> sessionAllowedKeys = ConcurrentHashMap.newKeySet(); // 本会话已同类放行的工具键集合
+    private final Map<String, String> rejectionReasons = new ConcurrentHashMap<>(); // 按 callId 暂存的拒绝原因
 
     public InteractiveCliApprovalBroker(BufferedReader input, PrintStream out) {
         this(input, out, false);
@@ -37,7 +38,7 @@ public final class InteractiveCliApprovalBroker implements ApprovalBroker {
 
     public InteractiveCliApprovalBroker(BufferedReader input, PrintStream out, boolean ansiEnabled) {
         this.input = input;
-        this.out = Checks.isNotNull(out, () -> new IllegalArgumentException("out must not be null"));
+        this.out = Checks.isNotNull(out, "out 不能为空");
         this.ansiEnabled = ansiEnabled;
     }
 

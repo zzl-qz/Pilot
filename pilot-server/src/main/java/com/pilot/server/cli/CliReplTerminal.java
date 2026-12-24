@@ -21,28 +21,26 @@ import com.pilot.core.event.ToolStarted;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.cli.CliSessionStore.CliSessionRecord;
+
+import lombok.Getter;
 
 /**
  * 交互式 CLI 终端渲染与展示工具：跨平台 ANSI 检测、实时流式块输出、工具进度、会话列表与 git diff 展示。
  */
 final class CliReplTerminal {
-    static final String ANSI_CYAN = "\u001B[36m";
-    static final String ANSI_DIM = "\u001B[2m";
-    static final String ANSI_GREEN = "\u001B[32m";
-    static final String ANSI_YELLOW = "\u001B[33m";
-    static final String ANSI_RESET = "\u001B[0m";
 
-    private static final int GIT_CAPTURE_MAX_BYTES = 64 * 1024;
-    private static final Duration GIT_COMMAND_TIMEOUT = Duration.ofSeconds(10);
+    static final String ANSI_CYAN = "\u001B[36m"; // 青色提示与标题样式
+    static final String ANSI_DIM = "\u001B[2m"; // 弱化辅助信息样式
+    static final String ANSI_GREEN = "\u001B[32m"; // 成功状态提示样式
+    static final String ANSI_YELLOW = "\u001B[33m"; // 警告或回退提示样式
+    static final String ANSI_RESET = "\u001B[0m"; // ANSI 样式重置码
+
+    private static final int GIT_CAPTURE_MAX_BYTES = 64 * 1024; // git 命令输出捕获字节上限
+    private static final Duration GIT_COMMAND_TIMEOUT = Duration.ofSeconds(10); // git 命令执行超时
 
     private CliReplTerminal() {
-    }
-
-    record TerminalIo(BufferedReader reader, PrintStream out, PrintStream err, boolean ansi) {
-        String style(String ansiCode, String text) {
-            return ansi ? ansiCode + text + ANSI_RESET : text;
-        }
     }
 
     /** 跨平台 ANSI 能力检测：遵循 NO_COLOR、TERM=dumb 与 Windows 非 ANSI 终端回落。 */
@@ -72,10 +70,10 @@ final class CliReplTerminal {
     static void printBanner(TerminalIo io, Path workspace, CliSessionRecord session, PermissionMode mode, int maxSteps,
         boolean resumed) {
         String action = resumed ? "已恢复交互会话" : "已启动交互会话";
-        io.out().println(io.style(ANSI_CYAN, "Pilot CLI REPL — " + action + "：" + session.sessionId()));
-        io.out().println(io.style(ANSI_DIM, "工作区：" + workspace + " | 权限：" + modeLabel(mode) + " | 单轮步数上限：" + maxSteps
-            + (resumed ? " | 已恢复 " + session.turns().size() + " 轮" : "")));
-        io.out().println(io.style(ANSI_DIM, "输入 /help 查看命令，输入 /exit 或 Ctrl+D 退出并保存。"));
+        io.getOut().println(io.style(ANSI_CYAN, "Pilot CLI REPL — " + action + "：" + session.sessionId()));
+        io.getOut().println(io.style(ANSI_DIM, "工作区：" + workspace + " | 权限：" + modeLabel(mode) + " | 单轮步数上限："
+            + maxSteps + (resumed ? " | 已恢复 " + session.turns().size() + " 轮" : "")));
+        io.getOut().println(io.style(ANSI_DIM, "输入 /help 查看命令，输入 /exit 或 Ctrl+D 退出并保存。"));
     }
 
     static void printSlashHelp(PrintStream out) {
@@ -150,15 +148,37 @@ final class CliReplTerminal {
         return value != null && !value.isBlank();
     }
 
+    /** 终端输入输出流与 ANSI 着色能力封装。 */
+    @Getter
+    static class TerminalIo {
+
+        private final BufferedReader reader; // 终端标准输入读取器
+        private final PrintStream out; // 标准输出流
+        private final PrintStream err; // 标准错误输出流
+        private final boolean ansi; // 当前终端是否启用 ANSI 样式
+
+        TerminalIo(BufferedReader reader, PrintStream out, PrintStream err, boolean ansi) {
+            this.reader = reader;
+            this.out = Checks.isNotNull(out, "out 不能为空");
+            this.err = Checks.isNotNull(err, "err 不能为空");
+            this.ansi = ansi;
+        }
+
+        String style(String ansiCode, String text) {
+            return ansi ? ansiCode + text + ANSI_RESET : text;
+        }
+    }
+
     /** 单轮事件流式渲染器：增量输出助手文本块，并避免定稿事件重复打印。 */
-    static final class TurnRenderer {
-        private final TerminalIo io;
-        private final Set<String> streamedBlocks = new HashSet<>();
-        private boolean atLineStart = true;
-        private boolean emittedText;
+    static class TurnRenderer {
+
+        private final TerminalIo io; // 终端输出句柄
+        private final Set<String> streamedBlocks = new HashSet<>(); // 已通过流式增量输出的文本块 ID
+        private boolean atLineStart = true; // 光标当前是否位于行首
+        private boolean emittedText; // 本轮是否已向终端输出助手文本
 
         TurnRenderer(TerminalIo io) {
-            this.io = io;
+            this.io = Checks.isNotNull(io, "io 不能为空");
         }
 
         void onEvent(SessionEvent event) {
@@ -175,8 +195,8 @@ final class CliReplTerminal {
 
         void finishLine() {
             if (!atLineStart) {
-                io.out().println();
-                io.out().flush();
+                io.getOut().println();
+                io.getOut().flush();
                 atLineStart = true;
             }
         }
@@ -184,8 +204,8 @@ final class CliReplTerminal {
         void finishWithFallback(String finalText) {
             if (!emittedText && finalText != null && !finalText.isBlank()) {
                 ensureLineStart();
-                io.out().println(finalText);
-                io.out().flush();
+                io.getOut().println(finalText);
+                io.getOut().flush();
                 atLineStart = true;
                 return;
             }
@@ -197,8 +217,8 @@ final class CliReplTerminal {
                 || preview.delta().isEmpty()) {
                 return;
             }
-            io.out().print(preview.delta());
-            io.out().flush();
+            io.getOut().print(preview.delta());
+            io.getOut().flush();
             streamedBlocks.add(preview.blockId());
             atLineStart = preview.delta().endsWith("\n");
             emittedText = true;
@@ -210,8 +230,8 @@ final class CliReplTerminal {
             }
             if (!streamedBlocks.contains(block.blockId()) && block.text() != null && !block.text().isEmpty()) {
                 ensureLineStart();
-                io.out().println(block.text());
-                io.out().flush();
+                io.getOut().println(block.text());
+                io.getOut().flush();
                 atLineStart = true;
                 emittedText = true;
             } else {
@@ -222,20 +242,20 @@ final class CliReplTerminal {
         private void onToolStarted(ToolStarted started) {
             ensureLineStart();
             String suffix = started.summary() == null || started.summary().isBlank() ? "" : " " + started.summary();
-            io.out().println(io.style(ANSI_DIM, "  [工具] " + started.name() + suffix));
-            io.out().flush();
+            io.getOut().println(io.style(ANSI_DIM, "  [工具] " + started.name() + suffix));
+            io.getOut().flush();
         }
 
         private void onToolCompleted(ToolCompleted completed) {
             ensureLineStart();
             String summary = completed.resultSummary() == null ? "完成" : completed.resultSummary().strip();
-            io.out().println(io.style(ANSI_DIM, "  [完成] " + summary + " (" + completed.latencyMs() + "ms)"));
-            io.out().flush();
+            io.getOut().println(io.style(ANSI_DIM, "  [完成] " + summary + " (" + completed.latencyMs() + "ms)"));
+            io.getOut().flush();
         }
 
         private void ensureLineStart() {
             if (!atLineStart) {
-                io.out().println();
+                io.getOut().println();
                 atLineStart = true;
             }
         }
