@@ -115,6 +115,7 @@ public final class AcpProtocol {
         out.flush();
     }
 
+    /** 把 JSON 解析错误转成客户端认得的错误码，当前这一条消息单独报错。 */
     public static JsonNode parsePayload(ObjectMapper mapper, byte[] payload) {
         try {
             JsonNode node = mapper.readTree(payload);
@@ -150,6 +151,7 @@ public final class AcpProtocol {
         return "o:" + id;
     }
 
+    /** 字符串“1”和数字 1 是两个请求，等待回执时不能共用一个键。 */
     public static String idKey(Object id) {
         if (id == null) {
             return "null";
@@ -163,6 +165,7 @@ public final class AcpProtocol {
         return "o:" + id;
     }
 
+    /** 请求即使没有返回内容，也要带原来的 ID 和一个空结果。 */
     public static Map<String, Object> response(JsonNode id, Object result) {
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("jsonrpc", JSONRPC_VERSION);
@@ -171,6 +174,7 @@ public final class AcpProtocol {
         return envelope;
     }
 
+    /** 出错也要带回原请求编号，客户端才知道该结束哪一次等待。 */
     public static Map<String, Object> errorResponse(JsonNode id, int code, String message, Object data) {
         Map<String, Object> error = new LinkedHashMap<>();
         error.put("code", code);
@@ -185,6 +189,7 @@ public final class AcpProtocol {
         return envelope;
     }
 
+    /** 通知不要求对方回复，所以没有请求 ID。 */
     public static Map<String, Object> notification(String method, Object params) {
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("jsonrpc", JSONRPC_VERSION);
@@ -206,6 +211,7 @@ public final class AcpProtocol {
         return envelope;
     }
 
+    /** 必填项要有实际内容，只有空格也算没填。 */
     public static String requireString(JsonNode params, String field) {
         Checks.isTrue(params != null && params.isObject(),
             () -> new RpcException(ERR_INVALID_PARAMS, "Missing params object"));
@@ -215,6 +221,7 @@ public final class AcpProtocol {
         return value.asText();
     }
 
+    /** 只有没传值时才用默认值，传了别的类型就要指出参数错误。 */
     public static String optionalString(JsonNode params, String field, String fallback) {
         if (params == null || !params.isObject()) {
             return fallback;
@@ -228,6 +235,7 @@ public final class AcpProtocol {
         return value.asText();
     }
 
+    /** 缺省时交给调用方决定取值，传入小数或数字字符串时直接报参数错误。 */
     public static Integer optionalInt(JsonNode params, String field) {
         if (params == null || !params.isObject()) {
             return null;
@@ -241,6 +249,7 @@ public final class AcpProtocol {
         return value.intValue();
     }
 
+    /** 跳过消息之间的空行，遇到输入结束才返回空引用。 */
     private static byte[] readNonEmptyLine(BufferedInputStream in) throws IOException {
         while (true) {
             byte[] line = readRawLine(in, MAX_FRAME_BYTES);
@@ -253,6 +262,7 @@ public final class AcpProtocol {
         }
     }
 
+    /** 首行已经被读走，接着读到头部和正文之间的空行。 */
     private static byte[] readContentLengthBody(BufferedInputStream in, String firstHeader) throws IOException {
         int contentLength = parseContentLengthHeader(firstHeader, -1);
         for (int count = 1; count < MAX_HEADER_LINES; count++) {
@@ -266,15 +276,18 @@ public final class AcpProtocol {
             String header = new String(next, StandardCharsets.UTF_8).strip();
             contentLength = parseContentLengthHeader(header, contentLength);
         }
+        // 先限制长度再分配空间，长度按字节算，不能按中文字符个数算。
         int expectedLength = contentLength;
         Checks.isTrue(expectedLength > 0 && expectedLength <= MAX_FRAME_BYTES,
             () -> new RpcException(ERR_PARSE, "Invalid Content-Length: " + expectedLength));
         byte[] payload = in.readNBytes(expectedLength);
+        // 读到流末尾可能拿不到约定的字节数，不能把半条消息交给解析器。
         Checks.isTrue(payload.length == expectedLength,
             () -> new RpcException(ERR_PARSE, "Truncated JSON-RPC Content-Length payload"));
         return payload;
     }
 
+    /** 遇到其他头字段时保留已经读到的长度。 */
     private static int parseContentLengthHeader(String header, int current) {
         String lower = header.toLowerCase(Locale.ROOT);
         if (!lower.startsWith(CONTENT_LENGTH_PREFIX)) {
@@ -288,12 +301,14 @@ public final class AcpProtocol {
         }
     }
 
+    /** 按字节找换行符，别把下一段定长正文提前读进字符缓冲区。 */
     private static byte[] readRawLine(BufferedInputStream in, int maxBytes) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
         int b;
         boolean sawAny = false;
         while ((b = in.read()) != -1) {
             sawAny = true;
+            // 同时兼容 LF 和 CRLF。
             if (b == '\n') {
                 return stripTrailingCr(buffer);
             }
@@ -301,6 +316,7 @@ public final class AcpProtocol {
                 () -> new RpcException(ERR_PARSE, "JSON-RPC frame exceeds max byte limit: " + maxBytes));
             buffer.write(b);
         }
+        // 区分“没有下一行”和“最后一行没带换行符”。
         if (!sawAny) {
             return null;
         }

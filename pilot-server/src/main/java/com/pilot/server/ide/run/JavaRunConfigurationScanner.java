@@ -54,12 +54,14 @@ final class JavaRunConfigurationScanner {
         }
         for (Path projectDir : mavenRoots) {
             String workdirRel = RunConfiguration.normalizeRelativePath(root.relativize(projectDir).toString());
+            // 命令从 Maven 项目根目录执行，子模块通过 -pl 指定。
             String mvn = resolveWrapper(projectDir, windows, "mvnw.cmd", "./mvnw", "mvnw", "mvn");
             for (String subMod : BuildModuleScanner.collectMavenModules(projectDir, validator, ignoredDirs)) {
                 Path modDir = subMod.isEmpty() ? projectDir : projectDir.resolve(subMod);
                 String fullMod = RunConfigurationDetector.joinRel(workdirRel, subMod);
                 scanMavenEntries(new MavenTarget(root, modDir, workdirRel, subMod, fullMod, mvn), scanBudget, configs);
             }
+            // 入口要按模块找，测试和编译则给每个 Maven 项目各留一份。
             String prefix = workdirRel.isEmpty() ? "auto:maven" : "auto:maven:" + RunConfiguration.slug(workdirRel);
             String suffix = workdirRel.isEmpty() ? "" : " (" + workdirRel + ")";
             String src = RunConfigurationDetector.joinRel(workdirRel, "pom.xml");
@@ -91,6 +93,7 @@ final class JavaRunConfigurationScanner {
 
             String prefix = workdirRel.isEmpty() ? "auto:gradle" : "auto:gradle:" + RunConfiguration.slug(workdirRel);
             String suffix = workdirRel.isEmpty() ? "" : " (" + workdirRel + ")";
+            // Spring Boot 用 bootRun，普通 Gradle 项目走 run，调试参数也不一样。
             String runCmd = gradle + (rootBoot ? " bootRun" : " run");
             String dbgCmd = rootBoot ? runCmd + " \"-Dspring-boot.run.jvmArguments=" + RunConfiguration.JDWP_ARG + "\""
                 : runCmd + " --debug-jvm";
@@ -105,6 +108,7 @@ final class JavaRunConfigurationScanner {
         }
     }
 
+    /** 工作区同时带着 Maven 和 Gradle 时，Spring Boot 入口只从 Maven 那边添加。 */
     private static void detectGradleSpringBootEntries(Path root, Path projectDir, PathValidator validator,
         String workdirRel, String gradle, boolean hasMaven, AtomicInteger scanBudget,
         Map<String, RunConfiguration> configs) {
@@ -119,6 +123,7 @@ final class JavaRunConfigurationScanner {
         }
     }
 
+    /** 每个模块找自己的启动类，工作区里所有模块共用扫描文件数的上限。 */
     static List<JavaEntry> scanJavaEntries(Path root, Path moduleDir, AtomicInteger scanBudget) {
         Path javaRoot = moduleDir.resolve("src").resolve("main").resolve("java");
         if (!Files.isDirectory(javaRoot) || Files.isSymbolicLink(javaRoot) || scanBudget.get() <= 0) {
@@ -134,6 +139,7 @@ final class JavaRunConfigurationScanner {
         } catch (IOException | RuntimeException error) {
             log.warn("扫描 Java 源码目录失败（{}）：{}", javaRoot, error.getMessage());
         }
+        // 先排好文件顺序再限制入口个数，减少目录遍历顺序对结果的影响。
         files.sort(Comparator.comparing(Path::toString));
 
         List<JavaEntry> entries = new ArrayList<>();
@@ -146,11 +152,13 @@ final class JavaRunConfigurationScanner {
                 entries.add(parsed);
             }
         }
+        // 把 Spring Boot 应用放前面，同类入口按完整类名排。
         entries.sort(
             Comparator.comparing((JavaEntry item) -> !item.isSpringBoot()).thenComparing(JavaEntry::getMainClass));
         return entries;
     }
 
+    /** 优先用项目自带的构建脚本，当前平台没有对应脚本时才找系统命令。 */
     static String resolveWrapper(Path root, boolean windows, String winFile, String posixCmd, String posixFile,
         String fallback) {
         if (windows) {
@@ -159,11 +167,13 @@ final class JavaRunConfigurationScanner {
         return isRegularNonLink(root.resolve(posixFile)) ? posixCmd : fallback;
     }
 
+    /** 根据入口类型生成运行和调试命令，子模块还要先把依赖准备好。 */
     private static void scanMavenEntries(MavenTarget target, AtomicInteger scanBudget,
         Map<String, RunConfiguration> configs) {
         List<JavaEntry> entries = scanJavaEntries(target.getRoot(), target.getModuleDir(), scanBudget);
         long bootCount = entries.stream().filter(JavaEntry::isSpringBoot).count();
         String subMod = target.getSubMod();
+        // 带空格的模块名要当成 -pl 的一个完整参数。
         String quotedSub = subMod.contains(" ") ? "\"" + subMod + "\"" : subMod;
         String moduleFlag = subMod.isEmpty() ? "" : " -pl " + quotedSub;
         String compileBefore = target.getMvn() + (subMod.isEmpty() ? "" : " -pl " + quotedSub + " -am")
@@ -172,6 +182,7 @@ final class JavaRunConfigurationScanner {
 
         for (JavaEntry entry : entries) {
             if (entry.isSpringBoot()) {
+                // 同一模块有多个启动类时，才需要告诉插件具体运行哪个。
                 String mainFlag = bootCount > 1 ? " \"-Dspring-boot.run.main-class=" + entry.getMainClass() + "\"" : "";
                 addSpringBootConfig(configs, target.getWorkdirRel(), target.getFullMod(), entry,
                     target.getMvn() + moduleFlag + " spring-boot:run" + mainFlag, bootBefore);
@@ -181,6 +192,7 @@ final class JavaRunConfigurationScanner {
                 entry.getMainClass());
             String runCmd = target.getMvn() + moduleFlag + " exec:java \"-Dexec.mainClass=" + entry.getMainClass()
                 + "\"";
+            // 调试时单独启动 Java 进程，让调试器连到应用本身。
             String dbgCmd = target.getMvn() + moduleFlag + " exec:exec \"-Dexec.executable=java\" \"-Dexec.args="
                 + RunConfiguration.JDWP_ARG + " -classpath %classpath " + entry.getMainClass() + "\"";
             configs.putIfAbsent(id,
@@ -192,6 +204,7 @@ final class JavaRunConfigurationScanner {
         }
     }
 
+    /** 同名启动类可能分布在不同模块，配置 ID 要把模块路径也算进去。 */
     private static void addSpringBootConfig(Map<String, RunConfiguration> configs, String workdirRel, String moduleRel,
         JavaEntry entry, String runCommand, String beforeLaunchCommand) {
         String id = RunConfigurationDetector.autoScopedId("auto:spring_boot", moduleRel, entry.getMainClass());
@@ -204,11 +217,13 @@ final class JavaRunConfigurationScanner {
                 .build());
     }
 
+    /** 根据入口注解或 main 方法判断这份源码能不能直接运行。 */
     private static JavaEntry parseJavaEntry(Path root, Path javaFile) {
         String raw = readBoundedUtf8(javaFile, MAX_JAVA_FILE_BYTES);
         if (raw.isBlank()) {
             return null;
         }
+        // 注释和字符串里可能放了完整的示例代码，先去掉再匹配。
         String code = JavaSourceStripper.stripCommentsAndStrings(raw);
         boolean isSpringBoot = SPRING_BOOT_ANNOTATION.matcher(code).find();
         if (!isSpringBoot && !JAVA_MAIN_METHOD.matcher(code).find()) {
@@ -216,6 +231,7 @@ final class JavaRunConfigurationScanner {
         }
         String fileName = javaFile.getFileName().toString();
         String simpleName = fileName.substring(0, fileName.length() - ".java".length());
+        // 启动命令需要包名和类名，编辑器跳转则需要实际的相对路径。
         Matcher pkgMatcher = PACKAGE_DECL.matcher(code);
         String fqcn = pkgMatcher.find() ? pkgMatcher.group(1) + "." + simpleName : simpleName;
         String sourceFile = RunConfiguration.normalizeRelativePath(root.relativize(javaFile).toString());

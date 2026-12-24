@@ -65,6 +65,7 @@ final class IdeTextSearch {
         }
 
         // 2. 回退到基于工作区文件快照的有界 Java 扫描
+        // 普通文本可以先看文件里有没有这个词，正则表达式本身未必会原样出现。
         String fastNeedle = !opts.regex() ? (opts.caseSensitive() ? query : query.toLowerCase(Locale.ROOT)) : null;
         Snapshot snapshot = symbolCache.snapshot(validator, false);
         List<TextMatch> matches = new ArrayList<>();
@@ -91,6 +92,7 @@ final class IdeTextSearch {
                 continue;
             }
             if (missesFastNeedle(content, fastNeedle, opts.caseSensitive())) continue;
+            // 同一文件可以命中多处，但文件数只加一次。
             int beforeCount = matches.size();
             boolean fileCapped = scanFile(entry.path(), content, pattern, effectiveLimit, matches);
             if (matches.size() > beforeCount) {
@@ -101,6 +103,7 @@ final class IdeTextSearch {
         return new FindInFilesResponse(query, matches.size(), matchedFiles, truncated, List.copyOf(matches));
     }
 
+    /** 原生检索返回的路径也要经过工作区和敏感文件检查。 */
     private static Optional<FindInFilesResponse> tryNativeSearch(PathValidator validator, String query,
         SearchOptions opts, int effectiveLimit) {
         if (validator.scope() != null) {
@@ -113,6 +116,7 @@ final class IdeTextSearch {
         if (raw.isEmpty()) {
             return Optional.empty();
         }
+        // 先过滤不允许返回的文件，再计算能展示多少个匹配和文件。
         SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(validator.root());
         List<TextMatch> filtered = new ArrayList<>();
         Set<String> matchedFiles = new HashSet<>();
@@ -138,6 +142,7 @@ final class IdeTextSearch {
             List.copyOf(filtered)));
     }
 
+    /** 目录按层检查，最后一段是文件名，用单独的文件排除列表。 */
     private static boolean isSkippedNativePath(String relPath) {
         String[] parts = relPath.split("/");
         for (int i = 0; i < parts.length - 1; i++) {
@@ -155,6 +160,7 @@ final class IdeTextSearch {
         return !haystack.contains(fastNeedle);
     }
 
+    /** 记下进入这个文件前已有多少结果，才能单独限制它占用的名额。 */
     private static boolean scanFile(String path, String content, Pattern pattern, int globalLimit,
         List<TextMatch> out) {
         List<String> lines = SourceLexHelper.splitLines(content);
@@ -166,6 +172,7 @@ final class IdeTextSearch {
         return false;
     }
 
+    /** 每个命中都带上下文，既限制本文件的数量，也不能超过整个查询的上限。 */
     private static boolean scanLine(String path, List<String> lines, int lineIndex, Pattern pattern, int globalLimit,
         int fileStart, List<TextMatch> out) {
         String rawLine = lines.get(lineIndex);
@@ -177,11 +184,13 @@ final class IdeTextSearch {
             out.add(new TextMatch(path, lineIndex + 1, start + 1, len, Texts.oneLine(rawLine, MAX_LINE_CHARS),
                 sliceLines(lines, lineIndex - PREVIEW_RADIUS, lineIndex),
                 sliceLines(lines, lineIndex + 1, lineIndex + 1 + PREVIEW_RADIUS)));
+            // 只匹配位置的正则可能一次也没吃掉字符，这种结果每行留一个就够了。
             if (matcher.end() == start) break;
         }
         return false;
     }
 
+    /** 在文件首尾只截取实际存在的几行，避免预览越界。 */
     private static List<String> sliceLines(List<String> lines, int fromInclusive, int toExclusive) {
         int start = Math.max(0, fromInclusive);
         int end = Math.min(lines.size(), toExclusive);
@@ -195,6 +204,7 @@ final class IdeTextSearch {
         return List.copyOf(out);
     }
 
+    /** 普通搜索里的点号和括号要按原文找，整词匹配还要把下划线和美元符当成名字的一部分。 */
     private static Pattern compileSearchPattern(String query, boolean caseSensitive, boolean wholeWord, boolean regex) {
         String expr = regex ? query : Pattern.quote(query);
         if (wholeWord) {
@@ -208,6 +218,7 @@ final class IdeTextSearch {
         }
     }
 
+    /** 把文件过滤条件换成匹配规则，目录分隔符统一用斜杠。 */
     private static Pattern compileGlobFilter(String rawGlob) {
         if (rawGlob == null || rawGlob.isBlank()) {
             return null;
@@ -216,6 +227,7 @@ final class IdeTextSearch {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < trimmed.length(); i++) {
             char ch = trimmed.charAt(i);
+            // 两个星号能跨过目录，单个星号和问号都只能在当前这一段里匹配。
             if (ch == '*' && i + 1 < trimmed.length() && trimmed.charAt(i + 1) == '*') {
                 sb.append(".*");
                 i++;
@@ -224,6 +236,7 @@ final class IdeTextSearch {
             } else if (ch == '?') {
                 sb.append("[^/]");
             } else if ("\\.^$+{}[]()|".indexOf(ch) >= 0) {
+                // 用户按文件名输入的点号等字符不能变成正则语法。
                 sb.append('\\').append(ch);
             } else {
                 sb.append(ch);

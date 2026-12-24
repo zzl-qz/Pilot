@@ -61,6 +61,7 @@ final class CliReplTerminal {
         return mode == PermissionMode.AUTO ? "full_auto" : mode.name().toLowerCase(Locale.ROOT);
     }
 
+    /** 恢复会话时同时打印已载入的轮数，方便核对打开的是哪次对话。 */
     static void printBanner(TerminalIo io, Path workspace, CliSessionRecord session, PermissionMode mode, int maxSteps,
         boolean resumed) {
         String action = resumed ? "已恢复交互会话" : "已启动交互会话";
@@ -84,16 +85,19 @@ final class CliReplTerminal {
         out.println("  /exit, /quit                               保存并退出（输出 --resume 恢复命令）");
     }
 
+    /** 命令行和会话内共用这份列表，只有后者知道哪一项正在使用。 */
     static int printSessionList(CliSessionStore store, Path workspace, String activeId, PrintStream out,
         PrintStream err) {
         try {
             List<CliSessionRecord> sessions = store.listSessions();
+            // 首次使用通常没有记录，空列表也算查询成功。
             if (sessions.isEmpty()) {
                 out.println("暂无已保存的 CLI 会话（工作区：" + workspace + "）。");
                 return HeadlessCli.EXIT_OK;
             }
             out.println("已保存的 CLI 会话（共 " + sessions.size() + " 个）：");
             for (CliSessionRecord record : sessions) {
+                // 星号跟着当前会话走，不能假定最近修改的就是当前这一条。
                 String marker = record.sessionId().equals(activeId) ? "* " : "  ";
                 String title = record.title().isBlank() ? "（无标题）" : record.title();
                 out.println(marker + record.sessionId() + " | " + record.turns().size() + " 轮 | "
@@ -106,6 +110,7 @@ final class CliReplTerminal {
         }
     }
 
+    /** 在用户选中的工作区里查改动，终端启动目录可能在别处。 */
     static void printGitDiff(Path workspace, PrintStream out) {
         try {
             ProcessSupport.CapturedOutput status =
@@ -115,11 +120,13 @@ final class CliReplTerminal {
                 out.println("无法获取 Git 变更：" + status.output().strip());
                 return;
             }
+            // 状态里能看到未跟踪的文件，改动量还得单独问 Git。
             ProcessSupport.CapturedOutput diffStat =
                 ProcessSupport.captureUtf8(new ProcessBuilder("git", "diff", "--stat").directory(workspace.toFile()),
                     GIT_COMMAND_TIMEOUT, GIT_CAPTURE_MAX_BYTES);
             String statusText = status.output().strip();
             String diffText = diffStat.output().strip();
+            // 单看 diff 为空不能说明工作区干净。
             if (statusText.isEmpty() && diffText.isEmpty()) {
                 out.println("工作区干净，暂无未提交改动。");
                 return;
@@ -175,6 +182,7 @@ final class CliReplTerminal {
             this.io = Checks.isNotNull(io, "io 不能为空");
         }
 
+        /** 把模型正文和工具进度写到同一个终端，正文可能分很多次到达。 */
         void onEvent(SessionEvent event) {
             if (event instanceof AssistantBlockPreview preview) {
                 onPreview(preview);
@@ -187,6 +195,7 @@ final class CliReplTerminal {
             }
         }
 
+        /** 只有当前行还有没换行的正文时才补换行。 */
         void finishLine() {
             if (!atLineStart) {
                 io.getOut().println();
@@ -195,6 +204,7 @@ final class CliReplTerminal {
             }
         }
 
+        /** 没有逐段收到答案时才补打最终文本，避免同一条回复出现两遍。 */
         void finishWithFallback(String finalText) {
             if (!emittedText && finalText != null && !finalText.isBlank()) {
                 ensureLineStart();
@@ -206,6 +216,7 @@ final class CliReplTerminal {
             finishLine();
         }
 
+        /** 收到增量就显示，并记下这一块是否以换行结尾。 */
         private void onPreview(AssistantBlockPreview preview) {
             if (preview.kind() != AssistantBlockKind.TEXT || preview.isReset() || preview.delta() == null
                 || preview.delta().isEmpty()) {
@@ -218,6 +229,7 @@ final class CliReplTerminal {
             emittedText = true;
         }
 
+        /** 收齐整段后，已经边收边打印过的块只需要收尾换行。 */
         private void onSettledBlock(AssistantBlockEvent block) {
             if (!block.settled() || block.isAborted() || block.kind() != AssistantBlockKind.TEXT) {
                 return;
@@ -233,6 +245,7 @@ final class CliReplTerminal {
             }
         }
 
+        /** 工具提示要另起一行，不能接在模型刚输出的半句话后面。 */
         private void onToolStarted(ToolStarted started) {
             ensureLineStart();
             String suffix = started.summary() == null || started.summary().isBlank() ? "" : " " + started.summary();

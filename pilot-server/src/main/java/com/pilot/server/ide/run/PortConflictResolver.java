@@ -113,6 +113,7 @@ public class PortConflictResolver {
         }
     }
 
+    /** 查到监听信息还得有有效进程号，后面也要靠它判断是不是 Pilot 自己。 */
     private Optional<PortOccupant> toNativeOccupant(int port, PilotNativeSystem.PortOccupant info) {
         if (!info.found() || info.pid() <= 0L) return Optional.empty();
         String name = info.processName() == null || info.processName().isBlank() ? "unknown" : info.processName();
@@ -127,10 +128,12 @@ public class PortConflictResolver {
             return new PortReleaseResult(port, true, -1L, "", "端口 " + port + " 当前未被占用，可直接启动");
         }
         PortOccupant occupant = found.get();
+        // 即使用户要求释放端口，也不能停掉当前服务或系统的 1 号进程。
         if (occupant.selfProcess() || occupant.pid() <= 1L) {
             return new PortReleaseResult(port, false, occupant.pid(), occupant.processName(),
                 "端口 " + port + " 由受保护进程（" + occupant.processName() + ", PID=" + occupant.pid() + "）占用，拒绝终止");
         }
+        // 先试系统原生接口，平台不支持时才改用外部命令。
         Optional<PortReleaseResult> nativeRelease =
             allowNativeFfm && !windows ? tryNativePosixRelease(port, occupant) : Optional.empty();
         if (nativeRelease.isPresent()) return nativeRelease.get();
@@ -138,6 +141,7 @@ public class PortConflictResolver {
             List<String> killCmd = windows ? List.of("taskkill", "/PID", String.valueOf(occupant.pid()), "/T", "/F")
                 : List.of("kill", "-TERM", String.valueOf(occupant.pid()));
             CommandOutput killOut = runner.run(killCmd);
+            // 这里看的是发送信号的命令有没有成功，不是在等目标进程退出。
             if (killOut.getExitCode() != 0 && !windows) {
                 killOut = runner.run(List.of("kill", "-KILL", String.valueOf(occupant.pid())));
             }
@@ -153,12 +157,14 @@ public class PortConflictResolver {
         }
     }
 
+    /** 原生接口不支持时返回空，实际尝试过却失败时则把失败原因交回去。 */
     private Optional<PortReleaseResult> tryNativePosixRelease(int port, PortOccupant occupant) {
         var term = PilotNativeSystem.signalProcess(occupant.pid(), "TERM", false, false);
         if (term.isEmpty() || !term.get().supported()) {
             return Optional.empty();
         }
         boolean delivered = term.get().delivered();
+        // 只有 TERM 没送达才补发强制信号。
         if (!delivered) {
             delivered = PilotNativeSystem.signalProcess(occupant.pid(), "KILL", false, false)
                 .map(PilotNativeSystem.SignalResult::delivered).orElse(false);
@@ -171,6 +177,7 @@ public class PortConflictResolver {
             "终止进程 PID=" + occupant.pid() + " 失败，请手动关闭后重试"));
     }
 
+    /** 只看正在监听的 TCP 端口，已经建立的连接不算占用者。 */
     private Optional<PortOccupant> inspectPosixPort(int port) throws IOException {
         CommandOutput out = runner.run(List.of("lsof", "-nP", "-iTCP:" + port, "-sTCP:LISTEN", "-F", "pc"));
         if (out.getExitCode() != 0 || out.getStdout().isBlank()) {
@@ -179,6 +186,7 @@ public class PortConflictResolver {
         return parsePosixLsof(port, out.getStdout(), selfPid);
     }
 
+    /** lsof 用 p 行给出进程号、c 行给出名称，取第一组能识别的结果。 */
     static Optional<PortOccupant> parsePosixLsof(int port, String output, long selfPid) {
         long pid = -1L;
         String name = "";
@@ -202,6 +210,7 @@ public class PortConflictResolver {
         }
     }
 
+    /** Windows 先从连接表里查 PID，再单独查这个进程叫什么。 */
     private Optional<PortOccupant> inspectWindowsPort(int port) throws IOException {
         CommandOutput netstat = runner.run(List.of("netstat", "-ano", "-p", "TCP"));
         if (netstat.getExitCode() != 0 || netstat.getStdout().isBlank()) {
@@ -216,6 +225,7 @@ public class PortConflictResolver {
         return Optional.of(new PortOccupant(port, pid, procName, pid == selfPid));
     }
 
+    /** 核对完整端口号，查 80 时不能把 8080 也选中。 */
     static Optional<Long> parseWindowsNetstatPid(int port, String output) {
         for (String line : LINE_BREAK.split(output)) {
             Matcher matcher = WIN_NETSTAT_LINE.matcher(line);
@@ -235,6 +245,7 @@ public class PortConflictResolver {
         }
     }
 
+    /** 进程可能已经退出，查不到名称时仍保留刚才的 PID 供用户核对。 */
     private String queryWindowsProcessName(long pid) {
         try {
             CommandOutput out = runner.run(List.of("tasklist", "/FI", "PID eq " + pid, "/FO", "CSV", "/NH"));
@@ -268,6 +279,7 @@ public class PortConflictResolver {
         }
     }
 
+    /** 外部命令超时按探测失败处理，线程被中断则把取消信号传回上层。 */
     private static CommandOutput execSystemCommand(List<String> command) throws IOException {
         try {
             ProcessSupport.CapturedOutput captured =

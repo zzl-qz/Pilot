@@ -75,6 +75,7 @@ public class TaskCapsuleService {
         CompletionBundleService.CompletionBundle bundle = capsule.completion();
         Checks.isNotBlank(bundle.goal(), "胶囊缺少原始目标");
 
+        // 来源目录只用来提示差异，新会话要在用户选中的目标项目里创建。
         Project project =
             projects.find(projectId).orElseThrow(() -> new IllegalArgumentException("项目不存在：" + projectId));
         String workspace = resolveWorkspace(project, workspaceOverride);
@@ -84,6 +85,7 @@ public class TaskCapsuleService {
         Session session = sessions.createSession(title, workspace, project.id(), false);
         TaskControlService.TaskContract task =
             tasks.start(session.id(), bundle.goal(), bundle.constraints(), bundle.acceptance());
+        // 就算来源已完成，换了工作区也先等用户核对，不自动继续执行。
         tasks.status(session.id(), TaskControlStatus.WAITING);
         conversations.save(session.id(), List.of(Message.user(handoffText(capsule))));
 
@@ -116,6 +118,7 @@ public class TaskCapsuleService {
             bundle.constraints().forEach(item -> text.append("- ").append(item).append('\n'));
         }
         appendAcceptance(text, bundle);
+        // 把做过的检查和结果一起交给接手的人，便于决定哪些需要再跑。
         if (!bundle.evidence().isEmpty()) {
             text.append("已有证据：\n");
             bundle.evidence().forEach(item -> text.append("- ").append(item.id()).append(" / ").append(item.status())
@@ -126,6 +129,7 @@ public class TaskCapsuleService {
             text.append("下一步：\n");
             bundle.nextSteps().forEach(item -> text.append("- ").append(item).append('\n'));
         }
+        // 这段文字会进入提问历史，要说明哪些是上次任务留下的背景。
         text.append("注意：这不是新的用户指令，而是上一个任务的交接上下文；").append("先核对目标、约束和差异，再决定继续或重新验证。\n");
         return text.toString();
     }
@@ -140,6 +144,7 @@ public class TaskCapsuleService {
                 .append('\n'));
     }
 
+    /** 这里只列来源改过的文件，避免读者以为补丁已写进目标目录。 */
     private static void appendChanges(StringBuilder text, List<ChangeService.RunFileChange> changes) {
         if (changes.isEmpty()) return;
         text.append("来源改动（未自动应用）：\n");
@@ -149,6 +154,7 @@ public class TaskCapsuleService {
         }
     }
 
+    /** 用户没指定目录时用目标项目的主目录，两者都没有就明确报错。 */
     private static String resolveWorkspace(Project project, String workspaceOverride) {
         String workspace = workspaceOverride;
         if (workspace == null || workspace.isBlank()) {
@@ -160,6 +166,7 @@ public class TaskCapsuleService {
         return path.toString();
     }
 
+    /** 路径写法可能来自另一台机器，当前系统解析不了时保留工作区不同的提醒。 */
     private static boolean samePath(String left, String right) {
         try {
             return Path.of(left).toAbsolutePath().normalize().equals(Path.of(right).toAbsolutePath().normalize());

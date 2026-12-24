@@ -22,6 +22,7 @@ public class WorkspaceOverviewController {
         this.overviews = Checks.isNotNull(overviews, "overviews 不能为空");
     }
 
+    /** 按目录查会话和工作树，目录不存在或路径无效时给页面返回找不到工作区。 */
     @GetMapping("/overview")
     public WorkspaceOverviewService.Overview overview(@RequestParam String path) {
         try {

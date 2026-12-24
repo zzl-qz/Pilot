@@ -105,6 +105,7 @@ public interface AcpSessionBridge extends AutoCloseable {
         return local(err, promptExecutor, null);
     }
 
+    /** 没有提供模型执行器时用本地回显，终端仍沿用传入的沙箱设置。 */
     static AcpSessionBridge local(PrintStream err, PromptExecutor promptExecutor, BooleanSupplier sandboxEnabled) {
         PromptExecutor effective = promptExecutor == null ? AcpLocalSessionBridge::defaultPrompt : promptExecutor;
         return new AcpLocalSessionBridge(err, effective, sandboxEnabled);
@@ -115,6 +116,7 @@ public interface AcpSessionBridge extends AutoCloseable {
         return AcpLocalSessionBridge.resolveWorkspacePath(workspace, rawPath, writable);
     }
 
+    /** 目录和链接不附带文件大小，免得界面把它们当成空文件。 */
     static Map<String, Object> formatEntry(DirectoryEntry entry) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("name", entry.name());

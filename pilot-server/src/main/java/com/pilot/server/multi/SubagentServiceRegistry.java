@@ -56,6 +56,7 @@ class SubagentServiceRegistry {
         return runSessions.computeIfAbsent(key, ignored -> new RunSession());
     }
 
+    /** 父任务、嵌套层数和读写模式分别计数，避免上层占满名额后下层无法执行。 */
     Semaphore slotsFor(String parentRunId, int depth, boolean writable) {
         String key = parentRunId == null || parentRunId.isBlank() ? "_default" : parentRunId;
         ConcurrentMap<String, ConcurrentMap<Integer, Semaphore>> table = writable ? writeDepthSlots : readDepthSlots;
@@ -65,6 +66,7 @@ class SubagentServiceRegistry {
             ignored -> new Semaphore(permits));
     }
 
+    /** 同一次父任务下的等待者共用一个取消信号，取消时可以一起唤醒。 */
     CompletableFuture<Void> cancelSignalFor(String parentRunId) {
         if (parentRunId == null || parentRunId.isBlank()) {
             return new CompletableFuture<>();
@@ -126,6 +128,7 @@ class SubagentServiceRegistry {
         coordinatorNotifiers.put(rootSessionId, new CoordinatorBinding(rootRunId == null ? "" : rootRunId, notifier));
     }
 
+    /** 嵌套任务也会尝试注册通知，已有根任务接收时保留原来的接收方。 */
     void registerCoordinatorIfAbsent(String rootSessionId, String rootRunId, Consumer<String> notifier) {
         if (rootSessionId == null || rootSessionId.isBlank() || notifier == null) {
             return;
@@ -147,6 +150,7 @@ class SubagentServiceRegistry {
         String cleanSender = sender == null ? "" : sender.strip();
         String notice = "[蜂群消息板 @" + cleanSender + "] " + content.strip();
         int delivered = 0;
+        // 只给同一个根会话下还在运行的成员送消息，发件人自己不用再收一遍。
         for (LiveAgent live : liveAgents.values()) {
             if (live.completion.isDone() || !rootSessionId.equals(live.rootSessionId)
                 || isSameSender(cleanSender, live.agentId, live.displayName)) {
@@ -157,6 +161,7 @@ class SubagentServiceRegistry {
                 delivered++;
             }
         }
+        // 协调者由根任务单独接收提醒，不在上面的子代理列表里。
         if ("coordinator".equalsIgnoreCase(cleanSender) || !matchesCoordinatorMention(mentions)) return delivered;
         CoordinatorBinding coordinator = coordinatorNotifiers.get(rootSessionId);
         if (coordinator == null) return delivered;
@@ -176,6 +181,7 @@ class SubagentServiceRegistry {
                 activeSharedWriters.computeIfAbsent(parentSessionId, ignored -> new ArrayList<>());
             for (ActiveWriter existing : active) {
                 if (existing.getAgentId().equals(agentId)) continue;
+                // 有一方没划分负责路径，就按可能修改整个工作区处理。
                 boolean overlaps = ownedPaths.isEmpty() || existing.getOwnedPaths().isEmpty()
                     || AgentScope.pathsMayOverlap(ownedPaths, existing.getOwnedPaths());
                 if (!overlaps) continue;
@@ -184,11 +190,13 @@ class SubagentServiceRegistry {
                 return "当前工作区已有非隔离写子代理 " + existing.getAgentId() + "（负责范围：" + scopeHint
                     + "）正在运行；请等待其完成、改用 Git Worktree 隔离，或为并行写子代理指定互不重叠的 owned_paths。";
             }
+            // 检查重叠和登记占用放在同一把锁里，防止两个任务同时通过检查。
             active.add(new ActiveWriter(agentId, ownedPaths));
             return null;
         }
     }
 
+    /** 只移除已经结束的写任务，同会话中仍在改其他目录的任务要保留。 */
     void releaseSharedWriter(String parentSessionId, String agentId) {
         synchronized (sharedWriterLock) {
             List<ActiveWriter> active = activeSharedWriters.get(parentSessionId);
@@ -208,13 +216,13 @@ class SubagentServiceRegistry {
         }
     }
 
-    /** 父 run 结束/取消前清理该 run 遗留的在途后台子代理（含 :pipeline 子代理作用域），避免父锁释放后继续写工作区。 */
+    /** 父任务结束前，通知还在后台工作的子代理停止，避免释放锁后仍有人写工作区。 */
     void cancelRunAgents(String parentRunId) {
         if (parentRunId == null || parentRunId.isBlank()) {
             return;
         }
         String pipelineRunId = parentRunId + ":pipeline";
-        // 父 run 取消必须一次覆盖完整后代树，避免孙代/曾孙代在父锁释放后继续写工作区
+        // 流水线派出的任务有单独的运行编号，取消时也要算进去。
         List<LiveAgent> direct = liveAgents.values().stream().filter(agent -> !agent.completion.isDone()
             && (parentRunId.equals(agent.parentRunId) || pipelineRunId.equals(agent.parentRunId))).toList();
         List<LiveAgent> all = new ArrayList<>(direct);
@@ -223,9 +231,11 @@ class SubagentServiceRegistry {
                 all.add(descendant);
             }
         }
+        // 先唤醒等待结果的父任务，再发出停止请求，避免双方互相等。
         completeCancelSignal(parentRunId);
         completeCancelSignal(pipelineRunId);
         cancelLiveAgents(all, 5_000L);
+        // 运行结束后连同流水线的次数、并发名额和通知回调一起清掉。
         runSessions.remove(parentRunId);
         runSessions.remove(pipelineRunId);
         readDepthSlots.remove(parentRunId);
@@ -236,11 +246,12 @@ class SubagentServiceRegistry {
             || pipelineRunId.equals(entry.getValue().getRootRunId()));
     }
 
-    /** 中止并等待整棵后代树退出；必须在父代理释放工作区锁、收口 Worktree 之前完成。 */
+    /** 父代理释放工作区锁和清理工作树之前，先通知找到的子任务停止，等它们退出。 */
     void cancelDescendants(String parentChildSessionId) {
         cancelLiveAgents(liveSubtree(List.of(parentChildSessionId)), 3_000L);
     }
 
+    /** 删除会话时，直接派出的任务和以它为根的嵌套任务都要停下。 */
     void cancelSessionAgents(String parentSessionId, long waitMillis) {
         List<LiveAgent> matching = liveAgents.values().stream()
             .filter(
@@ -255,6 +266,7 @@ class SubagentServiceRegistry {
             return "";
         }
         Map<String, String> candidates = new LinkedHashMap<>();
+        // 先列还在内存里的任务，优先给出最新状态。
         for (LiveAgent live : liveAgents.values()) {
             if (!parentSessionId.equals(live.parentSessionId)) continue;
             String state = live.completion.isDone() ? "done" : "running";
@@ -263,6 +275,7 @@ class SubagentServiceRegistry {
             candidates.put(live.agentId, label);
             if (candidates.size() >= 8) break;
         }
+        // 名额没用完再从最近的历史补齐，同一编号只出现一次。
         List<SubagentRecord> stored = store.listByParentSession(parentSessionId);
         for (int i = stored.size() - 1; i >= 0 && candidates.size() < 8; i--) {
             SubagentRecord record = stored.get(i);
@@ -276,6 +289,7 @@ class SubagentServiceRegistry {
         return "；当前会话可用子代理：" + String.join("、", candidates.values());
     }
 
+    /** 关闭线程池之前先唤醒还在等待的调用方，并通知子任务取消。 */
     void shutdown() {
         for (CompletableFuture<Void> signal : runCancelSignals.values()) {
             signal.complete(null);
@@ -289,20 +303,23 @@ class SubagentServiceRegistry {
         backgroundPool.shutdownNow();
     }
 
-    /** 按会话树逐层展开在途子代理，层数不设上限以覆盖多层嵌套后代。 */
+    /** 从指定的父会话出发，收集还没结束的子任务。 */
     private List<LiveAgent> liveSubtree(List<String> roots) {
         Set<String> visited = new LinkedHashSet<>();
         List<LiveAgent> matches = new ArrayList<>();
         List<String> frontier = roots;
+        // 每轮用刚找到的子会话作为下一轮的起点。
         while (!frontier.isEmpty()) {
             frontier = expandSubtreeLayer(frontier, visited, matches);
         }
         return matches;
     }
 
+    /** 沿父会话编号找这一层的子代理，再拿它们的子会话编号查下一层。 */
     private List<String> expandSubtreeLayer(List<String> frontier, Set<String> visited, List<LiveAgent> matches) {
         List<String> next = new ArrayList<>();
         for (LiveAgent agent : liveAgents.values()) {
+            // 这里先记下访问过的编号，再判断父会话。更深层的任务也会提前被记下，下一轮就可能漏掉。
             if (agent.completion.isDone() || !visited.add(agent.agentId)
                 || !frontier.contains(agent.parentSessionId)) {
                 continue;
@@ -313,6 +330,7 @@ class SubagentServiceRegistry {
         return next;
     }
 
+    /** 先让所有任务同时开始退出，再逐个等，避免排在后面的任务继续写文件。 */
     private static void cancelLiveAgents(List<LiveAgent> agents, long waitMillis) {
         for (LiveAgent agent : agents) {
             agent.cancel();
@@ -329,6 +347,7 @@ class SubagentServiceRegistry {
         return sender.equalsIgnoreCase(agentId) || (!displayName.isBlank() && sender.equalsIgnoreCase(displayName));
     }
 
+    /** 群发给所有成员时，根会话的协调者也要收到提醒。 */
     private static boolean matchesCoordinatorMention(List<String> mentions) {
         for (String mention : mentions) {
             if (mention == null || mention.isBlank()) {
@@ -342,6 +361,7 @@ class SubagentServiceRegistry {
         return false;
     }
 
+    /** 消息里既可以写子代理编号，也可以直接叫它的显示名。 */
     private static boolean matchesMention(List<String> mentions, String agentId, String displayName) {
         for (String mention : mentions) {
             if (mention == null || mention.isBlank()) {

@@ -60,6 +60,7 @@ final class BrowserSubagentHostFacts {
     private BrowserSubagentHostFacts() {
     }
 
+    /** 把实际记录到的页面动作和产物列出来，方便对照子代理的结论逐项核实。 */
     static Report buildReport(String agentId, String browserSessionId, String routedModel,
         List<BrowserEvidenceRecord> records) {
         List<BrowserEvidenceRecord> safeRecords = records == null ? List.of() : records;
@@ -69,6 +70,7 @@ final class BrowserSubagentHostFacts {
                 acc.accept(rec);
             }
         }
+        // 浏览器内部的截图和明确导出到工作区的文件分开列。
         List<String> surfacedShots = acc.recentScreenshotPaths();
         List<String> savedOutputs = List.copyOf(acc.outputPaths);
         String screenshotSummary = surfacedShots.isEmpty() ? "" : "\n截图证据: " + String.join(", ", surfacedShots);
@@ -76,6 +78,7 @@ final class BrowserSubagentHostFacts {
             screenshotSummary += "\n工作区截图: " + String.join(", ", savedOutputs);
         }
         String modelLabel = Copies.trimmedOr(routedModel, "default");
+        // 动作执行成功不代表业务成功，没拿到页面记录时更不能替用户下结论。
         String scope = acc.recentSteps.isEmpty() ? "本轮没有浏览器操作证据，不能据此确认页面表现。"
             : "ok 仅表示动作已执行。业务结果须核对同一标签的页面变化和相关响应。错误数是各次页面观测的峰值，含预期失败。";
         String hostFacts = "\n\n<browser_host_facts>\nagent_id: " + agentId + "\nbrowser_session_id: "
@@ -101,6 +104,7 @@ final class BrowserSubagentHostFacts {
             @Override
             public ModelClient snapshot() {
                 ModelClient snap = delegate.snapshot();
+                // 模型换了实例，给新实例也带上同样的截图数量限制。
                 return snap == delegate ? this : withScreenshotWindow(snap, maxImages);
             }
 
@@ -136,6 +140,7 @@ final class BrowserSubagentHostFacts {
 
             @Override
             public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                // 只在发请求之前裁剪，留给下次继续任务的原始历史不动。
                 return delegate.chat(trimHistoricalScreenshots(messages, maxImages), tools);
             }
 
@@ -156,6 +161,7 @@ final class BrowserSubagentHostFacts {
         if (totalImages <= maxImages) {
             return messages;
         }
+        // 从最新消息往前分配图片名额，页面现在的样子比早期截图更重要。
         int remainingBudget = maxImages;
         List<Message> trimmed = new ArrayList<>(messages);
         for (int i = messages.size() - 1; i >= 0; i--) {
@@ -172,10 +178,12 @@ final class BrowserSubagentHostFacts {
         return List.copyOf(trimmed);
     }
 
+    /** 一条消息里可能混有多张图和普通附件，删图时还要保留文字里的对应位置。 */
     private static TrimmedMessage trimMessageImages(Message msg, int remainingBudget) {
         List<Attachment> orig = msg.attachments();
         boolean[] keepImage = new boolean[orig.size()];
         int budget = remainingBudget;
+        // 先从后往前选出要留的图，再按原顺序组装附件。
         for (int j = orig.size() - 1; j >= 0; j--) {
             if (orig.get(j).image() && budget > 0) {
                 keepImage[j] = true;
@@ -192,6 +200,7 @@ final class BrowserSubagentHostFacts {
                 kept.add(att);
                 continue;
             }
+            // 位置表只给图片编号，普通附件不占号，删掉的图片仍要占原来的号。
             int currentImg = imgIndex++;
             if (!keepImage[j]) {
                 String pathPart = att.path().isBlank() ? "" : " (" + att.path() + ")";
@@ -206,6 +215,7 @@ final class BrowserSubagentHostFacts {
         }
         String prefix = msg.content().isBlank() ? "" : msg.content() + "\n";
         String updatedContent = prefix + String.join("\n", droppedNotes);
+        // 位置和图片数量对不上就不再猜测插入点，避免把图放到错误的说明旁边。
         List<Integer> finalPositions =
             keptPositions.size() == kept.stream().filter(Attachment::image).count() ? keptPositions : List.of();
         Message updated = new Message(msg.role(), updatedContent, msg.toolCalls(), msg.toolCallId(), kept,
@@ -213,6 +223,7 @@ final class BrowserSubagentHostFacts {
         return new TrimmedMessage(updated, budget);
     }
 
+    /** 录屏或截图可能已经被清理，只列出仍然存在的普通文件。 */
     private static String resolveExistingFile(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
             return null;
@@ -242,11 +253,13 @@ final class BrowserSubagentHostFacts {
         private String screenshotEvidence = "";
         private String latestRecording = "";
 
+        /** 每条记录同时补充页面状态、访问过的网站和已保存的证据。 */
         private void accept(BrowserEvidenceRecord rec) {
             String tab = rec.tabId().isBlank() ? "?" : rec.tabId();
             recordStep(rec, tab);
             recordOrigin(rec);
             blockedOrigins.addAll(rec.blockedOrigins());
+            // 连续观察同一页面时可能反复看到同一批错误，取峰值，不能简单相加。
             consoleErrors = Math.max(consoleErrors, rec.consoleErrors());
             pageErrors = Math.max(pageErrors, rec.pageErrors());
             failedRequests = Math.max(failedRequests, rec.failedRequests());
@@ -259,6 +272,7 @@ final class BrowserSubagentHostFacts {
             recordRecording(rec);
         }
 
+        /** 录屏本身不算页面操作，有限的位置留给最近几次实际交互。 */
         private void recordStep(BrowserEvidenceRecord rec, String tab) {
             if ("record".equals(rec.action())) {
                 return;
@@ -269,6 +283,7 @@ final class BrowserSubagentHostFacts {
             }
         }
 
+        /** 这里只关心访问过哪些站点，同一站点打开多个页面也只记一次。 */
         private void recordOrigin(BrowserEvidenceRecord rec) {
             if (rec.url().isBlank()) {
                 return;
@@ -279,6 +294,7 @@ final class BrowserSubagentHostFacts {
             }
         }
 
+        /** 下载可能只有文件名还没有落盘路径，连同状态一起保留方便核对。 */
         private void recordDownload(BrowserEvidenceRecord rec) {
             if (rec.downloadName().isBlank() && rec.downloadPath().isBlank()) {
                 return;
@@ -287,6 +303,7 @@ final class BrowserSubagentHostFacts {
             downloads.add(dlLabel + " (" + rec.downloadBytes() + " bytes, status=" + rec.status() + ")");
         }
 
+        /** 记录需要人工接手的原因，即使动作本身没有直接叫 handoff。 */
         private void recordHandoff(BrowserEvidenceRecord rec) {
             if (!"handoff".equals(rec.action()) && rec.gateKind().isBlank()) {
                 return;
@@ -294,6 +311,7 @@ final class BrowserSubagentHostFacts {
             handoffs.add((rec.gateKind().isBlank() ? rec.action() : rec.gateKind()) + ":" + rec.status());
         }
 
+        /** 截图路径可能重复使用，最近一次出现的位置和对应的页面证据都要更新。 */
         private void recordScreenshot(BrowserEvidenceRecord rec, String tab) {
             String resolved = resolveExistingFile(rec.screenshotPath());
             if (resolved == null) {
@@ -301,6 +319,7 @@ final class BrowserSubagentHostFacts {
             }
             screenshotCount++;
             latestScreenshot = resolved;
+            // 先移除再插回末尾，才能让重复路径也按最近一次使用时间排序。
             uniqueScreenshots.remove(resolved);
             uniqueScreenshots.add(resolved);
             screenshotEvidence = rec.id() + " run=" + rec.runId() + " tab=" + tab + " at=" + rec.timestamp()
@@ -314,6 +333,7 @@ final class BrowserSubagentHostFacts {
             }
         }
 
+        /** 交给上层的文本只列最近几个不同的截图路径。 */
         private List<String> recentScreenshotPaths() {
             if (uniqueScreenshots.isEmpty()) {
                 return List.of();

@@ -58,6 +58,7 @@ class BrowserSubagentSessionPool {
     private final Map<String, SubagentContext> contexts = new LinkedHashMap<>(); // agentId -> 上下文
     private final Deque<String> order = new ArrayDeque<>(); // 保留顺序队列（队首最旧）
 
+    /** 主会话结束时取出它保留的全部浏览器上下文，在共享锁外关闭页面。 */
     static void clearSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
@@ -77,6 +78,7 @@ class BrowserSubagentSessionPool {
         }
     }
 
+    /** 每个主会话有自己的续跑记录，不能从别的会话取到原来的登录页面。 */
     static BrowserSubagentSessionPool forSession(String sessionId) {
         List<SubagentContext> evicted = List.of();
         BrowserSubagentSessionPool pool;
@@ -87,6 +89,7 @@ class BrowserSubagentSessionPool {
             SESSION_POOLS.put(sessionId, pool);
             if (SESSION_POOLS.size() > MAX_CACHED_SESSIONS) evicted = evictEldestSessionLocked();
         }
+        // 关页面可能要等浏览器回应，不占用其他会话查找记录的锁。
         closeAll(evicted);
         return pool;
     }
@@ -95,6 +98,7 @@ class BrowserSubagentSessionPool {
         return contexts.get(agentId);
     }
 
+    /** 从索引和保留顺序里一起拿掉，页面是否关闭由调用方决定。 */
     synchronized SubagentContext remove(String agentId) {
         if (agentId == null || agentId.isBlank()) {
             return null;
@@ -103,6 +107,7 @@ class BrowserSubagentSessionPool {
         return contexts.remove(agentId);
     }
 
+    /** 先把要清理的内容整批取走，让后续查询立即看不到它们。 */
     synchronized List<SubagentContext> drain() {
         if (contexts.isEmpty()) {
             order.clear();
@@ -114,6 +119,7 @@ class BrowserSubagentSessionPool {
         return drained;
     }
 
+    /** 刚续跑过的任务移到队尾，超出容量时先淘汰最早留下的任务。 */
     synchronized List<SubagentContext> remember(SubagentContext context) {
         List<SubagentContext> evicted = new ArrayList<>();
         String id = context.getAgentId();
@@ -129,6 +135,7 @@ class BrowserSubagentSessionPool {
         return evicted;
     }
 
+    /** 整个主会话被淘汰时，把它留下的所有子页面一并交给外层关闭。 */
     private static List<SubagentContext> evictEldestSessionLocked() {
         List<SubagentContext> drained = new ArrayList<>();
         Iterator<Map.Entry<String, BrowserSubagentSessionPool>> iterator = SESSION_POOLS.entrySet().iterator();

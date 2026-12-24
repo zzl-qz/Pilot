@@ -60,10 +60,12 @@ public class WorkspaceOverviewService {
         Path root = new PathValidator(Path.of(rawWorkspace)).root();
         String key = root.toString();
 
+        // 先确定哪些目录属于同一项目，再按会话编号和实际路径分别建表。
         List<Session> all = sessions.list().stream().sorted(Comparator.comparing(Session::id)).toList();
         ProjectCoordinationScope scope = scopes.scopeForWorkspace(key, all);
         Map<String, Session> sessionById = new LinkedHashMap<>();
         Map<String, Session> sessionByPath = new LinkedHashMap<>();
+        // 多个会话可能打开同一目录，按编号排序后固定取第一个作为该目录的显示归属。
         for (Session session : all) {
             sessionById.put(session.id(), session);
             if (session.workspace() != null && !session.workspace().isBlank()) {
@@ -80,18 +82,21 @@ public class WorkspaceOverviewService {
             lockScopeDirs.add(Path.of(entry.path()));
         }
 
+        // 先把运行中的命令按会话分好，再给每个会话补上运行状态和所在分支。
         Map<String, List<CommandView>> running = runningCommands(scope);
         List<SessionView> views = new ArrayList<>();
         for (Session session : all) {
             String normalizedWorkspace = session.workspace() == null || session.workspace().isBlank() ? ""
                 : RealPaths.realOrAbsolute(session.workspace());
             GitWorktrees.Entry worktreeEntry = worktreeByPath.get(normalizedWorkspace);
+            // 独立工作树可能在项目目录外，能按路径对上也应出现在这里。
             if (scopes.resolve(session).sharesCoordinationWith(scope) || worktreeEntry != null) {
                 views.add(view(session, running.getOrDefault(session.id(), List.of()), worktreeEntry));
             }
         }
 
         List<WorkspaceLockView> activeLocks = activeLocks(lockScopeDirs, sessionById);
+        // 会话删掉后工作树可能还留着，找不到所属会话也要显示，方便检查遗留改动。
         List<WorktreeView> worktreeViews = listedWorktrees.stream().map(entry -> {
             Session owner = sessionByPath.get(RealPaths.realOrAbsolute(entry.path()));
             return new WorktreeView(entry.id(), entry.path(), entry.base(), entry.baseBranch(), entry.worktreeBranch(),
@@ -102,6 +107,7 @@ public class WorkspaceOverviewService {
             scope.projectId(), activeLocks, worktreeViews);
     }
 
+    /** 上下级目录的锁也可能挡住当前工作区，只要路径有重叠就列出来。 */
     private List<WorkspaceLockView> activeLocks(List<Path> scopeDirs, Map<String, Session> sessionById) {
         List<WorkspaceLockView> result = new ArrayList<>();
         for (RunRegistry.RunLock lock : runs.activeLocks()) {
@@ -117,6 +123,7 @@ public class WorkspaceOverviewService {
         return List.copyOf(result);
     }
 
+    /** 空闲时不显示运行模式，任务还在但查不到锁时按可写任务显示。 */
     private SessionView view(Session session, List<CommandView> runningCommands, GitWorktrees.Entry worktreeEntry) {
         boolean running = runs.activeRun(session.id()).isPresent();
         String runMode = !running ? ""
@@ -126,6 +133,7 @@ public class WorkspaceOverviewService {
             worktreeEntry == null ? "" : worktreeEntry.worktreeBranch());
     }
 
+    /** 同一条命令可能在多个项目目录里查到，遍历时共用一份已见编号。 */
     private Map<String, List<CommandView>> runningCommands(ProjectCoordinationScope scope) {
         Map<String, List<CommandView>> bySession = new LinkedHashMap<>();
         Set<String> seen = new LinkedHashSet<>();
@@ -135,6 +143,7 @@ public class WorkspaceOverviewService {
         return bySession;
     }
 
+    /** 先按任务编号去重，再按会话归类，命令文本相同的两次执行仍各算一次。 */
     private void collectDirectoryCommands(Path directory, Set<String> seen,
         Map<String, List<CommandView>> bySession) {
         for (CommandTaskManager.Task task : commands.runningInWorkspace(directory)) {

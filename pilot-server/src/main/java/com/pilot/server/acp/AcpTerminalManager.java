@@ -50,6 +50,7 @@ class AcpTerminalManager implements AutoCloseable {
         this.sandboxEnabled = sandboxEnabled;
     }
 
+    /** 启动前核对命令和工作目录，启动后凭终端 ID 取输出、等退出。 */
     String createTerminal(String sessionId, Path workspace, TerminalCreateRequest request) throws IOException {
         Checks.isTrue(!closed.get(),
             () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INTERNAL, "ACP bridge is closed"));
@@ -84,6 +85,7 @@ class AcpTerminalManager implements AutoCloseable {
         try {
             process = builder.start();
         } catch (IOException | RuntimeException e) {
+            // 进程没能启动，就不会触发退出回调，临时文件得在这里清理。
             sandbox.cleanup();
             throw e;
         }
@@ -94,6 +96,7 @@ class AcpTerminalManager implements AutoCloseable {
         ManagedTerminal managed = new ManagedTerminal(terminalId, sessionId, process, limit, err);
         terminals.put(terminalId, managed);
         managed.startReader();
+        // 创建期间可能恰好关了服务，刚登记的进程也不能留下来。
         if (closed.get()) {
             releaseTerminal(sessionId, terminalId);
             throw new AcpProtocol.RpcException(AcpProtocol.ERR_INTERNAL,
@@ -120,10 +123,12 @@ class AcpTerminalManager implements AutoCloseable {
         managed.release();
     }
 
+    /** 一个会话可以开多个终端，结束时只收回自己开的那些。 */
     void releaseSessionTerminals(String sessionId) {
         if (sessionId == null) {
             return;
         }
+        // 先找全，再从共享的终端表里逐个摘掉。
         List<ManagedTerminal> owned = new ArrayList<>();
         terminals.values().forEach(term -> {
             if (sessionId.equals(term.sessionId)) {
@@ -148,6 +153,7 @@ class AcpTerminalManager implements AutoCloseable {
         }
     }
 
+    /** 要求启用沙箱时，已有的限制继续用，没开才按工作区可写处理。 */
     private SandboxMode resolveSandboxMode() {
         Boolean sandboxOverride = sandboxEnabled == null ? null : sandboxEnabled.getAsBoolean();
         if (sandboxOverride == null) {
@@ -159,6 +165,7 @@ class AcpTerminalManager implements AutoCloseable {
         return SandboxMode.DANGER_FULL_ACCESS;
     }
 
+    /** 请求带了会话 ID 时要核对归属，避免从别的会话取走输出。 */
     private ManagedTerminal requireTerminal(String sessionId, String terminalId) {
         String key = Checks.isNotBlank(terminalId,
             () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "Missing terminalId"));
@@ -180,12 +187,15 @@ class AcpTerminalManager implements AutoCloseable {
         return Math.min(requested, AcpSessionBridge.MAX_TERMINAL_OUTPUT_LIMIT);
     }
 
+    /** 传整行命令和把参数分开传，启动方式不同。 */
     private static List<String> buildCommandLine(String command, List<String> args) {
         String trimmed = Checks.isNotBlank(command,
             () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "Terminal command must not be blank"));
+        // 整行字符串可能包含管道等语法，交给系统命令行解释。
         if (args == null || args.isEmpty()) {
             return ProcessSupport.shell(trimmed);
         }
+        // Windows 的内置命令没有单独的可执行文件，得通过 cmd 调用。
         if (HostOs.isWindows() && WINDOWS_BUILTINS.contains(trimmed.toLowerCase(Locale.ROOT))) {
             List<String> cmd = new ArrayList<>(args.size() + 3);
             cmd.add("cmd.exe");
@@ -194,6 +204,7 @@ class AcpTerminalManager implements AutoCloseable {
             cmd.addAll(args);
             return cmd;
         }
+        // 其余情况逐项传参，带空格的路径仍是一个参数。
         List<String> direct = new ArrayList<>(args.size() + 1);
         direct.add(trimmed);
         direct.addAll(args);
@@ -227,6 +238,7 @@ class AcpTerminalManager implements AutoCloseable {
             Thread.ofVirtual().name("pilot-acp-term-" + terminalId).start(this::drainOutput);
         }
 
+        /** 即使输出已达到保留上限也继续读，管道写满会卡住子进程。 */
         private void drainOutput() {
             try (InputStream stream = process.getInputStream()) {
                 byte[] chunk = new byte[4096];
@@ -239,11 +251,13 @@ class AcpTerminalManager implements AutoCloseable {
                     err.println("[pilot-acp] terminal " + terminalId + " read error: " + e.getMessage());
                 }
             } finally {
+                // 先记下退出状态，再唤醒等结果的线程。
                 recordExit();
                 completed.countDown();
             }
         }
 
+        /** 只保留开头能放下的字节，多出的部分丢弃并标记为截断。 */
         private void appendBounded(byte[] chunk, int length) {
             synchronized (bufferLock) {
                 int remaining = outputByteLimit - buffer.size();
@@ -266,6 +280,7 @@ class AcpTerminalManager implements AutoCloseable {
             }
         }
 
+        /** 进程退出时最后一段输出可能还在管道里，给读取线程一点收尾时间。 */
         private TerminalOutput snapshot() {
             if (!process.isAlive()) {
                 awaitCompletionQuietly(100L);
@@ -279,6 +294,7 @@ class AcpTerminalManager implements AutoCloseable {
             return new TerminalOutput(ProcessSupport.decode(copy), wasTruncated, exitStatus);
         }
 
+        /** 等到超时就把当前状态交回去，没有退出码不代表进程失败。 */
         private TerminalExitStatus awaitExit(long timeoutMs) {
             long bounded = timeoutMs <= 0 ? 30_000L : Math.min(timeoutMs, 120_000L);
             awaitCompletionQuietly(bounded);
@@ -300,6 +316,7 @@ class AcpTerminalManager implements AutoCloseable {
             awaitCompletionQuietly(500L);
         }
 
+        /** 先停进程再清缓冲区，避免边释放边写入。 */
         private void release() {
             kill();
             synchronized (bufferLock) {

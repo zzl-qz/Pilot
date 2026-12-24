@@ -49,6 +49,7 @@ class CliReplSession {
     private PermissionMode permissionMode; // 当前生效的权限档位
     private String reasoningEffort; // 当前生效的模型推理强度
 
+    /** 恢复时从旧会话取历史，显式传入的权限和推理强度优先。 */
     CliReplSession(Options options, CliSessionStore store, ModelClient client, TerminalIo io,
         CliSessionRecord session) {
         this.options = Checks.isNotNull(options, "options 不能为空");
@@ -59,6 +60,7 @@ class CliReplSession {
         this.broker = new InteractiveCliApprovalBroker(io.getReader(), io.getOut(), io.isAnsi());
         this.tools = CoreWorkspaceTools.headless(options.getWorkspace());
         this.history = new ArrayList<>(CliSessionStore.toConversationMessages(session));
+        // 要看用户有没有传这个选项，默认值不能盖掉上次的选择。
         this.permissionMode = !options.isPermissionModeExplicit() && !session.permissionMode().isBlank()
             ? safeParsePermissionMode(session.permissionMode(), options.getPermissionMode())
             : options.getPermissionMode();
@@ -77,6 +79,7 @@ class CliReplSession {
         }
     }
 
+    /** 指定了要恢复的会话却找不到时提示退出，避免误开新会话。 */
     private static CliSessionRecord resolveInitialSession(Options options, CliSessionStore store, TerminalIo io)
         throws IOException {
         if (options.getResumeTarget() == null) {
@@ -91,6 +94,7 @@ class CliReplSession {
         return loaded.get();
     }
 
+    /** 交互模式下，选项以外的文字会作为进来后的第一个问题。 */
     static Options parseOptions(String[] args, Map<String, String> env) {
         Options opts = new Options(env);
         int start = args.length > 0 && ("repl".equals(args[0]) || "chat".equals(args[0])) ? 1 : 0;
@@ -100,6 +104,7 @@ class CliReplSession {
             if (applyBooleanFlag(opts, arg)) {
                 continue;
             }
+            // 恢复命令可以不带 ID，别把后面的另一个选项吃掉。
             if ("--resume".equals(arg)) {
                 opts.setResumeTarget((i + 1 < args.length && !args[i + 1].startsWith("-")) ? args[++i] : "latest");
                 continue;
@@ -116,6 +121,7 @@ class CliReplSession {
                 applyValueFlag(opts, flagName, value);
                 continue;
             }
+            // 未知开关不能被悄悄拼到用户问题里。
             Checks.isTrue(!arg.startsWith("-"), () -> new IllegalArgumentException("不支持的参数：" + arg));
             positionals.add(arg);
         }
@@ -127,6 +133,7 @@ class CliReplSession {
         return "latest".equalsIgnoreCase(target.strip()) ? store.loadLatest() : store.load(target);
     }
 
+    /** 历史记录中的权限名称可能已过时，解析失败时沿用当前值。 */
     static PermissionMode safeParsePermissionMode(String raw, PermissionMode fallback) {
         try {
             return CliOptionParser.parsePermissionMode(raw);
@@ -161,12 +168,14 @@ class CliReplSession {
         replaceHistory(CliSessionStore.toConversationMessages(session));
     }
 
+    /** 先拿走不需要参数的开关，剩下的再按带值选项或问题正文处理。 */
     private static boolean applyBooleanFlag(Options opts, String arg) {
         return switch (arg) {
             case "-h", "--help" -> {
                 opts.setHelp(true);
                 yield true;
             }
+            // 已经进了交互模式，认出这个开关即可，不用再改设置。
             case "--repl" -> true;
             case "--list-sessions" -> {
                 opts.setListSessions(true);
@@ -184,6 +193,7 @@ class CliReplSession {
         };
     }
 
+    /** 记下命令行传了哪些设置，后面恢复历史时要用。 */
     private static void applyValueFlag(Options opts, String flag, String value) {
         switch (flag) {
             case "-C", "--workspace" -> opts.setWorkspace(Path.of(value).toAbsolutePath().normalize());
@@ -191,6 +201,7 @@ class CliReplSession {
             case "--endpoint" -> opts.setEndpoint(value);
             case "--api-key" -> opts.setApiKey(value);
             case "--protocol" -> opts.setProtocol(value);
+            // 即使用户明确选了默认档位，也要覆盖历史会话里的不同设置。
             case "--permission-mode" -> {
                 opts.setPermissionMode(CliOptionParser.parsePermissionMode(value));
                 opts.setPermissionModeExplicit(true);
@@ -232,6 +243,7 @@ class CliReplSession {
         private String initialPrompt = ""; // 启动后立即执行的首轮提示词
         private boolean help; // 是否显示帮助
 
+        /** 未传模型选项时依次读取 Pilot 和各家兼容的环境变量。 */
         Options(Map<String, String> env) {
             this.model = CliOptionParser.firstNonBlank(env.get("PILOT_MODEL"), env.get("OPENAI_MODEL"),
                 env.get("ANTHROPIC_MODEL"));

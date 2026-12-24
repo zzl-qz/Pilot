@@ -68,6 +68,7 @@ public class CliSessionStore {
             turns = Copies.list(turns);
         }
 
+        /** 只改其中一项时，另一项传 null 就能保留原来的设置。 */
         public CliSessionRecord withSettings(PermissionMode mode, String effort) {
             String modeName = mode == null ? permissionMode : mode.name();
             String nextEffort = effort == null ? reasoningEffort : effort.strip();
@@ -95,6 +96,7 @@ public class CliSessionStore {
         return sessionsDir;
     }
 
+    /** 会话 ID 还要用作文件名，不能夹带目录分隔符或相对路径。 */
     public static String sanitizeSessionId(String raw) {
         String candidate = Checks.isNotBlank(raw, "会话 ID 不能为空");
         Checks.isTrue(SAFE_SESSION_ID.matcher(candidate).matches(),
@@ -111,6 +113,7 @@ public class CliSessionStore {
         return "cli-" + ID_TIME_FORMAT.format(Instant.now()) + "-" + shortRand;
     }
 
+    /** 还没开始提问就先保存空会话，用户马上退出也有 ID 能恢复。 */
     public CliSessionRecord create(Path workspace, String model, PermissionMode permissionMode, String reasoningEffort)
         throws IOException {
         String now = Instant.now().toString();
@@ -121,6 +124,7 @@ public class CliSessionStore {
         return save(record);
     }
 
+    /** 补齐缺少的标题和时间后再整体替换文件，避免读到半份记录。 */
     public CliSessionRecord save(CliSessionRecord session) throws IOException {
         Checks.isNotNull(session, "session 不能为空");
         String safeId = sanitizeSessionId(session.sessionId());
@@ -136,6 +140,7 @@ public class CliSessionStore {
         return normalized;
     }
 
+    /** 指定 ID 找不到返回空，文件存在却读坏了则要明确报错。 */
     public Optional<CliSessionRecord> load(String sessionId) throws IOException {
         String safeId = sanitizeSessionId(sessionId);
         Path file = resolveSessionFile(safeId);
@@ -156,6 +161,7 @@ public class CliSessionStore {
         return sessions.isEmpty() ? Optional.empty() : Optional.of(sessions.getFirst());
     }
 
+    /** 按最近一次保存时间倒序排列，恢复 latest 取的就是第一条。 */
     public List<CliSessionRecord> listSessions() throws IOException {
         if (!Files.isDirectory(sessionsDir)) {
             return List.of();
@@ -164,15 +170,18 @@ public class CliSessionStore {
         try (Stream<Path> stream = Files.list(sessionsDir)) {
             List<Path> files = stream
                 .filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".json")).toList();
+            // 单个文件损坏时跳过它，其余会话仍能列出来。
             for (Path file : files) {
                 readSilently(file).ifPresent(records::add);
             }
         }
+        // 更新时间相同再按创建时间和 ID 排，免得每次展示的顺序不一样。
         records.sort(Comparator.comparing((CliSessionRecord r) -> parseInstant(r.updatedAt()))
             .thenComparing(r -> parseInstant(r.createdAt())).thenComparing(CliSessionRecord::sessionId).reversed());
         return List.copyOf(records);
     }
 
+    /** 一次保存一问一答和这轮改过的文件，轮号从 1 开始。 */
     public CliSessionRecord appendTurn(CliSessionRecord session, String userPrompt, String assistantText,
         List<String> changedFiles) throws IOException {
         Checks.isNotNull(session, "session 不能为空");
@@ -213,6 +222,7 @@ public class CliSessionStore {
             if (!turn.assistantText().isBlank()) {
                 messages.add(Message.assistant(turn.assistantText(), List.of()));
             } else if (!turn.changedFiles().isEmpty()) {
+                // 只有改动没有回复正文时，至少让下一轮知道动过哪些文件。
                 messages.add(Message.assistant("（已修改文件：" + String.join(", ", turn.changedFiles()) + "）", List.of()));
             }
         }
@@ -223,6 +233,7 @@ public class CliSessionStore {
     public static Compaction compactConversation(List<Message> history, int keepRecentTurns) {
         List<Message> safeHistory = history == null ? List.of() : history;
         int beforeChars = countChars(safeHistory);
+        // 按用户真正发问的位置切，别把一次提问中的工具消息算成多轮。
         List<Integer> userTurnIndices = new ArrayList<>();
         for (int i = 0; i < safeHistory.size(); i++) {
             if (safeHistory.get(i).isRealUserTurn()) {
@@ -233,6 +244,7 @@ public class CliSessionStore {
             return new Compaction(false, List.copyOf(safeHistory), safeHistory.size(), safeHistory.size(), beforeChars,
                 beforeChars);
         }
+        // 最近几轮原样保留，更早的内容才换成摘要。
         int splitIndex = userTurnIndices.get(userTurnIndices.size() - keepRecentTurns);
         String digest = summarizeMessages(safeHistory.subList(0, splitIndex));
         List<Message> compacted = new ArrayList<>();
@@ -243,6 +255,7 @@ public class CliSessionStore {
         return new Compaction(true, result, safeHistory.size(), result.size(), beforeChars, countChars(result));
     }
 
+    /** 从旧对话里摘出每次提问和回答的开头，不再带回工具输出。 */
     private static String summarizeMessages(List<Message> older) {
         StringBuilder sb = new StringBuilder();
         for (Message msg : older) {
@@ -253,9 +266,11 @@ public class CliSessionStore {
             if (text.isEmpty()) {
                 continue;
             }
+            // 单条先截短，避免第一条长回复占完整份摘要。
             int limit = "user".equals(msg.role()) ? 120 : 160;
             String snippet = text.length() <= limit ? text : text.substring(0, limit - 1) + "…";
             sb.append("- ").append(msg.role()).append(": ").append(snippet).append('\n');
+            // 每摘完一条再判断是否够长，保留这一条的完整片段。
             if (sb.length() >= 1800) {
                 break;
             }
@@ -277,6 +292,7 @@ public class CliSessionStore {
         return resolved;
     }
 
+    /** 浏览列表时遇到坏文件只记下文件名和原因，不打断其他会话的读取。 */
     private Optional<CliSessionRecord> readSilently(Path file) {
         try {
             String raw = Files.readString(file, StandardCharsets.UTF_8);
@@ -288,6 +304,7 @@ public class CliSessionStore {
         }
     }
 
+    /** 已有标题就沿用，首次提问时才从问题里截一行作标题。 */
     private static String deriveTitle(String existingTitle, List<CliTurn> turns) {
         if (existingTitle != null && !existingTitle.isBlank()) {
             return existingTitle.strip();
@@ -302,6 +319,7 @@ public class CliSessionStore {
         return firstPrompt.substring(0, MAX_TITLE_LENGTH - 1) + "…";
     }
 
+    /** 旧记录的时间缺失或格式不对时按很早的时间排，避免抢到最近会话的位置。 */
     private static Instant parseInstant(String raw) {
         if (raw == null || raw.isBlank()) {
             return Instant.EPOCH;

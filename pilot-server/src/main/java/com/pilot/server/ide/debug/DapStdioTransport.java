@@ -59,9 +59,11 @@ class DapStdioTransport {
         return awaitResponse(command, sendRequestAsync(command, arguments));
     }
 
+    /** 发出调试命令后先返回等待结果的对象，允许初始化期间继续发送配置请求。 */
     CompletableFuture<JsonNode> sendRequestAsync(String command, Map<String, Object> arguments) {
         int seq = seqGen.incrementAndGet();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        // 先登记再写管道，避免对面回得太快找不到这条命令。
         pending.put(seq, future);
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("seq", seq);
@@ -73,12 +75,14 @@ class DapStdioTransport {
         try {
             writeFrame(envelope);
         } catch (IOException e) {
+            // 请求都没发出去，不能继续留在等待列表里。
             pending.remove(seq);
             future.completeExceptionally(e);
         }
         return future;
     }
 
+    /** 等待超时或对方拒绝时带上命令名，方便判断卡在调试的哪一步。 */
     JsonNode awaitResponse(String command, CompletableFuture<JsonNode> future) {
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);
@@ -91,6 +95,7 @@ class DapStdioTransport {
         }
     }
 
+    /** 正文长度按编码后的字节数计算，消息头和正文要在同一把锁里写完。 */
     void writeFrame(Map<String, Object> msg) throws IOException {
         byte[] payload = Jsons.toJson(msg).getBytes(StandardCharsets.UTF_8);
         byte[] header = ("Content-Length: " + payload.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
@@ -101,6 +106,7 @@ class DapStdioTransport {
         }
     }
 
+    /** 每次只从管道读一条消息，后面可能紧接着下一条的头部。 */
     static byte[] readFrame(InputStream in) throws IOException {
         int contentLength = -1;
         while (true) {
@@ -108,6 +114,7 @@ class DapStdioTransport {
             if (line == null) {
                 return null;
             }
+            // 空行把头部和正文分开，不属于正文长度。
             if (line.isEmpty()) {
                 break;
             }
@@ -119,6 +126,7 @@ class DapStdioTransport {
         if (contentLength <= 0) {
             return null;
         }
+        // 对面中途退出可能只留下半条消息，不能把它当完整 JSON。
         byte[] body = in.readNBytes(contentLength);
         return body.length == contentLength ? body : null;
     }
@@ -129,6 +137,7 @@ class DapStdioTransport {
         closeQuietly();
     }
 
+    /** 管道读完时要通知还在等回包的调用方，一起结束会话。 */
     private void readLoop() {
         try {
             drainIncomingFrames();
@@ -149,6 +158,7 @@ class DapStdioTransport {
         }
     }
 
+    /** 同一条管道里既有命令结果，也有对方主动发来的暂停等事件。 */
     private void handleIncoming(String json) {
         JsonNode msg;
         try {
@@ -157,6 +167,7 @@ class DapStdioTransport {
             log.debug("忽略非法 DAP JSON 消息: {}", e.getMessage());
             return;
         }
+        // 调试器也能反向发请求，不支持时要回失败消息，不能让它一直等。
         switch (msg.path("type").asString("")) {
             case "response" -> handleResponse(msg);
             case "event" -> onEvent.accept(msg.path("event").asString(""), msg.path("body"));
@@ -165,6 +176,7 @@ class DapStdioTransport {
         }
     }
 
+    /** 回包有自己的序号，找原请求要看 request_seq。 */
     private void handleResponse(JsonNode msg) {
         CompletableFuture<JsonNode> future = pending.remove(msg.path("request_seq").asInt(-1));
         if (future == null) {
@@ -177,6 +189,7 @@ class DapStdioTransport {
         }
     }
 
+    /** 明确拒绝尚未支持的反向请求，回复要带上原命令和它的序号。 */
     private void replyUnsupportedReverseRequest(JsonNode req) {
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("seq", seqGen.incrementAndGet());
@@ -192,6 +205,7 @@ class DapStdioTransport {
         }
     }
 
+    /** 连接已经关闭，剩下的请求不必逐个等到超时。 */
     private void failPending(String reason) {
         IllegalStateException err = new IllegalStateException("DAP 会话已结束: " + reason);
         pending.forEach((seq, future) -> {
@@ -200,6 +214,7 @@ class DapStdioTransport {
         });
     }
 
+    /** 即使一端关闭失败，另一端也要尝试关闭。 */
     private void closeQuietly() {
         try {
             output.close();
@@ -213,6 +228,7 @@ class DapStdioTransport {
         }
     }
 
+    /** 同时接受 LF 和 CRLF，空行表示头部结束，没读到任何字节才表示输入结束。 */
     private static String readHeaderLine(InputStream in) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream(64);
         int b;

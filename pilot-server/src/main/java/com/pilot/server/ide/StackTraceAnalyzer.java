@@ -88,8 +88,10 @@ public class StackTraceAnalyzer {
         return new StackTraceAnalysis(dominantLang, summary, causes, frames, inProjectCount, snippets, aiPrompt);
     }
 
+    /** 从能在当前项目里定位到的报错行里，挑出几段源码供排查。 */
     private static List<CodeSnippet> extractCoreSnippets(PathValidator validator, List<StackFrame> frames) {
         List<StackFrame> ordered = new ArrayList<>();
+        // 先给根因所在的那一段留位置，有余量再补外层调用。
         for (StackFrame frame : frames) {
             if (frame.inProject() && frame.rootCause() && frame.line() > 0) {
                 ordered.add(frame);
@@ -106,6 +108,7 @@ public class StackTraceAnalyzer {
             if (snippets.size() >= MAX_SNIPPETS) {
                 break;
             }
+            // 递归调用和重复包装异常可能指向同一行，只截一次。
             String key = frame.path() + ":" + frame.line();
             if (!seenKeys.add(key)) {
                 continue;
@@ -118,9 +121,11 @@ public class StackTraceAnalyzer {
         return List.copyOf(snippets);
     }
 
+    /** 截取报错行上下的代码，带上原文件行号和出错位置标记。 */
     private static CodeSnippet readFrameSnippet(PathValidator validator, StackFrame frame) {
         Path file;
         try {
+            // 堆栈是外部粘贴进来的文本，读取源码前要重新检查路径。
             file = validator.resolve(frame.path());
             IdeIntelligenceService.rejectProtectedPilotPath(validator.root(), file);
         } catch (RuntimeException e) {
@@ -134,6 +139,7 @@ public class StackTraceAnalyzer {
         if (lines.isEmpty()) {
             return null;
         }
+        // 日志可能来自旧版本，行号超出当前文件时最多取到末尾。
         int focus = Math.clamp(frame.line(), 1, lines.size());
         int start = Math.max(1, focus - CONTEXT_RADIUS_LINES);
         int end = Math.min(lines.size(), focus + CONTEXT_RADIUS_LINES);
@@ -150,6 +156,7 @@ public class StackTraceAnalyzer {
         return new CodeSnippet(frame.path(), focus, start, end, frame.symbol(), code.toString());
     }
 
+    /** 先列能直接定位的异常和源码，最后附上原始堆栈供核对。 */
     private static String buildAiPrompt(String language, String summary, List<String> causes, List<StackFrame> frames,
         List<CodeSnippet> snippets, List<String> rawLines) {
         StringBuilder prompt = new StringBuilder();
@@ -164,6 +171,7 @@ public class StackTraceAnalyzer {
         return prompt.toString();
     }
 
+    /** 摘要已经说过单个异常，确实有多层原因时才另列一节。 */
     private static void appendCausesSection(StringBuilder prompt, List<String> causes) {
         if (causes.size() <= 1) return;
         prompt.append("- 异常链：\n");
@@ -172,6 +180,7 @@ public class StackTraceAnalyzer {
         }
     }
 
+    /** 只挑能在本项目里打开的调用位置，外部库的信息留在原始堆栈中。 */
     private static void appendProjectFramesSection(StringBuilder prompt, List<StackFrame> frames) {
         List<StackFrame> projectFrames = frames.stream().filter(StackFrame::inProject).toList();
         if (projectFrames.isEmpty()) return;
@@ -186,6 +195,7 @@ public class StackTraceAnalyzer {
         }
     }
 
+    /** 代码片段标出实际截取范围，方便拿着提示词回到文件里核对。 */
     private static void appendSnippetsSection(StringBuilder prompt, List<CodeSnippet> snippets) {
         if (snippets.isEmpty()) return;
         prompt.append("\n## 核心源码上下文（前 ").append(snippets.size()).append(" 个项目帧，上下各 20 行）\n");
@@ -197,11 +207,13 @@ public class StackTraceAnalyzer {
         }
     }
 
+    /** 同时限制行数和字符数，避免单行超长日志占满提问内容。 */
     private static String clipRawTrace(List<String> lines) {
         StringBuilder out = new StringBuilder();
         int count = Math.min(lines.size(), MAX_RAW_PROMPT_LINES);
         for (int i = 0; i < count; i++) {
             String line = lines.get(i);
+            // 装不下的一行整行省略，别把路径或错误消息截成一半。
             if (out.length() + line.length() + 1 > MAX_RAW_PROMPT_CHARS) {
                 out.append("\n...（其余堆栈已截断）");
                 break;
@@ -211,16 +223,19 @@ public class StackTraceAnalyzer {
             }
             out.append(line);
         }
+        // 如果是先到了行数上限，还能告诉用户总共有多少行。
         if (lines.size() > MAX_RAW_PROMPT_LINES && out.length() < MAX_RAW_PROMPT_CHARS) {
             out.append("\n...（共 ").append(lines.size()).append(" 行，仅保留前 ").append(MAX_RAW_PROMPT_LINES).append(" 行）");
         }
         return out.toString();
     }
 
+    /** 不同语言放错误摘要的位置不同，不能一律取第一行。 */
     private static String resolveSummary(List<String> lines, List<String> causes, List<StackFrame> frames) {
         if (!causes.isEmpty()) {
             String last = causes.getLast();
             String first = causes.getFirst();
+            // Java 常把真正的原因放在最后一段，Python 则把异常写在 Traceback 之后。
             if (!last.equals(first) && last.startsWith("Caused by:")) {
                 return Texts.oneLine(first + " -> " + last, 240);
             }
@@ -229,6 +244,7 @@ public class StackTraceAnalyzer {
             }
             return Texts.oneLine(first, 240);
         }
+        // 没有认出异常头时，至少展示粘贴内容里第一条有字的行。
         for (String line : lines) {
             String trimmed = line.strip();
             if (!trimmed.isEmpty()) {
@@ -238,15 +254,18 @@ public class StackTraceAnalyzer {
         return frames.isEmpty() ? "" : Texts.oneLine(frames.getFirst().raw(), 240);
     }
 
+    /** 混合堆栈里尽量选项目本身使用的语言。 */
     private static String resolveDominantLanguage(List<StackFrame> frames, List<String> causes) {
         if (!frames.isEmpty()) {
             Map<String, Integer> counts = new LinkedHashMap<>();
             for (StackFrame frame : frames) {
+                // 项目里的调用比依赖库的调用多算几票，避免长长的库堆栈盖过业务代码。
                 counts.merge(frame.language(), frame.inProject() ? 3 : 1, Integer::sum);
             }
             return counts.entrySet().stream().max(Comparator.comparingInt(Map.Entry::getValue)).map(Map.Entry::getKey)
                 .orElse("unknown");
         }
+        // 一个可定位的位置也没有时，再从异常头找线索。
         for (String cause : causes) {
             String lower = cause.toLowerCase(Locale.ROOT);
             if (lower.startsWith("traceback")) {

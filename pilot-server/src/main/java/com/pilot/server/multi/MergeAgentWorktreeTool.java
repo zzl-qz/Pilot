@@ -59,8 +59,10 @@ public class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Arg
         return executeResult(args).text();
     }
 
+    /** 把子代理的改动合到主工作区，并交代哪些文件还需要手动处理。 */
     @Override
     protected ToolResult executeResult(Args args) {
+        // 合入会直接改主工作区，父任务取消或还没有写权限时要在这里拦下。
         if (context.planMode()) {
             return ToolResult.text("ERROR: 当前处于只读 Plan 模式，禁止把子代理 Worktree 合入主工作区。");
         }
@@ -74,6 +76,7 @@ public class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Arg
         boolean allowConflicts = args.allowConflicts();
         boolean deleteBranch = args.deleteBranch() == null || args.deleteBranch();
         try {
+            // 带上预览时的版本，让合入前能检查子代理的改动是否又变了。
             SubagentService.MergeResult merged = subagents.mergeWorktree(context.parentSessionId(), agentId,
                 allowConflicts, deleteBranch, context.parentRunId(), args.expectedRevision(), context);
             StringBuilder out = new StringBuilder();
@@ -93,6 +96,7 @@ public class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Arg
             if (merged.conflictedFiles().isEmpty()) {
                 return new ToolResult(out.toString(), merged.mergedFiles(), List.of());
             }
+            // 已经写入冲突标记，先保留原分支和目录，处理完再清理。
             out.append("- 冲突文件：").append(String.join("、", merged.conflictedFiles())).append('\n');
             out.append("- 备份状态：因存在未解冲突，已安全保留 Worktree 目录与分支 ").append(merged.worktreeBranch()).append("。\n");
             out.append("下一步：请逐一 read_file 这些冲突文件，结合双边意图用 edit_file 消解全部冲突标记并跑通验证测试，完成后调用 close_agent(agent_id=\"")
@@ -102,6 +106,7 @@ public class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Arg
             return ToolResult.text("ERROR: " + e.getMessage());
         } catch (IllegalArgumentException e) {
             String msg = e.getMessage() == null ? "三方合并失败" : e.getMessage();
+            // 没允许写入冲突标记时，先让调用方选择是否重试。
             if (!allowConflicts && msg.contains("冲突")) {
                 return ToolResult
                     .text("CONFLICT: " + msg + "\n主工作区尚未被修改。若要由你读取并消解冲突，请再次调用 merge_agent_worktree(agent_id=\""

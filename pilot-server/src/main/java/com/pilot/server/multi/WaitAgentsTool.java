@@ -38,6 +38,7 @@ public class WaitAgentsTool extends BoundTool.ReadOnly<WaitAgentsTool.Args> {
         return executeResult(args).text();
     }
 
+    /** 空编号列表交给服务查本会话正在跑的任务，指定 any 时有一个完成就可以返回。 */
     @Override
     protected ToolResult executeResult(Args args) {
         List<String> ids = args.agentIds() == null ? List.of()

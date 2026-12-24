@@ -54,6 +54,7 @@ public class RunConfigurationDetector {
         Map<String, RunConfiguration> configs = new LinkedHashMap<>();
         AtomicInteger scanBudget = new AtomicInteger(MAX_SCAN_FILES);
 
+        // 先探测 Maven，把结果带给 Gradle，避免为同一个启动类添加两份配置。
         boolean hasMaven =
             JavaRunConfigurationScanner.detectMaven(root, validator, windows, IGNORED_DIRS, scanBudget, configs);
         JavaRunConfigurationScanner.detectGradle(root, validator, hasMaven, windows, IGNORED_DIRS, scanBudget, configs);
@@ -69,6 +70,7 @@ public class RunConfigurationDetector {
         return List.copyOf(ordered);
     }
 
+    /** 两条探测路径认出同一个入口时，保留先发现的那一份。 */
     static void addAuto(Map<String, RunConfiguration> configs, String id, String name, String kind, String command,
         String workdir, String sourceFile) {
         configs.putIfAbsent(id,
@@ -84,6 +86,7 @@ public class RunConfigurationDetector {
         return child.isEmpty() ? parent : parent + "/" + child;
     }
 
+    /** 同名脚本在不同目录里执行的是不同项目，给 ID 加上所在目录。 */
     static String autoScopedId(String prefix, String scope, String item) {
         return scope.isEmpty() ? prefix + ":" + RunConfiguration.slug(item)
             : prefix + ":" + RunConfiguration.slug(scope) + ":" + RunConfiguration.slug(item);
@@ -95,6 +98,7 @@ public class RunConfigurationDetector {
         for (RunConfiguration cfg : configs.values()) {
             counts.merge(cfg.name(), 1, Integer::sum);
         }
+        // 统计时用原名，改显示名时只加目录，不动组合配置引用的 ID。
         for (Map.Entry<String, RunConfiguration> entry : configs.entrySet()) {
             RunConfiguration cfg = entry.getValue();
             String scope = !cfg.modulePath().isEmpty() ? cfg.modulePath() : cfg.workdir();
@@ -109,13 +113,16 @@ public class RunConfigurationDetector {
         }
     }
 
+    /** 项目里能一起启动的服务，额外提供一个组合入口。 */
     private static void suggestFullstackCompound(Map<String, RunConfiguration> configs) {
+        // 给可能存在的前端留一个位置，避免组合超过子项上限。
         List<RunConfiguration> bootServices =
             configs.values().stream().filter(c -> RunConfiguration.KIND_SPRING_BOOT.equals(c.kind()))
                 .limit(RunConfiguration.MAX_COMPOUND_CHILDREN - 1).toList();
         RunConfiguration primaryBackend = bootServices.isEmpty() ? pickBackendCandidate(configs) : bootServices.get(0);
         RunConfiguration frontend = pickFrontendCandidate(configs, primaryBackend);
 
+        // 有多个后端时即使找不到前端，也可以单独提供一键启动后端的入口。
         if (bootServices.size() >= 2) {
             List<String> bootIds = bootServices.stream().map(RunConfiguration::id).toList();
             configs.putIfAbsent("auto:compound:all-services",
@@ -132,6 +139,7 @@ public class RunConfigurationDetector {
                     .autoDetected(true).build());
             return;
         }
+        // 只有一个服务时，凑齐前后端才值得另建组合。
         if (primaryBackend == null || frontend == null) {
             return;
         }
@@ -147,6 +155,7 @@ public class RunConfigurationDetector {
                 .findFirst().orElse(null));
     }
 
+    /** 从其他语言选后端时只选能启动应用的配置，排除编译和测试。 */
     private static boolean isRunnableBackendFallback(RunConfiguration config) {
         return switch (config.kind()) {
             case RunConfiguration.KIND_JAVA_MAIN, RunConfiguration.KIND_NODE -> true;
@@ -158,6 +167,7 @@ public class RunConfigurationDetector {
         };
     }
 
+    /** 前端优先选 dev，找不到再按顺序选它的变体或 start。 */
     private static RunConfiguration pickFrontendCandidate(Map<String, RunConfiguration> configs,
         RunConfiguration backend) {
         RunConfiguration devVariant = null;
@@ -167,6 +177,7 @@ public class RunConfigurationDetector {
                 || !RunConfiguration.KIND_NPM.equals(config.kind())) {
                 continue;
             }
+            // 标准 dev 可以直接返回，其他候选得等搜完了再决定。
             if (config.id().endsWith(":dev")) {
                 return config;
             }

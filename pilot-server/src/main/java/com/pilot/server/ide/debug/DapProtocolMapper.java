@@ -72,6 +72,7 @@ final class DapProtocolMapper {
             "path", "linesStartAt1", true, "columnsStartAt1", true, "supportsVariableType", true);
     }
 
+    /** 调试器对捕获和未捕获异常的叫法不同，优先用它在握手时给的名字。 */
     static ExceptionFilters detectExceptionFilters(JsonNode caps, String defaultCaught, String defaultUncaught) {
         String caught = defaultCaught;
         String uncaught = defaultUncaught;
@@ -79,6 +80,7 @@ final class DapProtocolMapper {
         if (!filters.isArray()) return new ExceptionFilters(caught, uncaught);
         for (JsonNode item : filters) {
             String id = item.path("filter").asString("");
+            // 只在比较时忽略大小写，发回去时仍要用对方原来的 ID。
             String lower = id.toLowerCase(Locale.ROOT);
             if ("all".equals(lower) || "raised".equals(lower) || "caught".equals(lower)) {
                 caught = id;
@@ -89,6 +91,7 @@ final class DapProtocolMapper {
         return new ExceptionFilters(caught, uncaught);
     }
 
+    /** 只把有效且启用的断点发给调试器，其他断点也要向编辑器说明状态。 */
     static PreparedBreakpoints prepareBreakpoints(String normRel, List<BreakpointSpec> specs) {
         List<Map<String, Object>> wireBps = new ArrayList<>();
         List<BreakpointSpec> enabled = new ArrayList<>();
@@ -99,6 +102,7 @@ final class DapProtocolMapper {
                     spec.line() < 1 ? "无效行号" : "已禁用"));
                 continue;
             }
+            // 两份列表保持同一顺序，回包里按位置找回原来的断点。
             enabled.add(spec);
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("line", spec.line());
@@ -113,6 +117,7 @@ final class DapProtocolMapper {
         return new PreparedBreakpoints(List.copyOf(wireBps), List.copyOf(enabled), List.copyOf(disabled));
     }
 
+    /** 有些调试器用同一个选项覆盖两类异常，这时只发一次。 */
     static List<String> buildExceptionFilters(boolean caught, boolean uncaught, String caughtFilterId,
         String uncaughtFilterId) {
         List<String> filters = new ArrayList<>();
@@ -125,6 +130,7 @@ final class DapProtocolMapper {
         return List.copyOf(filters);
     }
 
+    /** 有具体栈帧时在该帧里求值，没指定就让调试器决定上下文。 */
     static Map<String, Object> buildEvaluateArguments(String expression, int frameId) {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("expression", expression.strip());
@@ -143,6 +149,7 @@ final class DapProtocolMapper {
         };
     }
 
+    /** 优先按名称找变量所在的范围，找不到时选第一个能展开的范围。 */
     static int findScopeRef(List<ScopeRef> scopes, String scopeName) {
         int matched = findNamedScopeRef(scopes, scopeName);
         if (matched > 0) return matched;
@@ -163,6 +170,7 @@ final class DapProtocolMapper {
         return -1;
     }
 
+    /** 调试器可能把断点移到最近的可执行行，回给编辑器时以实际行号为准。 */
     static List<BreakpointResult> mapBreakpointResults(String normRel, List<BreakpointSpec> enabled, JsonNode returned,
         List<BreakpointResult> seed) {
         List<BreakpointResult> out = new ArrayList<>(seed);
@@ -179,6 +187,7 @@ final class DapProtocolMapper {
         return List.copyOf(out);
     }
 
+    /** 通过上次暂停事件的线程 ID 标出当前线程，不能假定它排在第一位。 */
     static List<DebugThread> mapThreads(JsonNode arr, int pausedThreadId, DebugSessionState state) {
         if (!arr.isArray()) {
             return List.of();
@@ -193,6 +202,7 @@ final class DapProtocolMapper {
         return List.copyOf(out);
     }
 
+    /** 保留调试器返回的栈帧 ID，后面展开变量仍得用它。 */
     static List<StackFrameInfo> mapFrames(JsonNode arr, Path workspaceRoot) {
         if (!arr.isArray()) {
             return List.of();
@@ -201,6 +211,7 @@ final class DapProtocolMapper {
         for (JsonNode sf : arr) {
             int fid = sf.path("id").asInt(0);
             String rawPath = sf.path("source").path("path").asString(sf.path("source").path("name").asString(""));
+            // 能定位到项目里的源码才转成相对路径，否则保留原始名字供查看。
             Path resolved = DebugPathSupport.fromFileUrl(rawPath);
             String rel = resolved == null ? null : DebugPathSupport.toRelativePath(workspaceRoot, resolved);
             out.add(new StackFrameInfo(String.valueOf(fid), sf.path("name").asString("frame"), "",
@@ -209,6 +220,7 @@ final class DapProtocolMapper {
         return List.copyOf(out);
     }
 
+    /** 先拿各组变量的引用，是否值得立刻展开由调用方根据读取代价决定。 */
     static List<ScopeRef> mapScopes(JsonNode arr) {
         if (!arr.isArray()) {
             return List.of();
@@ -221,6 +233,7 @@ final class DapProtocolMapper {
         return List.copyOf(out);
     }
 
+    /** 引用号大于 0 才能继续展开，普通值无需再向调试器请求子项。 */
     static List<VariableInfo> mapVariables(JsonNode arr) {
         if (!arr.isArray()) {
             return List.of();

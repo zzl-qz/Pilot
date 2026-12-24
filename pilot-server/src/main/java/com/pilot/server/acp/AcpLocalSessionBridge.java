@@ -43,6 +43,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         return promptExecutor.execute(context);
     }
 
+    /** 即使只取几行也要先检查整个文件大小，因为下面会把全文读进来。 */
     @Override
     public String readTextFile(Path workspace, String rawPath, Integer line, Integer limit) throws IOException {
         Path target = resolveWorkspacePath(workspace, rawPath, false);
@@ -57,6 +58,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         return sliceLines(content, line, limit);
     }
 
+    /** 限制和返回值都按写入磁盘的字节数算，中文字符不能按一个字节算。 */
     @Override
     public int writeTextFile(Path workspace, String rawPath, String content) throws IOException {
         Path target = resolveWorkspacePath(workspace, rawPath, true);
@@ -72,6 +74,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         return bytes.length;
     }
 
+    /** 每次只列一层，目录太大时告诉编辑器还有内容没列出。 */
     @Override
     public DirectoryListing listDirectory(Path workspace, String rawPath) throws IOException {
         Path root = canonicalRoot(workspace);
@@ -81,6 +84,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
             "Directory not found: " + effective));
         Checks.isTrue(Files.isDirectory(dir), () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
             "Path is not a directory: " + effective));
+        // 先排好序再取前面一批，同一目录反复打开能看到相同的顺序。
         List<Path> sorted;
         try (Stream<Path> stream = Files.list(dir)) {
             sorted = stream.sorted(Comparator.comparing(p -> p.getFileName().toString())).toList();
@@ -88,6 +92,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         List<DirectoryEntry> entries = new ArrayList<>();
         boolean truncated = false;
         for (Path entry : sorted) {
+            // 真有下一项才标记截断，刚好达到上限也算列完了。
             if (entries.size() >= MAX_DIRECTORY_ENTRIES) {
                 truncated = true;
                 break;
@@ -127,6 +132,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         terminalManager.releaseSessionTerminals(sessionId);
     }
 
+    /** 同一个会话可能从正常结束和进程退出两处关闭，只清理一次。 */
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
@@ -141,6 +147,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         }
     }
 
+    /** 没配模型时回显收到的问题，方便确认编辑器和工作区已经连通。 */
     static PromptResult defaultPrompt(PromptContext context) {
         if (context.cancelled().getAsBoolean()) {
             return new PromptResult(STOP_CANCELLED);
@@ -151,6 +158,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         String workspaceName = context.workspace().getFileName() == null ? context.workspace().toString()
             : context.workspace().getFileName().toString();
         context.updates().toolCallUpdate(callId, "completed", "Workspace ready: " + workspaceName);
+        // 报告工作区就绪期间也可能收到取消消息。
         if (context.cancelled().getAsBoolean()) {
             return new PromptResult(STOP_CANCELLED);
         }
@@ -160,6 +168,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         return new PromptResult(STOP_END_TURN);
     }
 
+    /** 读和写都要限制在工作区内，写入还要检查目标是否允许改动。 */
     static Path resolveWorkspacePath(Path workspace, String rawPath, boolean writable) {
         Checks.isNotNull(workspace,
             () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "Missing workspace"));
@@ -186,6 +195,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         }
     }
 
+    /** 后续都拿真实目录做比较，工作区本身也可能是个链接。 */
     static Path canonicalRoot(Path workspace) {
         Path absolute = workspace.toAbsolutePath().normalize();
         try {
@@ -196,6 +206,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         }
     }
 
+    /** 编辑器按第 1 行开始计数，超出末尾就返回空文本。 */
     private static String sliceLines(String content, Integer line, Integer limit) {
         if (line == null && limit == null) {
             return content;
@@ -206,8 +217,10 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         int maxLines = limit == null ? Integer.MAX_VALUE : limit;
         Checks.isTrue(maxLines >= 0,
             () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "limit must be >= 0"));
+        // 保留结尾换行产生的空行，否则最后一行会消失。
         String[] lines = content.split("\\R", -1);
         int startIndex = Math.min(startLine - 1, lines.length);
+        // 没指定行数时上限已是整数最大值，先转成长整数再加起点。
         int endIndex = (int)Math.min(lines.length, (long)startIndex + maxLines);
         StringBuilder out = new StringBuilder();
         for (int i = startIndex; i < endIndex; i++) {
@@ -219,6 +232,7 @@ class AcpLocalSessionBridge implements AcpSessionBridge {
         return out.toString();
     }
 
+    /** 返回相对工作区的路径。拿不到某个文件的大小也要保留这一项。 */
     private DirectoryEntry toDirectoryEntry(Path root, Path entry) {
         String name = entry.getFileName().toString();
         String relative = root.relativize(entry).toString().replace('\\', '/');

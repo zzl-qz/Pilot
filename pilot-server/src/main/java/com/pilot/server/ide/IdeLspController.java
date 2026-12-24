@@ -49,6 +49,7 @@ public class IdeLspController {
         return lsp.hover(requireWorkspace(id), request.path(), request.line(), request.column(), request.content());
     }
 
+    /** 选区末尾可以省略，光标没有选中文字时也能请求当前位置的修复建议。 */
     @PostMapping("/code-actions")
     public IdeLspService.CodeActionsResponse codeActions(@PathVariable String id,
         @RequestBody(required = false) CodeActionsRequest request) {
@@ -57,6 +58,7 @@ public class IdeLspController {
             request.endLine(), request.endColumn(), request.content());
     }
 
+    /** 把还没存盘的内容也发给语言服务，避免错误提示落在旧行号上。 */
     @PostMapping("/diagnostics")
     public IdeLspService.LiveDiagnosticsResponse liveDiagnostics(@PathVariable String id,
         @RequestBody(required = false) LiveDiagRequest request) {
@@ -69,6 +71,7 @@ public class IdeLspController {
         return ApiErrors.message(HttpStatus.BAD_REQUEST, error.getMessage() == null ? "非法请求参数" : error.getMessage());
     }
 
+    /** 语言服务跟着会话的工作区走，不能用服务进程自己的启动目录。 */
     private Path requireWorkspace(String sessionId) {
         Session session = SessionLookup.require(sessions, sessionId);
         String workspace = Checks.isNotBlank(session.workspace(),

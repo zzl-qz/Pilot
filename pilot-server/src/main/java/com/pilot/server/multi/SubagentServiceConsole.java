@@ -72,6 +72,7 @@ class SubagentServiceConsole {
             return ToolResult.text("当前没有运行中的后台子代理。");
         }
 
+        // 分清还需要等的、已经结束的和找不到的，个别编号填错不影响其他任务。
         Map<String, LiveAgent> tracked = new LinkedHashMap<>();
         List<LiveAgent> activeTargets = new ArrayList<>();
         List<String> unknownIds = new ArrayList<>();
@@ -83,6 +84,7 @@ class SubagentServiceConsole {
                 + registry.availableAgentsHint(ctx.parentSessionId()));
         }
 
+        // 只等还在跑的任务，出报告时再按原顺序把所有结果放回来。
         awaitActiveTargets(ctx, activeTargets, clampedTimeout, waitAny);
         return buildWaitReport(ctx, targetIds, tracked, unknownIds);
     }
@@ -110,6 +112,7 @@ class SubagentServiceConsole {
         String reason) {
         String agentId = SubagentSupport.text(rawAgentId);
         String callId = SubagentSupport.text(rawCallId);
+        // 记录和正在等审批的任务都得属于当前父会话。
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
             .orElseThrow(
                 () -> new NoSuchElementException("没有找到子代理：" + agentId + registry.availableAgentsHint(parentSessionId)));
@@ -117,6 +120,7 @@ class SubagentServiceConsole {
         if (live == null || !parentSessionId.equals(live.parentSessionId)) {
             throw new NoSuchElementException("子代理 " + agentId + " 当前没有待审批项：" + callId);
         }
+        // 不同子代理可能给工具调用起相同的编号，补上子代理前缀再回复。
         String namespacedCallId = SubagentSupport.namespaceCallId(agentId, callId);
         boolean resolved = live.resolveApproval(namespacedCallId, approved, reason);
         if (!resolved) {
@@ -125,6 +129,7 @@ class SubagentServiceConsole {
         return new ApprovalResolution(namespacedCallId, true, toSummary(record));
     }
 
+    /** 数据库里保存上次写入的结果，运行状态、待审批项和当前步骤从正在执行的任务取。 */
     SubagentSummary toSummary(SubagentRecord record) {
         LiveAgent live = registry.findLive(record.agentId());
         boolean isLive = live != null && !live.completion.isDone();
@@ -139,6 +144,7 @@ class SubagentServiceConsole {
             record.updatedAt(), record.finishedAt(), record.ownedPaths(), pending, pending.size(), step);
     }
 
+    /** 先记住当前运行的任务，内存中找不到的再查历史，区分已结束和编号不存在。 */
     private void classifyWaitTarget(RunContext ctx, String id, Map<String, LiveAgent> tracked,
         List<LiveAgent> activeTargets, List<String> unknownIds) {
         LiveAgent live = registry.findLive(id);
@@ -152,6 +158,7 @@ class SubagentServiceConsole {
         if (stored.isEmpty()) unknownIds.add(id);
     }
 
+    /** 没指定子代理时，默认只等这个父会话下还没完成的任务。 */
     private List<String> collectWaitTargetIds(RunContext ctx, List<String> requestedIds) {
         if (requestedIds != null && !requestedIds.isEmpty()) return dedupeRequestedIds(requestedIds);
         List<String> targetIds = new ArrayList<>();
@@ -178,10 +185,12 @@ class SubagentServiceConsole {
         if (activeTargets.isEmpty()) {
             return;
         }
+        // 一次等一组任务，共用一个截止时间，避免每个任务各等一轮超时。
         CompletableFuture<?>[] futures =
             activeTargets.stream().map(agent -> agent.completion).toArray(CompletableFuture[]::new);
         CompletableFuture<?> barrier = futures.length == 1 ? futures[0]
             : (waitAny ? CompletableFuture.anyOf(futures) : CompletableFuture.allOf(futures));
+        // 父任务取消也要能立刻唤醒等待方，不用等子代理先完成。
         CompletableFuture<Void> cancelSignal = registry.cancelSignalFor(ctx.parentRunId());
         CompletableFuture<?> gate = CompletableFuture.anyOf(barrier, cancelSignal);
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(clampedTimeout);
@@ -193,6 +202,7 @@ class SubagentServiceConsole {
             if (remainingNanos <= 0L) {
                 break;
             }
+            // 即使没人发取消信号，也定期回来检查父任务的取消标志。
             long sliceMillis =
                 Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos), WAIT_CANCEL_CHECK_MILLIS));
             try {
@@ -210,6 +220,7 @@ class SubagentServiceConsole {
         }
     }
 
+    /** 允许只等到一个子代理完成，报告里也要交代其余任务还在忙还是根本没找到。 */
     private ToolResult buildWaitReport(RunContext ctx, List<String> targetIds, Map<String, LiveAgent> tracked,
         List<String> unknownIds) {
         StringBuilder report = new StringBuilder();
@@ -226,6 +237,7 @@ class SubagentServiceConsole {
                     .append(registry.availableAgentsHint(ctx.parentSessionId())).append("\n\n");
                 continue;
             }
+            // 开始等待时记住的任务可能已经从运行列表移除，优先用当时那份引用。
             LiveAgent live = tracked.getOrDefault(id, registry.findLive(id));
             if (live != null && !live.completion.isDone()) {
                 pendingCount++;
@@ -234,6 +246,7 @@ class SubagentServiceConsole {
                     .append("（仍在运行）\n- 状态：running（等待超时或提前返回，可稍后再次 wait_agents 或 close_agent）\n\n");
                 continue;
             }
+            // 能直接拿到本轮的结果就用它，否则根据已保存的记录补回详情。
             if (appendCompletedLiveEntry(ctx, runSession, id, live, indexSummary, report, allChanged, allChecks)) {
                 continue;
             }
@@ -254,6 +267,7 @@ class SubagentServiceConsole {
             List.copyOf(allChecks));
     }
 
+    /** 汇总这轮收到的改动，只有同一次父任务里成功完成的检查才算数。 */
     private boolean appendCompletedLiveEntry(RunContext ctx, RunSession runSession, String id, LiveAgent live,
         StringBuilder indexSummary, StringBuilder report, LinkedHashSet<String> allChanged,
         LinkedHashSet<String> allChecks) {
@@ -269,6 +283,7 @@ class SubagentServiceConsole {
         return true;
     }
 
+    /** 已经退出的子代理也可以再次查看，按历史记录补回总结和当前工作树差异。 */
     private void appendStoredWaitEntry(RunContext ctx, RunSession runSession, String id, StringBuilder indexSummary,
         StringBuilder report, LinkedHashSet<String> allChanged, LinkedHashSet<String> allChecks) {
         SubagentRecord record = store.find(id).orElse(null);
@@ -277,6 +292,7 @@ class SubagentServiceConsole {
         report.append("### ").append(id).append("（").append(record.status()).append("）\n")
             .append(record.summary().isBlank() ? "（无文本摘要）" : record.summary());
         appendStoredWorktreeSection(runSession, record, id, report);
+        // 有些旧记录没带续跑提示，遇到未完成的任务就用已有改动和检查结果补一份。
         if (!"done".equals(record.status()) && !"running".equals(record.status())
             && !record.summary().contains("<subagent_recovery>")) {
             String progress = formatCompletedProgress(List.of(), 0, record.changedFiles(), record.checks());
@@ -289,6 +305,7 @@ class SubagentServiceConsole {
         report.append("\n\n");
     }
 
+    /** 独立工作树里的改动还不能算到主工作区，里面跑的检查也只能留作参考。 */
     private void collectStoredArtifacts(RunContext ctx, SubagentRecord record, LinkedHashSet<String> allChanged,
         LinkedHashSet<String> allChecks) {
         boolean isolated = "worktree".equals(record.isolation()) || !record.worktreePath().isEmpty();
@@ -297,6 +314,7 @@ class SubagentServiceConsole {
         if (canForwardChecks(ctx, record.parentRunId(), record.status())) allChecks.addAll(record.checks());
     }
 
+    /** 再次等待时重新读取差异，预览失败就保留分支名供人工核对。 */
     private void appendStoredWorktreeSection(RunSession runSession, SubagentRecord record, String id,
         StringBuilder report) {
         if (record.worktreeBranch().isEmpty()) return;
@@ -309,6 +327,7 @@ class SubagentServiceConsole {
         report.append(worktreeReport(runSession, record, preview));
     }
 
+    /** 运行中的消息可能还没来得及保存，在内存和历史记录中取较完整的一份。 */
     private List<Message> loadDetailMessages(SubagentRecord record, boolean full) {
         List<Message> persisted = conversations == null || record.childSessionId().isEmpty() ? List.of()
             : conversations.load(record.childSessionId());

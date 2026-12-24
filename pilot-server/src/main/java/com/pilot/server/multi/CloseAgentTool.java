@@ -30,6 +30,7 @@ public class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
         this.parentSessionId = Checks.isNotNull(parentSessionId, "parentSessionId 不能为空");
     }
 
+    /** 只停下子代理按只读处理，连同未合入的改动一起丢弃就得走写入检查。 */
     @Override
     public boolean readOnly(Map<String, Object> args) {
         return !parseBool(args == null ? null : args.get("discard_worktree"));
@@ -45,6 +46,7 @@ public class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
         return service.closeAgent(parentSessionId, args.agentId(), args.discardWorktree());
     }
 
+    /** 判断权限时参数还没绑定到 Args，也要认得字符串形式的开关。 */
     private static boolean parseBool(Object value) {
         if (value instanceof Boolean flag) {
             return flag;

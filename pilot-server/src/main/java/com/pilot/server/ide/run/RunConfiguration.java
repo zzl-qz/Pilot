@@ -69,12 +69,14 @@ public record RunConfiguration(String id, String name, String kind, String comma
         kind = normalizeKind(kind);
         command = Copies.trimmed(command);
         debugCommand = Copies.trimmed(debugCommand);
+        // 目录和文件路径统一写法，命令文本里的斜杠不能跟着替换。
         workdir = normalizeRelativePath(workdir);
         env = copyOrderedEnv(env);
         mainClass = Copies.trimmed(mainClass);
         modulePath = normalizeRelativePath(modulePath);
         compoundIds = copyOrderedIds(compoundIds);
         sourceFile = normalizeRelativePath(sourceFile);
+        // 旧配置可能没有调试类型，可以从运行方式和调试命令推断。
         debugKind = normalizeDebugKind(debugKind, kind, debugCommand);
         beforeLaunchCommand = Copies.trimmed(beforeLaunchCommand);
     }
@@ -96,6 +98,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         };
     }
 
+    /** 脚本名可能带子项目或环境后缀，例如 dev:web 也算开发服务。 */
     private static boolean isDevScriptId(String configId) {
         String lower = Copies.trimmed(configId).toLowerCase(Locale.ROOT);
         return lower.endsWith(":dev") || lower.contains(":dev-") || lower.contains(":dev:") || lower.endsWith(":start")
@@ -123,6 +126,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return value.isEmpty() ? KIND_SHELL : value;
     }
 
+    /** 用户已指定调试器时直接沿用，缺省才从配置里推断。 */
     public static String normalizeDebugKind(String raw, String kind, String debugCommand) {
         String value = Copies.trimmed(raw).toLowerCase(Locale.ROOT);
         if (!value.isEmpty()) {
@@ -132,6 +136,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         if (KIND_SPRING_BOOT.equals(normalizedKind) || KIND_JAVA_MAIN.equals(normalizedKind)) {
             return DEBUG_JAVA_JDI;
         }
+        // 自定义命令未必有语言标记，还可以从调试参数认出 Node 或 Java。
         String dbg = Copies.trimmed(debugCommand);
         if (KIND_NODE.equals(normalizedKind) || dbg.contains("--inspect")) {
             return DEBUG_NODE_INSPECTOR;
@@ -166,6 +171,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return before.isEmpty() ? main : before + " && " + main;
     }
 
+    /** 新建配置时把随机后缀接到名字后面，同名配置也能区分开。 */
     public static String resolveOrGenerateId(String rawId, String name) {
         String trimmed = Copies.trimmed(rawId);
         if (trimmed.isEmpty()) {
@@ -175,6 +181,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return trimmed;
     }
 
+    /** 可选命令允许留空，但填了就和普通启动命令一样要检查长度和空字符。 */
     public static String validateCommandText(String raw, String fieldName, boolean optional) {
         String value = Copies.trimmed(raw);
         if (!optional) {
@@ -185,6 +192,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return value;
     }
 
+    /** 手填的调试类型必须受支持，留空则按运行方式推断。 */
     public static String validateDebugKind(String raw, String kind, String debugCommand) {
         String trimmed = Copies.trimmed(raw).toLowerCase(Locale.ROOT);
         if (trimmed.isEmpty()) {
@@ -194,6 +202,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return trimmed;
     }
 
+    /** 按输入顺序逐项核对环境变量，保留值里的前后空格。 */
     public static Map<String, String> validateEnvMap(Map<String, String> env) {
         if (env == null || env.isEmpty()) {
             return Map.of();
@@ -239,13 +248,16 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return List.copyOf(leaves);
     }
 
+    /** 沿复合配置的引用关系往下走，检查有没有绕回自己。 */
     private static void dfsCheckCycles(String currentId, Map<String, RunConfiguration> graph,
         Map<String, Integer> state, int depth) {
         Checks.isTrue(depth <= MAX_COMPOUND_DEPTH, "复合配置嵌套层级超过上限 " + MAX_COMPOUND_DEPTH);
         Integer mark = state.get(currentId);
+        // 1 表示还在当前这条路径上，再碰到就是循环。
         if (Integer.valueOf(1).equals(mark)) {
             throw new IllegalArgumentException("复合配置存在循环引用：" + currentId);
         }
+        // 2 表示这条分支已经完整检查过了，允许其他配置共用。
         if (Integer.valueOf(2).equals(mark)) {
             return;
         }
@@ -259,6 +271,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         state.put(currentId, 2);
     }
 
+    /** 按声明顺序展开组合，被多个分支引用的同一条启动命令只收一次。 */
     private static void collectLeaves(RunConfiguration current, Map<String, RunConfiguration> byId,
         Set<String> visiting, Set<String> emittedLeaves, List<RunConfiguration> leaves, int depth) {
         Checks.isTrue(depth <= MAX_COMPOUND_DEPTH, "复合配置嵌套层级超过上限 " + MAX_COMPOUND_DEPTH);
@@ -271,9 +284,11 @@ public record RunConfiguration(String id, String name, String kind, String comma
                 leaves.add(child);
             }
         }
+        // 退出当前分支后移除标记，其他分支再引用它不算循环。
         visiting.remove(current.id());
     }
 
+    /** 复制时只整理变量名，值里的空白可能会影响启动命令。 */
     private static Map<String, String> copyOrderedEnv(Map<String, String> source) {
         if (source == null || source.isEmpty()) {
             return Map.of();
@@ -287,6 +302,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return copy.isEmpty() ? Map.of() : Collections.unmodifiableMap(copy);
     }
 
+    /** 重复引用只保留第一次出现的位置，避免改变启动顺序。 */
     private static List<String> copyOrderedIds(List<String> source) {
         if (source == null || source.isEmpty()) {
             return List.of();

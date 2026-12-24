@@ -43,6 +43,7 @@ final class IdeFileOperations {
         }
     }
 
+    /** 新建文件时先补齐父目录，文件已存在则由创建操作报错，不能覆盖原文。 */
     private static void createTarget(Path target, boolean directory) throws IOException {
         if (directory) {
             Files.createDirectories(target);
@@ -60,6 +61,7 @@ final class IdeFileOperations {
         if (!Files.exists(source)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "源路径不存在: " + rawFrom);
         }
+        // 两种路径写法可能指到同一个地方，这时直接按成功返回。
         if (source.equals(target)) {
             return new FsMutationResult(validator.display(target).replace('\\', '/'), Files.isDirectory(source),
                 "renamed");
@@ -67,6 +69,7 @@ final class IdeFileOperations {
         if (Files.exists(target)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "目标路径已存在: " + rawTo);
         }
+        // 先检查目标，再创建父目录，避免在待移动目录里建出自己的子目录。
         Checks.isTrue(!(Files.isDirectory(source) && target.startsWith(source)), "不能将目录移动到其自身子目录内");
         boolean isDir = Files.isDirectory(source);
         try {
@@ -90,6 +93,7 @@ final class IdeFileOperations {
         boolean isDir = Files.isDirectory(target);
         String display = validator.display(target).replace('\\', '/');
         try {
+            // 目标是链接时只删链接本身，不能跟过去清空它指向的目录。
             if (!isDir || Files.isSymbolicLink(target)) {
                 Files.delete(target);
             } else {
@@ -101,6 +105,7 @@ final class IdeFileOperations {
         }
     }
 
+    /** 文件树允许改动普通文件，工作区根目录、内部数据和各层 .git 都要保护。 */
     private static Path resolveMutableTarget(PathValidator validator, String rawPath, String fieldName) {
         String trimmed = Checks.isNotBlank(rawPath, "缺少路径参数 " + fieldName);
         String normalized = trimmed.replace('\\', '/');
@@ -116,8 +121,10 @@ final class IdeFileOperations {
         return target;
     }
 
+    /** 目录要走两遍，先把数量查清楚，确认没有超过上限才开始删。 */
     private static void deleteBoundedDirectory(Path rootDir) throws IOException {
         AtomicInteger count = new AtomicInteger();
+        // 连空目录也占一个名额。发现超限时这里还没删任何东西。
         Files.walkFileTree(rootDir, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
@@ -131,6 +138,7 @@ final class IdeFileOperations {
                 return FileVisitResult.CONTINUE;
             }
         });
+        // 第二遍先删文件，等子项都处理完再删它们的父目录。
         Files.walkFileTree(rootDir, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {

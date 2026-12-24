@@ -73,6 +73,7 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
         public static final Budget DEFAULT =
             new Budget(DEFAULT_MAX_STEPS, DEFAULT_MAX_SPAWNS_PER_RUN, DEFAULT_MAX_CONCURRENT);
 
+        /** 单次能走多少步、总共能新建多少次、允许同时执行多少个任务分别设限。 */
         public Budget {
             maxSteps = maxSteps < 2 ? DEFAULT_MAX_STEPS : Math.min(maxSteps, 60);
             maxSpawnsPerRun = maxSpawnsPerRun < 1 ? DEFAULT_MAX_SPAWNS_PER_RUN : Math.min(maxSpawnsPerRun, 16);
@@ -222,9 +223,11 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
         return cleaned.strip();
     }
 
+    /** 首次打开和回到旧页面需要不同的操作提示。 */
     static String buildPrompt(String task, String url, String background, boolean external, String purpose,
         boolean resuming) {
         StringBuilder sb = new StringBuilder();
+        // 续跑时页面可能已被用户改过，先看当前状态，别照旧截图接着点。
         if (resuming) {
             sb.append("继续同一浏览器子代理任务（保留原页面与登录状态；先 observe 视觉确认当前状态再按需继续）。\n");
         }
@@ -232,6 +235,7 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
         if (background != null && !background.isBlank()) {
             sb.append("\n必要背景：").append(background.strip());
         }
+        // 有明确起始地址才建议导航，没指定地址时不强迫刷新已有页面。
         if (!url.isBlank()) {
             sb.append("\n起始地址：").append(url).append(external ? "（external=true）" : "")
                 .append("\n建议首步直接调用 browser(action=\"navigate\", url=..., observeAfter=true) 一次拿到带元素编号角标的视口截图与交互清单。");
@@ -242,6 +246,7 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
         return sb.toString();
     }
 
+    /** 先确认要开新浏览器还是沿用已有页面，再准备交给子代理的背景和标识。 */
     private Invocation resolveInvocation(Args args) {
         String task = args == null || args.task() == null ? "" : args.task();
         if (task.isBlank()) {
@@ -249,6 +254,7 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
         }
         String resumeId = args.resume_agent_id() == null ? "" : args.resume_agent_id();
         BrowserSubagentSessionPool.SubagentContext resumed = null;
+        // 指定了续跑就得找到原来的会话，不能悄悄改成新页面。只有新建才扣次数。
         if (!resumeId.isBlank()) {
             resumed = runner.sessionPool().find(resumeId);
             if (resumed == null) {
@@ -259,6 +265,7 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
                 + " 次；请基于现有结果汇总交付，或传入 resume_agent_id 复用已有浏览器子代理。");
         }
 
+        // 恢复时两种 ID 都要沿用，否则能读到旧对话却找不到原来的浏览器。
         String agentId = resumed != null ? resumed.getAgentId()
             : "bagent_" + UUID.randomUUID().toString().substring(0, 8);
         String browserSessionId = resumed != null ? resumed.getBrowserSessionId()
@@ -267,6 +274,7 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
         String label = !requestedLabel.isBlank() ? requestedLabel : resumed != null && !resumed.getLabel().isBlank()
             ? resumed.getLabel() : task.length() > 16 ? task.substring(0, 16) + "…" : task;
         String requestedUrl = Copies.trimmed(args.url());
+        // 即便调用方没填 external，也要根据目标地址判断是否在访问外站。
         boolean isExternal = Boolean.TRUE.equals(args.external()) || BrowserCommand.isExternalUrl(requestedUrl);
         String requestedPurpose = Copies.trimmed(args.purpose());
         String effectivePurpose = !requestedPurpose.isBlank() ? requestedPurpose : (isExternal ? task.strip() : "");

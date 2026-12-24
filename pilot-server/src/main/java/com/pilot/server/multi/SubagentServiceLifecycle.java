@@ -75,6 +75,7 @@ class SubagentServiceLifecycle {
         if (task.isBlank()) {
             return ToolResult.text("ERROR: task 不能为空");
         }
+        // 给原任务追加指令不需要新建子会话，也不占本轮派发次数。
         String resumeId = SubagentSupport.text(req.resumeAgentId());
         if (!resumeId.isEmpty()) {
             return sendMessage(ctx, resumeId, task, !req.background());
@@ -91,6 +92,7 @@ class SubagentServiceLifecycle {
                 .text("ERROR: 引用的代理 " + agentName + " 不存在（可用：" + (available.isEmpty() ? "无" : available) + "）");
         }
 
+        // 可以要求可写角色只读运行，但不能反过来给只读角色加写权限。
         String explicitMode = SubagentSupport.text(req.mode()).toLowerCase(Locale.ROOT);
         if (!explicitMode.isEmpty() && !"read".equals(explicitMode) && !"write".equals(explicitMode)) {
             return ToolResult.text("ERROR: mode 只支持 read 或 write，收到：" + explicitMode);
@@ -100,6 +102,7 @@ class SubagentServiceLifecycle {
         if (profile != null && !profile.writable() && "write".equals(mode)) {
             return ToolResult.text("ERROR: 代理 " + agentName + " 配置为只读（writable=false），禁止以 write 模式运行");
         }
+        // 还在做计划或计划没通过审批时，父任务不能借子代理提前改文件。
         if (ctx.planMode() && "write".equals(mode)) {
             return ToolResult.text("ERROR: 当前处于只读 Plan 模式，禁止派生可写子代理");
         }
@@ -112,6 +115,7 @@ class SubagentServiceLifecycle {
             && !"worktree".equals(explicitIsolation)) {
             return ToolResult.text("ERROR: isolation 只支持 none 或 worktree，收到：" + explicitIsolation);
         }
+        // 只读任务不必另建工作树，写任务才看本次要求和角色的默认设置。
         String isolation = "read".equals(mode) ? "none" : (!explicitIsolation.isEmpty() ? explicitIsolation
             : (profile != null && profile.wantsWorktree() ? "worktree" : "none"));
 
@@ -121,6 +125,7 @@ class SubagentServiceLifecycle {
             return ToolResult.text("ERROR: " + modelSelection.getError());
         }
 
+        // 等参数和模型都确认可用再计次，超额或目录分配失败要把这次退回。
         RunSession runSession = registry.sessionFor(ctx.parentRunId());
         int spawnCount = runSession.runSpawns.incrementAndGet();
         if (spawnCount > ctx.budget().maxSpawnsPerRun()) {
@@ -137,6 +142,7 @@ class SubagentServiceLifecycle {
             return ToolResult.text("ERROR: " + allocation.getError());
         }
 
+        // 实际分到的目录可能和申请时不同，子会话和记录都按最终结果保存。
         String displayName = SubagentSupport.text(req.name()).isEmpty() ? agentName : SubagentSupport.text(req.name());
         String childWorkspace =
             allocation.getWorktreePath() != null ? allocation.getWorktreePath().toString() : ctx.workspace();
@@ -148,6 +154,7 @@ class SubagentServiceLifecycle {
             allocation.getWorktreePath() == null ? "" : allocation.getWorktreePath().toString(),
             allocation.getWorktreeBranch(), task, "running", "", "", List.of(), List.of(), req.background(), now, now,
             null, ownedPaths);
+        // 先留下一条运行记录，后台任务刚启动时控制台就能查到。
         store.save(initial);
 
         ExecutionPlan plan = new ExecutionPlan(agentId, childSessionId, displayName, agentName, profile, mode,
@@ -167,9 +174,11 @@ class SubagentServiceLifecycle {
         if (message.isEmpty()) {
             return ToolResult.text("ERROR: message 不能为空");
         }
+        // 还在忙就直接把新指令塞进本轮对话，避免同一个子代理跑两份。
         ToolResult steered = trySteerLiveAgent(ctx, agentId, message, wait);
         if (steered != null) return steered;
 
+        // 任务已经停下时，先核对归属，再按父任务现在的权限决定能否重启。
         SubagentRecord existing = store.find(agentId).orElse(null);
         if (existing == null || !existing.parentSessionId().equals(ctx.parentSessionId())) {
             return ToolResult.text(
@@ -188,6 +197,7 @@ class SubagentServiceLifecycle {
             return ToolResult.text("ERROR: " + modelSelection.getError());
         }
 
+        // 尽量接着上次的目录干活，确认工作区可用后才把状态改回运行中。
         WorkspaceAllocation allocation = worktrees.allocateForResume(ctx, existing, agentId);
         if (allocation.getError() != null) {
             return ToolResult.text("ERROR: " + allocation.getError());
@@ -200,6 +210,7 @@ class SubagentServiceLifecycle {
             allocation.getWorktreeBranch(), !wait);
         store.save(updated);
 
+        // 沿用原来的子会话和负责路径，这轮是否在后台跑由调用方是否等待决定。
         RunSession runSession = registry.sessionFor(ctx.parentRunId());
         ExecutionPlan plan = new ExecutionPlan(agentId, existing.childSessionId(), existing.name(), existing.role(),
             profile, existing.mode(), allocation.getIsolation(), allocation.getWorktreePath(),
@@ -220,11 +231,13 @@ class SubagentServiceLifecycle {
                 .text("ERROR: 没有找到属于当前会话的子代理 " + agentId + registry.availableAgentsHint(parentSessionId));
         }
 
+        // 先请求停止，执行线程还没退出就保留目录，以免它正在写文件。
         LiveAgent live = registry.findLive(agentId);
         boolean wasRunning = live != null && !live.completion.isDone();
         if (!stopLiveIfPresent(live)) {
             return ToolResult.text("已请求中止子代理 " + agentId + "，仍在等待执行退出。独立工作区已保留，退出后可再次清理。");
         }
+        // 等待期间子代理可能刚保存最后的结果，清理前再取一次。
         record = store.find(agentId).orElse(record);
 
         String worktreeNote = worktrees.closeWorktree(record, discardWorktree);
@@ -233,6 +246,7 @@ class SubagentServiceLifecycle {
         return ToolResult.text(worktreeNote.isEmpty() ? prefix + "。" : prefix + "。" + worktreeNote);
     }
 
+    /** 返回空值表示本轮没接到消息，交回上层用已保存的会话继续。 */
     private ToolResult trySteerLiveAgent(RunContext ctx, String agentId, String message, boolean wait) {
         LiveAgent live = registry.findLive(agentId);
         if (live == null || !live.parentSessionId.equals(ctx.parentSessionId())) return null;
@@ -249,6 +263,7 @@ class SubagentServiceLifecycle {
         return outcome.toolResult();
     }
 
+    /** 取消信号发出后最多等五秒，超过时间就让调用方暂缓清理目录。 */
     private static boolean stopLiveIfPresent(LiveAgent live) {
         if (live == null) return true;
         live.cancel();
@@ -256,6 +271,7 @@ class SubagentServiceLifecycle {
         return live.completion.isDone();
     }
 
+    /** 只补记还显示运行中的任务，避免覆盖子代理刚保存的完成结果。 */
     private void markStoppedIfRunning(String parentSessionId, String agentId, SubagentRecord record) {
         if (!"running".equals(record.status())) return;
         SubagentRecord stopped = record.withFinished("stopped", "CANCELLED",
@@ -273,9 +289,11 @@ class SubagentServiceLifecycle {
         if (parentSessionId == null || parentSessionId.isBlank()) {
             return;
         }
+        // 先停止接收提醒和运行中的任务，再清掉写入占用。
         registry.removeCoordinator(parentSessionId);
         registry.cancelSessionAgents(parentSessionId, 3_000L);
         registry.clearSharedWriters(parentSessionId);
+        // 删除父会话名下的记录前先留下子会话编号，还要据此清理下一层。
         List<SubagentRecord> directRecords = store.listByParentSession(parentSessionId);
         store.deleteByParentSession(parentSessionId);
         for (SubagentRecord child : directRecords) {
@@ -285,9 +303,11 @@ class SubagentServiceLifecycle {
         }
     }
 
+    /** 本次指定的模型优先于角色配置，两边都没指定才使用默认的子任务模型。 */
     private ModelSelection resolveModel(RunContext ctx, String requestedModel, String profileModel) {
         String desired = !requestedModel.isEmpty() ? requestedModel : profileModel;
         if (!desired.isEmpty()) {
+            // 点名的模型可能来自备用列表，也可能由配置动态提供，两处都查不到就报错。
             ModelClient found = ctx.alternateModels().get(desired);
             if (found == null) {
                 found = ctx.routedModels().apply(desired);
@@ -308,6 +328,7 @@ class SubagentServiceLifecycle {
         }
     }
 
+    /** 子会话跟随父会话所属项目，只有明确要求继承时才复制父对话。 */
     private String createChildSession(RunContext ctx, String displayName, String task, String childWorkspace,
         boolean inheritParentHistory) {
         if (sessions == null) {

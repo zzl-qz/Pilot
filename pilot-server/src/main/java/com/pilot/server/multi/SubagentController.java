@@ -40,6 +40,7 @@ public class SubagentController {
         return subagents.list(id);
     }
 
+    /** 先确认父会话存在，再在它名下找子代理，避免跨会话取到别人的记录。 */
     @GetMapping("/{agentId}")
     public SubagentService.SubagentDetail detail(@PathVariable String id, @PathVariable String agentId,
         @RequestParam(value = "full", defaultValue = "false") boolean full) {
@@ -48,6 +49,7 @@ public class SubagentController {
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到子代理：" + agentId));
     }
 
+    /** 明确传入同意或拒绝才处理这次工具审批，漏传决定时让调用方补齐。 */
     @PostMapping("/{agentId}/approvals/{callId}")
     public SubagentApprovalResponse resolveApproval(@PathVariable String id, @PathVariable String agentId,
         @PathVariable String callId, @RequestBody(required = false) SubagentApprovalRequest request) {
@@ -64,6 +66,7 @@ public class SubagentController {
         }
     }
 
+    /** 关闭后重新读取状态，便于界面显示任务停下后还留下了哪些改动。 */
     @PostMapping("/{agentId}/cancel")
     public CancelResponse cancel(@PathVariable String id, @PathVariable String agentId,
         @RequestParam(value = "discardWorktree", defaultValue = "false") boolean discardWorktree) {
@@ -76,6 +79,7 @@ public class SubagentController {
         return new CancelResponse(agentId, message, summary);
     }
 
+    /** 合入时带上预览版本，改动有变化或存在未允许的冲突时通知前端重新确认。 */
     @PostMapping("/{agentId}/merge")
     public SubagentService.MergeResult merge(@PathVariable String id, @PathVariable String agentId,
         @RequestBody(required = false) MergeRequest request) {
@@ -94,6 +98,7 @@ public class SubagentController {
         }
     }
 
+    /** 丢弃前由服务检查能否清理，前端可以区分找不到任务和暂时无法删除。 */
     @PostMapping("/{agentId}/discard")
     public SubagentService.SubagentSummary discard(@PathVariable String id, @PathVariable String agentId) {
         SessionLookup.require(sessions, id);
@@ -106,6 +111,7 @@ public class SubagentController {
         }
     }
 
+    /** 这里仅给运行中的任务补充要求，任务已停止时直接提示投递失败。 */
     @PostMapping("/{agentId}/message")
     public SteerResponse message(@PathVariable String id, @PathVariable String agentId,
         @RequestBody(required = false) SteerRequest request) {
@@ -118,6 +124,7 @@ public class SubagentController {
         return new SteerResponse(agentId, true, "已投递实时纠偏消息，将在下一步生效");
     }
 
+    /** 未启用消息板时返回空列表，让会话详情仍能正常展示。 */
     @GetMapping("/swarm")
     public SwarmBoardService.BoardSnapshot swarmBoard(@PathVariable String id) {
         SessionLookup.require(sessions, id);
@@ -125,6 +132,7 @@ public class SubagentController {
         return board == null ? new SwarmBoardService.BoardSnapshot(id, List.of(), List.of()) : board.snapshot(id);
     }
 
+    /** 用户从界面发出的消息统一署名为 user，消息板没启用时明确报错。 */
     @PostMapping("/swarm/messages")
     public SwarmBoardService.SwarmMessage postSwarmMessage(@PathVariable String id,
         @RequestBody(required = false) SwarmPostRequest request) {

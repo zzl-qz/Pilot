@@ -63,6 +63,7 @@ final class SubagentLiveState {
         final ConcurrentMap<Integer, Semaphore> depthParallelSlots = new ConcurrentHashMap<>(); // 按嵌套深度隔离的并发槽位
         final Object eventsLock = new Object(); // 父事件流串行写入锁
 
+        /** 每一层单独分配名额，避免上层占满后都在等下层开工。 */
         Semaphore slotsForDepth(int depth) {
             return depthParallelSlots.computeIfAbsent(Math.max(0, depth),
                 ignored -> new Semaphore(SpawnAgentTool.MAX_PARALLEL_SUBAGENTS));
@@ -106,6 +107,7 @@ final class SubagentLiveState {
             this.forwardApprovals = forward;
         }
 
+        /** 同一子代理可能同时请求多项审批，按调用编号逐项记录。 */
         void recordPendingApproval(ApprovalRequired enriched) {
             if (cancelled.get()) {
                 return;
@@ -118,6 +120,7 @@ final class SubagentLiveState {
             currentStep = SubagentSupport.approvalStepSummary(enriched);
         }
 
+        /** 还有其他审批没处理时继续显示等待状态，最后一项结束才显示审批结果。 */
         void removePendingApproval(String namespacedCallId, ApprovalDecision decision) {
             PendingSubagentApproval remaining;
             synchronized (pendingLock) {
@@ -133,6 +136,7 @@ final class SubagentLiveState {
             }
         }
 
+        /** 先交给统一的审批服务，没接住时再尝试唤醒本地等待的工具。 */
         boolean resolveApproval(String namespacedCallId, boolean approved, String reason) {
             ApprovalBroker broker = approvalBroker;
             boolean resolved = broker != null && broker.resolve(namespacedCallId, approved, reason);
@@ -148,12 +152,14 @@ final class SubagentLiveState {
             return tracked != null && !tracked.isDone() && tracked.complete(approved);
         }
 
+        /** 取消时既要清掉列表里的审批，也要唤醒已经开始等待结果的工具。 */
         void clearPendingApprovals(String reason) {
             Set<String> ids = new LinkedHashSet<>();
             synchronized (pendingLock) {
                 ids.addAll(pendingApprovals.keySet());
                 pendingApprovals.clear();
             }
+            // 先拿齐两边的编号，离开列表锁后再通知等待方。
             ids.addAll(pendingFutures.keySet());
             ApprovalBroker broker = approvalBroker;
             for (String callId : ids) {
@@ -178,6 +184,7 @@ final class SubagentLiveState {
             }
         }
 
+        /** 其他工具可能还在等审批，不能被这次完成的提示盖掉。 */
         void onToolCompleted() {
             boolean hasPending;
             synchronized (pendingLock) {
@@ -188,6 +195,7 @@ final class SubagentLiveState {
             }
         }
 
+        /** 第一条运行事件到来前，详情页也能看到之前的对话和本轮新任务。 */
         void seedMessages(List<Message> prior, String prompt) {
             List<Message> combined = new ArrayList<>();
             if (prior != null) {
@@ -209,6 +217,7 @@ final class SubagentLiveState {
             return latestMessages;
         }
 
+        /** 先标记取消并拒绝待审批项，再打断仍在等模型响应的线程。 */
         void cancel() {
             cancelled.set(true);
             clearPendingApprovals("子代理已中止");
@@ -256,14 +265,17 @@ final class SubagentLiveState {
         }
     }
 
+    /** 多个子任务共享父任务的事件流，同一时刻只允许一个任务往里写。 */
     static void emit(RunSession runSession, Consumer<SessionEvent> sink, SessionEvent event) {
         synchronized (runSession.eventsLock) {
             sink.accept(event);
         }
     }
 
+    /** 等待超时或父任务取消时返回空结果，由调用方决定是否继续等。 */
     static SubagentOutcome awaitOne(LiveAgent live, BooleanSupplier cancelled, int timeoutSeconds) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeoutSeconds));
+        // 分段等待，子代理暂时没有响应时也能察觉父任务取消。
         while (!live.completion.isDone() && System.nanoTime() < deadline) {
             if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
                 return null;
@@ -289,6 +301,7 @@ final class SubagentLiveState {
         }
     }
 
+    /** 一边等同层的空位，一边检查自己和父任务是否已经取消。 */
     static void acquireDepthSlot(Semaphore depthSlots, LiveAgent live, BooleanSupplier parentCancelled)
         throws InterruptedException, SlotCancelledException {
         while (!live.cancelled.get() && (parentCancelled == null || !parentCancelled.getAsBoolean())) {

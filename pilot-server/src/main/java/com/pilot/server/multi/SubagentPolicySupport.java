@@ -38,6 +38,7 @@ final class SubagentPolicySupport {
     private SubagentPolicySupport() {
     }
 
+    /** 先确定本轮能否写入，分配了负责路径就再把写入范围限定到这些路径。 */
     static AgentScope buildScope(String mode, AgentProfile profile, List<String> ownedPaths) {
         boolean writable = "write".equals(mode);
         AgentScope scope = profile == null
@@ -56,8 +57,10 @@ final class SubagentPolicySupport {
         return budget.maxSteps();
     }
 
+    /** 在父任务配置上补充子代理的限制，让它知道能否继续派活、该找谁审批。 */
     static AgentLoop.Config buildChildConfig(AgentLoop.Config parent, int maxSteps, ExecutionPlan plan,
         AgentScope scope, int childDepth, int maxDepth, boolean hasApprovalBroker) {
+        // 只读任务里还有一类能运行检查命令，需要单独说明。
         String isolationPrompt =
             "write".equals(plan.mode()) ? SubagentService.WRITE_ISOLATION_PROMPT : (!scope.allowCommands().isEmpty()
                 ? SubagentService.VERIFY_ISOLATION_PROMPT : SubagentService.READ_ISOLATION_PROMPT);
@@ -65,6 +68,7 @@ final class SubagentPolicySupport {
             ? " 当前嵌套深度 " + childDepth + "/" + maxDepth + "（必要时可继续派生子代理，受总深度 " + maxDepth + " 层上限约束）。"
             : " 当前已达最大嵌套深度 " + childDepth + "/" + maxDepth + "，严禁再派生子代理。";
         String approvalClause = "";
+        // 后台有没有人能接收审批，决定了遇到未授权操作时应该等待还是换个做法。
         if (plan.background()) {
             approvalClause = hasApprovalBroker ? " 你正在后台并行模式下运行：需要确认的工具会挂起到子代理操控台等待用户就地审批，请清晰说明操作意图并避免无谓的高风险调用。"
                 : " 你正在后台并行模式下运行：未预审批的工具将被自动拒绝且不会弹窗等待，如遇权限限制请改用只读/已授权工具并在结论中汇报阻塞。";
@@ -77,9 +81,11 @@ final class SubagentPolicySupport {
         return SpawnAgentTool.roleConfig(base, plan.profile());
     }
 
+    /** 交代本轮要做什么、在哪个目录做，以及哪些文件归这个子代理负责。 */
     static String buildPrompt(ExecutionPlan plan, boolean swarmActive) {
         String goal = plan.profile() == null ? plan.task() : plan.profile().prefixGoal(plan.task());
         String prompt;
+        // 续跑时已经带着上轮对话，只需说明这次新增的要求。
         if (plan.resuming()) {
             prompt = "继续当前子代理任务。对话历史中已保留你先前的结论与工作上下文，不要从头重复读取未变化文件。新的指令：" + goal;
         } else if ("write".equals(plan.mode())) {
@@ -87,6 +93,7 @@ final class SubagentPolicySupport {
         } else {
             prompt = PROMPTS.render("subagent/task", Map.of("task", goal)).strip();
         }
+        // 工作树可能创建失败，按实际分配结果告诉子代理该用哪个目录。
         if (plan.worktreePath() != null) {
             prompt = prompt + "\n当前工作目录是独立 Git Worktree：" + plan.worktreePath() + "（分支 " + plan.worktreeBranch()
                 + "），不要试图访问或修改父工作区。";
@@ -97,6 +104,7 @@ final class SubagentPolicySupport {
             prompt = prompt + "\n你的负责可写范围（owned_paths）：" + String.join("、", plan.ownedPaths())
                 + "（可读全仓作参考，禁止修改范围外的文件，如需改公共文件请在结论中向父代理说明）。";
         }
+        // 只有开了消息板才交代认领流程，附上成员编号以免同名时认错人。
         if (!swarmActive) return prompt;
         String identity = plan.displayName() != null && !plan.displayName().isBlank()
             && !plan.displayName().equalsIgnoreCase(plan.agentId())
@@ -106,6 +114,7 @@ final class SubagentPolicySupport {
             + "你的成员标识为 " + identity + "。";
     }
 
+    /** 可写角色能执行命令时也能用验收工具，但明确禁用的工具不能借此放行。 */
     static boolean allowsE2eTool(AgentScope scope, String toolName) {
         if (scope == null || !scope.writable()) {
             return false;
@@ -120,12 +129,14 @@ final class SubagentPolicySupport {
         return scope.allowsTool(toolName) || scope.allowsTool(ToolNames.RUN_COMMAND);
     }
 
+    /** 给父任务的权限检查再加一层角色限制，先排除子代理无权做的操作。 */
     static PermissionGate scopedPermissionGate(PermissionGate base, AgentScope scope, String roleName,
         boolean allowNestedSpawn) {
         String label = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName;
         return new PermissionGate() {
             @Override
             public PermissionResult check(ToolCall call, Tool tool) {
+                // 消息板和本轮允许的子任务管理操作单独放行，其余工具按角色检查。
                 if (isBypassedControlTool(call.name(), allowNestedSpawn)) {
                     return PermissionResult.allow();
                 }
@@ -133,6 +144,7 @@ final class SubagentPolicySupport {
                     return PermissionResult.deny(label + " 不允许使用工具 " + call.name());
                 }
                 Map<String, Object> callArgs = call.args();
+                // 普通命令和启动服务都能执行程序，两个入口都要检查命令范围。
                 if (ToolNames.RUN_COMMAND.equals(call.name())) {
                     return checkCommandScope(base, scope, label, call, tool, callArgs);
                 }
@@ -142,6 +154,7 @@ final class SubagentPolicySupport {
                 if (!scope.writable() && !tool.readOnly(callArgs)) {
                     return PermissionResult.deny(label + " 为只读角色，禁止写操作 " + call.name());
                 }
+                // 路径检查通过后还得遵守父任务的权限设置。
                 PermissionResult pathDenied = checkPathScope(scope, roleName, callArgs);
                 return pathDenied != null ? pathDenied : base.check(call, tool);
             }
@@ -158,12 +171,14 @@ final class SubagentPolicySupport {
         };
     }
 
+    /** 管理服务也可能启动任意命令，要检查命令本身和它运行的目录。 */
     private static PermissionResult checkManageServiceScope(AgentScope scope, String label,
         Map<String, Object> callArgs) {
         if (!scope.writable()) {
             return PermissionResult.deny(label + " 为只读角色，禁止使用 manage_service");
         }
         String action = callArgs == null ? "" : SubagentSupport.text(callArgs.get("action")).toLowerCase(Locale.ROOT);
+        // 查询和停止已有服务不会新起进程，只有启动时才需要核对这些参数。
         if (!"start".equals(action)) return null;
         String cmd = SubagentSupport.text(callArgs.get("command"));
         if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
@@ -186,6 +201,7 @@ final class SubagentPolicySupport {
             || ToolNames.CLOSE_AGENT.equals(toolName));
     }
 
+    /** 只读角色必须明确列出可执行的命令，匹配后还要通过父任务的检查。 */
     private static PermissionResult checkCommandScope(PermissionGate base, AgentScope scope, String label,
         ToolCall call, Tool tool, Map<String, Object> callArgs) {
         String cmd = callArgs == null ? "" : SubagentSupport.text(callArgs.get("command"));
@@ -199,6 +215,7 @@ final class SubagentPolicySupport {
         return base.check(call, tool);
     }
 
+    /** 复制和移动涉及两个位置，来源和目标都要在角色允许的范围内。 */
     private static PermissionResult checkPathScope(AgentScope scope, String roleName, Map<String, Object> callArgs) {
         if (callArgs == null || (scope.allowFiles().isEmpty() && scope.denyFiles().isEmpty())) {
             return null;
@@ -225,6 +242,7 @@ final class SubagentPolicySupport {
         return null;
     }
 
+    /** 对话压缩后模型可能已看不到读过的内容，修改文件前需要重新确认。 */
     static void wireContextShrinkListener(AgentLoop loop, ToolRegistry tools) {
         ReadGuard guard = readGuardOf(tools);
         if (guard != null) {
@@ -232,6 +250,7 @@ final class SubagentPolicySupport {
         }
     }
 
+    /** 后台没有人能接收审批时，把需要人工决定的操作直接退回，避免一直挂着。 */
     static PermissionGate backgroundAutoDenyGate(PermissionGate base) {
         return new PermissionGate() {
             @Override
@@ -241,6 +260,7 @@ final class SubagentPolicySupport {
                     return PermissionResult.deny("后台子代理运行于非交互模式，未预审批的工具 " + call.name() + " 已自动拒绝（" + decision.reason()
                         + "）；请改用已预审批/只读工具或向父代理汇报阻塞。");
                 }
+                // 权限检查通过后，工具本身仍可能要求用户亲自确认。
                 if (decision.decision() == PermissionDecision.ALLOW && tool != null && tool.confirm(call.args())) {
                     return PermissionResult
                         .deny("后台子代理运行于非交互模式，高敏感或需显式确认的工具 " + call.name() + " 已自动拒绝；请改由前台执行或向父代理汇报等待人工确认。");
@@ -255,6 +275,7 @@ final class SubagentPolicySupport {
         };
     }
 
+    /** 从父任务分来的工具里去掉能继续派活或接管整个会话的操作。 */
     static ToolRegistry withoutRecursion(ToolRegistry parent, ToolRegistry source) {
         ToolRegistry copy = new ToolRegistry(parent);
         source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
@@ -263,6 +284,7 @@ final class SubagentPolicySupport {
         return copy;
     }
 
+    /** 识别仓库尚未建立或还没有提交的情况，供上层决定是否换用普通目录。 */
     static boolean isRecoverableNonWorktreeError(String reason) {
         if (reason == null) {
             return false;
@@ -273,6 +295,7 @@ final class SubagentPolicySupport {
             || lower.contains("no commit");
     }
 
+    /** 把两种路径分隔符统一后去重，保留父任务分派时的顺序。 */
     static List<String> normalizeOwnedPaths(List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return List.of();
@@ -294,6 +317,7 @@ final class SubagentPolicySupport {
         return out.toString();
     }
 
+    /** 把已改文件、做过的检查和未完成步骤列在一起，便于父任务核对进度。 */
     static String resultManifest(ExecutionPlan plan, int depth, List<String> changed, List<String> checks,
         RunCompleted completed) {
         List<String> openSteps = completed == null ? List.of() : completed.openSteps();
@@ -302,6 +326,7 @@ final class SubagentPolicySupport {
             + "\nopen_steps: " + openSteps + "\n</subagent_result>";
     }
 
+    /** 通知父任务哪个后台子代理结束了，以及接下来该检查哪些改动。 */
     static String buildBackgroundCompletionNotice(ExecutionPlan plan, int depth, String status, String summary,
         List<String> changed, List<String> checks, String worktreeBranch) {
         StringBuilder out = new StringBuilder("[后台子代理完成通知]\n");
@@ -313,9 +338,11 @@ final class SubagentPolicySupport {
         if (!checks.isEmpty()) {
             out.append("checks: ").append(checks).append('\n');
         }
+        // 用独立工作树的任务还要带上分支名，方便找到尚未合入的代码。
         if (worktreeBranch != null && !worktreeBranch.isEmpty()) {
             out.append("worktree_branch: ").append(worktreeBranch).append('\n');
         }
+        // 通知会进入父任务的对话，只带一小段总结。
         out.append("摘要：").append(abbreviate(summary, 500));
         return out.toString();
     }

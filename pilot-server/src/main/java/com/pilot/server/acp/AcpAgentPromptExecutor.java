@@ -101,6 +101,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         return new AcpAgentPromptExecutor(provider, factory, permissionMode, false, err, true, httpClient);
     }
 
+    /** 同一会话沿用历史和用户准许的工具，每次提问单独计步、处理取消。 */
     @Override
     public PromptResult execute(PromptContext context) throws Exception {
         Checks.isNotNull(context,
@@ -120,6 +121,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         AgentLoop.Config config =
             new AgentLoop.Config(maxSteps, 3, 5, systemPrompt, List::of, DEFAULT_CONTEXT_LIMIT, completionChecks);
 
+        // 用户在确认框里取消，和直接点停止一样，都要结束这一轮。
         AtomicBoolean permissionCancelled = new AtomicBoolean(false);
         Cancellation cancellation =
             () -> (context.cancelled() != null && context.cancelled().getAsBoolean()) || permissionCancelled.get();
@@ -128,6 +130,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         ApprovalBroker approvals =
             AcpAgentEventBridge.createApprovalBroker(context, sessionAllowed, permissionCancelled);
 
+        // 这一轮固定使用刚取到的模型，下一轮才重新取配置。
         ModelClient runClient = modelClient instanceof ModelClientProvider provider ? provider.forRun() : modelClient;
         AgentLoop loop =
             new AgentLoop(runClient, tools, new PolicyPermissionGate(permissionMode, OsSandbox::isSandboxEnabled),
@@ -147,6 +150,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         return finishTurn(result, bridge, context.updates(), cancellation.cancelled());
     }
 
+    /** 清掉会话记录，只关掉自己创建的资源，外面传来的工具工厂可能还在用。 */
     @Override
     public void close() {
         sessionHistories.clear();
@@ -173,6 +177,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         return AcpAgentEventBridge.toolKind(toolName);
     }
 
+    /** 先装工作区自带的工具，再补这个会话独有的，同名时保留前者。 */
     private ToolRegistry buildWorkspaceTools(String sessionId, Path workspace) {
         ToolRegistry tools = toolFactory.uncachedRegistryFor(workspace.toString(), List.of());
         for (Tool extra : toolFactory.sessionExtras(sessionId, workspace.toString())) {
@@ -183,17 +188,20 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         return tools;
     }
 
+    /** 存一份当时的消息列表，后面继续往原列表追加消息不会改到它。 */
     private void saveHistory(String sessionId, List<Message> messages) {
         if (sessionId != null && !sessionId.isBlank() && messages != null) {
             sessionHistories.put(sessionId, List.copyOf(messages));
         }
     }
 
+    /** 把本轮停下来的原因告诉编辑器。 */
     private PromptResult finishTurn(AgentLoop.Result result, AcpAgentEventBridge bridge, UpdateEmitter updates,
         boolean cancelled) {
         if (cancelled || "CANCELLED".equals(result.failureCode())) {
             return new PromptResult(AcpSessionBridge.STOP_CANCELLED);
         }
+        // 有些模型只在最后给出整段答案。前面推过正文就别再发一遍了。
         String finalText = result.finalText() == null ? "" : result.finalText();
         if (!bridge.emittedText() && !finalText.isBlank() && updates != null) {
             updates.messageChunk(finalText);
@@ -202,6 +210,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         if ("MAX_STEPS".equals(result.failureCode()) || "BUDGET_EXHAUSTED".equals(result.failureCode())) {
             return new PromptResult("max_turn_requests");
         }
+        // 连正文都没收到时，得明确告诉调用方这轮失败了。
         if (result.failed() && !bridge.emittedText()) {
             throw new AcpProtocol.RpcException(AcpProtocol.ERR_INTERNAL,
                 "Agent execution failed (" + result.failureCode() + ")");
@@ -209,6 +218,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         return new PromptResult(AcpSessionBridge.STOP_END_TURN);
     }
 
+    /** 让模型知道编辑器当前打开的是哪个目录，并带上这个项目自己的约定。 */
     private static String buildSystemPrompt(Path workspace, Set<String> toolNames) {
         Map<String, String> vars = new LinkedHashMap<>(PromptLibrary.environment(workspace.toString()));
         vars.put("skills", "");
@@ -222,6 +232,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         return out.toString();
     }
 
+    /** 约定文件可选，读不到不影响提问。只读到一部分时要告诉模型。 */
     private static String readProjectRules(Path workspace) {
         try {
             ProjectRulesFile.Preview preview = ProjectRulesFile.read(ProjectRulesFile.path(workspace));
@@ -236,6 +247,7 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
         }
     }
 
+    /** 没从服务端拿到工具工厂时用这套默认配置，网页搜索默认关闭。 */
     private static WorkspaceToolFactory createDefaultToolFactory(Path workspace, PermissionMode mode) {
         Path root = (workspace == null ? Path.of("") : workspace).toAbsolutePath().normalize();
         AgentProperties agentProperties = new AgentProperties(root.toString(),

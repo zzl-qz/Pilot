@@ -44,6 +44,7 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
         BooleanSupplier sandboxEnabled, Supplier<SandboxMode> sandboxMode) {
     }
 
+    /** 没装完整的验收环境时仍可运行受限命令，涉及浏览器的检查明确返回不可用。 */
     static E2eSpecRunner createRunner(SubagentE2eSupport support, CommandTaskManager commandTasks,
         RunnerRequest request) {
         if (support != null && support.runnerFactory() != null) {
@@ -71,6 +72,7 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
         }
         boolean wasInterrupted = Thread.interrupted();
         try {
+            // 同一会话可能有多个子任务，只停这次运行启动的服务。
             int stopped = harness.stopByRun(sessionId, subagentRunId);
             if (stopped > 0) {
                 log.info("子代理运行 {} 结束，已自动回收 {} 个受管本地服务", subagentRunId, stopped);
@@ -86,8 +88,10 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
         }
     }
 
+    /** 让验收步骤复用命令工具的目录校验和沙箱设置，按参数列表直接启动。 */
     private static E2eSpecRunner.CommandExecutionResult runRestrictedCommand(FallbackCommandEnv env, Path workingDir,
         List<String> argv, Duration timeout) {
+        // 先检查目录和启动参数，准备失败就不向任务管理器登记进程。
         RunCommandTool.DirectArgvLaunch launch = RunCommandTool.prepareDirectArgv(env.getPaths(), workingDir, argv,
             env.getSandboxEnabled(), env.getSandboxMode());
         if (launch.error() != null) {
@@ -100,6 +104,7 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
             Math.max(100L, timeout == null ? E2eAcceptanceSpec.DEFAULT_STEP_TIMEOUT_MS : timeout.toMillis());
         CommandTaskManager.Task started;
         try {
+            // 把超时交给任务管理器，等待结果时也会检查是否已过期。
             started = env.getTaskManager().start(env.getSessionId(), launch.displayCommand(), launch.builder(), false,
                 timeoutMs, null, false, null);
         } catch (RuntimeException e) {
@@ -109,12 +114,14 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
         return waitForCompletion(env.getTaskManager(), env.getSessionId(), started, timeoutMs);
     }
 
+    /** 等命令结束时随时响应取消，带回最后一段输出方便定位失败步骤。 */
     private static E2eSpecRunner.CommandExecutionResult waitForCompletion(CommandTaskManager taskManager,
         String sessionId, CommandTaskManager.Task started, long timeoutMs) {
         String taskId = started.taskId();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         CommandTaskManager.Task current = started;
         while (isRunning(current)) {
+            // 调用线程已被取消时也要停掉命令，避免它在后台继续运行。
             if (Thread.currentThread().isInterrupted()) {
                 stopTaskQuietly(taskManager, sessionId, taskId);
                 return new E2eSpecRunner.CommandExecutionResult(-1, tailLogs(taskManager, sessionId, taskId), "", false,
@@ -136,6 +143,7 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
             }
             current = refreshed;
         }
+        // 任务管理器也可能先判定超时，不能只看上面的截止时间。
         String output = tailLogs(taskManager, sessionId, taskId);
         if (current != null && CommandTaskStatus.TIMED_OUT.is(current.status())) {
             return new E2eSpecRunner.CommandExecutionResult(-1, output, "", true, "");
@@ -161,6 +169,7 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
         }
     }
 
+    /** 停命令失败只记日志，保留最初的超时或中断原因。 */
     private static void stopTaskQuietly(CommandTaskManager taskManager, String sessionId, String taskId) {
         try {
             taskManager.stop(sessionId, taskId);

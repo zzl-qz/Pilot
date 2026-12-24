@@ -46,6 +46,7 @@ class StackTracePathResolver {
     private final Map<String, String> lowerToExact = new HashMap<>(); // 小写相对路径到原始路径映射
     private final Map<String, List<String>> byFileName = new HashMap<>(); // 小写文件名到候选路径列表映射
 
+    /** 同一份堆栈里会反复查文件，先分别按路径、忽略大小写的路径和文件名整理好。 */
     StackTracePathResolver(PathValidator validator, List<String> workspaceFiles) {
         this.validator = Checks.isNotNull(validator, "validator 不能为空");
         this.workspaceRootSlash = normalizeSlash(this.validator.root().toString());
@@ -77,6 +78,7 @@ class StackTracePathResolver {
         if (cleanFile.isEmpty() || isExternalJavaClass(className)) {
             return new ResolvedPath(cleanFile.isEmpty() ? rawFileName : cleanFile, false);
         }
+        // Java 日志往往省了源码根目录，包名加文件名才是可以比对的路径后半段。
         String packageSlash = extractJavaPackagePath(className);
         String expectedSuffix = packageSlash.isEmpty() ? cleanFile : packageSlash + "/" + cleanFile;
         List<String> candidates = byFileName.getOrDefault(cleanFile.toLowerCase(Locale.ROOT), List.of());
@@ -95,6 +97,7 @@ class StackTracePathResolver {
         if (!suffixMatches.isEmpty()) {
             return new ResolvedPath(pickBestJavaCandidate(suffixMatches, className), true);
         }
+        // 包名已知却不匹配时不能硬猜。没有包名还要确认只有一个同名文件。
         if (packageSlash.isEmpty() && candidates.size() == 1) {
             return new ResolvedPath(candidates.getFirst(), true);
         }
@@ -107,6 +110,7 @@ class StackTracePathResolver {
         if (cleaned.isEmpty() || isExternalRawPath(cleaned)) {
             return new ResolvedPath(cleaned, false);
         }
+        // 先查本机绝对路径，再尝试项目里的相对路径。
         String direct = tryDirectWorkspacePath(cleaned);
         if (direct != null) {
             return new ResolvedPath(direct, !isExternalRawPath(direct));
@@ -115,6 +119,7 @@ class StackTracePathResolver {
         if (fromRelative != null) {
             return new ResolvedPath(fromRelative, !isExternalRawPath(fromRelative));
         }
+        // 从其他机器复制的日志根目录可能不一样，最后再从文件名往上对目录。
         String fromSuffix = trySuffixMatch(cleaned);
         if (fromSuffix != null) {
             return new ResolvedPath(fromSuffix, !isExternalRawPath(fromSuffix));
@@ -122,6 +127,7 @@ class StackTracePathResolver {
         return new ResolvedPath(cleaned, false);
     }
 
+    /** 从日志中的文件地址取出本地路径，去掉开发服务器附加的查询参数和片段。 */
     static String cleanRawLocation(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
@@ -147,6 +153,7 @@ class StackTracePathResolver {
         return text.strip();
     }
 
+    /** 开发服务器可能用 @fs/ 暴露本机文件，去掉标志时要保留路径开头的斜杠。 */
     private static String stripHttpDevPrefix(String text) {
         Matcher http = HTTP_DEV_URL.matcher(text);
         if (!http.matches()) return text;
@@ -154,6 +161,7 @@ class StackTracePathResolver {
         return matched.startsWith("@fs/") ? matched.substring(3) : matched;
     }
 
+    /** 先用工作区路径前缀定位，别名或链接路径再按真实位置核对。 */
     private String tryDirectWorkspacePath(String cleaned) {
         String fromPrefix = tryRootPrefixPath(cleaned);
         if (fromPrefix != null) return fromPrefix;
@@ -165,6 +173,7 @@ class StackTracePathResolver {
         }
     }
 
+    /** 根目录后要带分隔符，避免把名字以它开头的相邻项目也算进来。 */
     private String tryRootPrefixPath(String cleaned) {
         String slash = normalizeSlash(cleaned);
         String rootPrefix = workspaceRootSlash.endsWith("/") ? workspaceRootSlash : workspaceRootSlash + "/";
@@ -174,6 +183,7 @@ class StackTracePathResolver {
         return verifyExistingRelative(slash.substring(rootPrefix.length()));
     }
 
+    /** 绝对路径存在也不代表是本项目文件，跟随链接后还要核对实际位置。 */
     private String resolveCanonicalAbsolutePath(String cleaned) throws IOException {
         Path parsed = Path.of(cleaned);
         if (!parsed.isAbsolute() || !Files.isRegularFile(parsed)) return null;
@@ -183,6 +193,7 @@ class StackTracePathResolver {
         return isProtectedOrExcluded(rel) ? null : rel;
     }
 
+    /** 优先按原始大小写查，找不到再试忽略大小写，返回时保留磁盘上的写法。 */
     private String tryRelativeLookup(String cleaned) {
         String rel = stripLeadingDotSlash(normalizeSlash(cleaned));
         if (rel.isEmpty() || rel.startsWith("/") || looksLikeWindowsAbsolute(rel)) {
@@ -198,6 +209,7 @@ class StackTracePathResolver {
         return verifyExistingRelative(rel);
     }
 
+    /** 从同名文件里找路径末尾连续相同的目录层数最多的那个。 */
     private String trySuffixMatch(String cleaned) {
         String slash = stripLeadingDotSlash(normalizeSlash(cleaned));
         int lastSlash = slash.lastIndexOf('/');
@@ -212,6 +224,7 @@ class StackTracePathResolver {
         String best = null;
         int bestDepth = 0;
         int bestTieCount = 0;
+        // 有人复制的是从项目根目录名开始的路径，把根目录名也算进比较。
         String rootName = validator.root().getFileName() == null ? ""
             : validator.root().getFileName().toString().toLowerCase(Locale.ROOT);
         String[] rawSegs = slash.toLowerCase(Locale.ROOT).split("/");
@@ -228,12 +241,14 @@ class StackTracePathResolver {
                 bestTieCount++;
             }
         }
+        // 只对上文件名时，仅接受没带目录且项目里只有一个候选的情况。
         if (best != null && (bestDepth >= 2 || (bestDepth == 1 && bestTieCount == 1 && !slash.contains("/")))) {
             return best;
         }
         return null;
     }
 
+    /** 列表里没找到时再核对实际文件，受保护的内部路径不能作为跳转目标。 */
     private String verifyExistingRelative(String rel) {
         if (rel == null || rel.isBlank() || isProtectedOrExcluded(rel)) {
             return null;
@@ -249,6 +264,7 @@ class StackTracePathResolver {
         return null;
     }
 
+    /** 优先让系统处理文件地址和盘符，格式不标准时再手动解码空格等字符。 */
     private static String decodeFileUri(String rawUri) {
         try {
             return Path.of(URI.create(rawUri)).toString();
@@ -259,6 +275,7 @@ class StackTracePathResolver {
         }
     }
 
+    /** 去掉模块前缀和最后的方法名，留下带包名的类名。 */
     private static String extractJavaClassName(String rawClassAndMethod) {
         if (rawClassAndMethod == null || rawClassAndMethod.isBlank()) {
             return "";
@@ -272,6 +289,7 @@ class StackTracePathResolver {
         return lastDot > 0 ? text.substring(0, lastDot) : text;
     }
 
+    /** 内部类通常和外部类写在同一份源码里，没有源码位置的记录则不做猜测。 */
     private static String sanitizeJavaFileName(String rawFileName, String className) {
         if (rawFileName == null || rawFileName.isBlank()) {
             return "";
@@ -304,6 +322,7 @@ class StackTracePathResolver {
         return lastDot > 0 ? className.substring(0, lastDot).replace('.', '/') : "";
     }
 
+    /** 生产代码和测试代码里可能都有同名文件，结合类名判断优先看哪边。 */
     private static String pickBestJavaCandidate(List<String> matches, String className) {
         boolean expectsTest = className.endsWith("Test") || className.endsWith("Tests") || className.contains("Test$");
         String best = matches.getFirst();
@@ -328,6 +347,7 @@ class StackTracePathResolver {
         return false;
     }
 
+    /** 运行时内部调用和依赖目录即使碰巧与项目文件同名也不能直接匹配。 */
     private static boolean isExternalRawPath(String path) {
         String lower = normalizeSlash(path).toLowerCase(Locale.ROOT);
         if (lower.startsWith("<") || lower.startsWith("internal/") || lower.startsWith("node:")) {
@@ -341,6 +361,7 @@ class StackTracePathResolver {
         return false;
     }
 
+    /** 逐段判断是否落在排除目录里，避免误伤名字中带有相同片段的普通文件。 */
     private static boolean isProtectedOrExcluded(String rel) {
         String lower = normalizeSlash(rel).toLowerCase(Locale.ROOT);
         for (String segment : lower.split("/")) {
@@ -351,6 +372,7 @@ class StackTracePathResolver {
         return false;
     }
 
+    /** 从文件名往父目录逐级比较，只计算连续相同的部分。 */
     private static int commonTrailingSegments(String[] a, String[] b) {
         int ia = a.length - 1;
         int ib = b.length - 1;

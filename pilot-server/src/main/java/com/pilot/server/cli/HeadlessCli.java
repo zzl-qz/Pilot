@@ -69,6 +69,7 @@ public final class HeadlessCli {
         if ("exec".equals(first) || "--help".equals(first) || "-h".equals(first)) {
             return true;
         }
+        // 允许省略 exec，只传提示词选项也能直接跑一次任务。
         for (String arg : args) {
             if ("-p".equals(arg) || "--prompt".equals(arg) || arg.startsWith("--prompt=")) {
                 return true;
@@ -81,6 +82,7 @@ public final class HeadlessCli {
         return run(args, in, out, err, System.getenv(), HeadlessCli::defaultModelClient);
     }
 
+    /** 交互会话单独处理，单次执行则把结果和退出码一起交给调用脚本。 */
     static int run(String[] args, InputStream in, PrintStream out, PrintStream err, Map<String, String> env,
         Function<Options, ModelClient> clientFactory) {
         if (InteractiveCliRepl.matches(args)) {
@@ -108,6 +110,7 @@ public final class HeadlessCli {
             err.println("参数错误：工作区目录不存在：" + options.workspace());
             return EXIT_INVALID_ARGS;
         }
+        // 先确认输出格式能解析，免得模型跑完才发现用户给的约束有误。
         JsonNode schemaNode;
         try {
             schemaNode = loadOptionalSchema(options.jsonSchema(), mapper);
@@ -134,6 +137,7 @@ public final class HeadlessCli {
         Thread shutdownHook = new Thread(() -> cancelled.set(true), "pilot-headless-shutdown");
         boolean hookRegistered = registerShutdownHook(shutdownHook);
 
+        // 批处理没有人守在终端前，遇到必须点确认的操作就拒绝。
         AgentLoop loop =
             new AgentLoop(client, tools, new PolicyPermissionGate(options.permissionMode()), ApprovalBroker.denyAll(),
                 config, cancellation).withSelfReview(false).withQualityWorkspace(options.workspace())
@@ -184,6 +188,7 @@ public final class HeadlessCli {
         return HeadlessOutputFormatter.loadSchema(rawSchema, mapper);
     }
 
+    /** 执行本身失败时保留原始原因，别再拿错误消息去校验 JSON。 */
     private static SchemaCheck checkStructuredOutput(AgentLoop.Result result, String finalText, JsonNode schemaNode,
         ObjectMapper mapper) {
         if (result.failed() || schemaNode == null) return SchemaCheck.NONE;
@@ -243,7 +248,9 @@ public final class HeadlessCli {
         CliOptionParser.printUsage(out);
     }
 
+    /** 让脚本能分清任务失败、被权限挡住和用户中断。 */
     private static int classifyExitCode(AgentLoop.Result result, String schemaError) {
+        // 即使模型正常答完，结果不符合约定格式也算失败。
         if (schemaError != null) {
             return EXIT_ERROR;
         }
@@ -260,6 +267,7 @@ public final class HeadlessCli {
         return EXIT_ERROR;
     }
 
+    /** 批处理只有一次输入机会，得提前说明不能停下来追问。 */
     private static String buildSystemPrompt(Path workspace, String jsonSchema, Set<String> toolNames) {
         Map<String, String> vars = new LinkedHashMap<>(PromptLibrary.environment(workspace.toString()));
         vars.put("skills", "");
@@ -271,6 +279,7 @@ public final class HeadlessCli {
         if (!rulesSection.isEmpty()) {
             out.append(rulesSection);
         }
+        // 用户要求结构化结果时，额外的解释文字会让下游无法直接解析。
         if (jsonSchema != null && !jsonSchema.isBlank()) {
             out.append("\n\n[结构化 JSON 输出]\n最终回复只输出合法 JSON，不要包含 Markdown 解释文本。");
         }

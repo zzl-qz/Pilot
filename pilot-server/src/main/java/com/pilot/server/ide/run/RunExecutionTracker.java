@@ -48,6 +48,7 @@ class RunExecutionTracker {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error.getMessage());
         }
 
+        // 只有后台确实创建了任务，才把它列进运行列表。
         CommandTaskManager.Task task;
         try {
             task = commands.start(sessionId, prepared.getCommand(), builder, true, 0L, null, true);
@@ -57,6 +58,7 @@ class RunExecutionTracker {
             throw new ResponseStatusException(HttpStatus.CONFLICT, error.getMessage());
         }
 
+        // 保存组合 ID 和实际任务 ID，之后无论停整组还是停单项都能找到进程。
         TrackedRun tracked = new TrackedRun(prepared.getConfig().id(), prepared.getParentCompoundId(), task.taskId(),
             prepared.getMode(), prepared.getDebugPort(), prepared.getDebugKind(), task.startedAt());
         runsBySession.computeIfAbsent(sessionId, key -> new CopyOnWriteArrayList<>()).add(tracked);
@@ -73,6 +75,7 @@ class RunExecutionTracker {
         }
         List<RunConfigurationService.ActiveRun> active = new ArrayList<>();
         List<TrackedRun> stale = new ArrayList<>();
+        // 进程可能自己退出，展示前以后台最新状态为准，顺便收走过期记录。
         for (TrackedRun tracked : trackedList) {
             CommandTaskManager.Task task = commands.get(sessionId, tracked.getTaskId());
             if (task == null || !CommandTaskStatus.active(task.status())) {
@@ -94,6 +97,7 @@ class RunExecutionTracker {
         return ports;
     }
 
+    /** 只把还在运行的任务端口算作占用，避免重启后一直挑不到原端口。 */
     private void collectSessionDebugPorts(String sessionId, CopyOnWriteArrayList<TrackedRun> list, Set<Integer> ports) {
         List<TrackedRun> stale = new ArrayList<>();
         for (TrackedRun run : list) {
@@ -121,6 +125,7 @@ class RunExecutionTracker {
                 stale.add(tracked);
                 continue;
             }
+            // 传组合 ID 就停整组，传子配置 ID 则只停匹配的子项。
             if (!targetId.equals(tracked.getConfigId()) && !targetId.equals(tracked.getParentCompoundId())) {
                 continue;
             }
@@ -145,6 +150,7 @@ class RunExecutionTracker {
         if (stoppedRuns.isEmpty()) {
             return;
         }
+        // 多个进程共用一次重启的等待时间，不能给每个子项都等一遍超时。
         long deadline = System.nanoTime() + RESTART_WAIT_MILLIS * 1_000_000L;
         while (System.nanoTime() < deadline) {
             boolean anyAlive = stoppedRuns.stream().map(run -> commands.get(sessionId, run.taskId()))
@@ -161,6 +167,7 @@ class RunExecutionTracker {
         }
     }
 
+    /** 清完最后一条记录时，再看一眼有没有新任务刚好加进来。 */
     private void pruneStale(String sessionId, CopyOnWriteArrayList<TrackedRun> list, List<TrackedRun> stale) {
         if (!stale.isEmpty()) {
             list.removeAll(stale);

@@ -67,6 +67,7 @@ class JavaJdiExprParser {
         this.eventSuspended = eventSuspended;
     }
 
+    /** 必须把表达式读完才算成功，不能只返回前半截碰巧算出的值。 */
     EvalVal eval() {
         EvalVal result = parseExpr(1);
         skipWs();
@@ -74,18 +75,21 @@ class JavaJdiExprParser {
         return result;
     }
 
+    /** 按运算优先级拆左右两边，比如加法右边遇到乘法时先算乘法。 */
     private EvalVal parseExpr(int minPrec) {
         EvalVal left = parseUnary();
         while (true) {
             skipWs();
             String op = OPS.stream().filter(t -> src.startsWith(t, pos)).findFirst().orElse(null);
             int prec = op == null ? 0 : PREC.getOrDefault(op, 0);
+            // 优先级不够的运算符留给上一层，保证同级运算从左往右算。
             if (prec < minPrec) {
                 return left;
             }
             pos += op.length();
             if (skipDepth > 0 || ("||".equals(op) && JavaJdiEvaluator.isTruthy(left.getHost()))
                 || ("&&".equals(op) && !JavaJdiEvaluator.isTruthy(left.getHost()))) {
+                // 短路时仍得读完右边才能找到下一段，但不能去目标进程取值或调用方法。
                 skipDepth++;
                 parseExpr(prec + 1);
                 skipDepth--;
@@ -96,6 +100,7 @@ class JavaJdiExprParser {
         }
     }
 
+    /** 一元运算符可能连着出现，先算最靠近值的那个。 */
     private EvalVal parseUnary() {
         if (match("!")) {
             EvalVal v = parseUnary();
@@ -110,6 +115,7 @@ class JavaJdiExprParser {
         return new EvalVal(isFloat(n) ? (Number)(-n.doubleValue()) : -n.longValue(), null);
     }
 
+    /** 连续处理点号和下标，前一步的结果就是下一步要访问的对象。 */
     private EvalVal parsePostfix() {
         EvalVal cur = parsePrimary();
         while (true) {
@@ -130,6 +136,7 @@ class JavaJdiExprParser {
         return skipDepth > 0 ? EvalVal.NULL : accessField(cur, member);
     }
 
+    /** 实参本身也可以是表达式，全部读完再决定这次是否真的调用方法。 */
     private EvalVal invokeArgs(EvalVal cur, String member) {
         List<EvalVal> args = new ArrayList<>();
         if (match(")")) return skipDepth > 0 ? EvalVal.NULL : invokeMember(cur, member, args);
@@ -140,6 +147,7 @@ class JavaJdiExprParser {
         return skipDepth > 0 ? EvalVal.NULL : invokeMember(cur, member, args);
     }
 
+    /** 先识别括号、字面量和名字，再由外面继续处理它们后面的字段或方法。 */
     private EvalVal parsePrimary() {
         skipWs();
         if (match("(")) {
@@ -153,6 +161,7 @@ class JavaJdiExprParser {
         if (ch == '"' || ch == '\'') {
             return new EvalVal(readString(ch), null);
         }
+        // 数字必须紧跟当前位置，不能跳过中间看不懂的字符。
         Matcher num = NUM_PAT.matcher(src).region(pos, src.length());
         if (num.lookingAt()) {
             pos = num.end();
@@ -163,6 +172,7 @@ class JavaJdiExprParser {
         }
 
         String ident = readIdent();
+        // 短路分支只需要读到名字末尾，不去暂停线程里找变量。
         if (skipDepth > 0) {
             return EvalVal.NULL;
         }
@@ -175,6 +185,7 @@ class JavaJdiExprParser {
         };
     }
 
+    /** 局部变量和字段重名时，裸写名字优先读局部变量。 */
     private EvalVal resolveIdent(String name) {
         StackFrame frame = currentFrame();
         try {
@@ -184,6 +195,7 @@ class JavaJdiExprParser {
         } catch (AbsentInformationException e) {
             log.debug("缺少局部变量调试符号 {}: {}", name, e.getMessage());
         }
+        // 类可能没有保留局部变量表，仍可以继续查当前对象和所属类的字段。
         ObjectReference self = frame.thisObject();
         if (self != null && self.referenceType().fieldByName(name) instanceof Field f) {
             return EvalVal.ofJdi(self.getValue(f));
@@ -194,6 +206,7 @@ class JavaJdiExprParser {
         throw new IllegalArgumentException("未找到变量或字段: " + name);
     }
 
+    /** 数组的 length 由虚拟机提供，按普通对象字段查不到。 */
     private EvalVal accessField(EvalVal receiver, String fieldName) {
         if (receiver.getJdi() instanceof ArrayReference arr && "length".equals(fieldName)) {
             return new EvalVal(arr.length(), null);
@@ -206,6 +219,7 @@ class JavaJdiExprParser {
         return EvalVal.ofJdi(obj.getValue(f));
     }
 
+    /** 数组先检查边界再读取，其他对象尝试用它自己的 get 方法取元素。 */
     private EvalVal accessIndex(EvalVal receiver, EvalVal index) {
         if (receiver.getJdi() instanceof ArrayReference arr) {
             int idx = requireNumber(index.getHost()).intValue();
@@ -218,6 +232,7 @@ class JavaJdiExprParser {
         throw new IllegalArgumentException("目标不支持下标访问");
     }
 
+    /** 能在本地求出的值就不唤起目标线程，调用远端对象的方法要检查暂停原因。 */
     private EvalVal invokeMember(EvalVal receiver, String method, List<EvalVal> args) {
         if (receiver.getHost() instanceof String str) {
             BiFunction<String, Object, Object> fn = STR_OPS.get(method);
@@ -228,10 +243,12 @@ class JavaJdiExprParser {
             return new EvalVal(arr.length(), null);
         }
         if (receiver.getJdi() instanceof ObjectReference obj) {
+            // 手动暂停不能调用对象方法，显示对象摘要不需要真的执行 toString。
             if (!eventSuspended && "toString".equals(method) && args.isEmpty()) {
                 return new EvalVal(JavaJdiEvaluator.formatAny(obj), null);
             }
             Checks.isTrue(eventSuspended, () -> new IllegalStateException("仅支持在断点/单步事件暂停态调用对象方法 ." + method + "()"));
+            // 在本机算出的实参不能直接传给目标 JVM，先转换成它能接收的值。
             List<Value> mirroredArgs = args.stream().map(a -> mirror(obj.virtualMachine(), a)).toList();
             return EvalVal.ofJdi(JavaJdiEvaluator.invoke(thread, obj, method, mirroredArgs));
         }
@@ -241,6 +258,7 @@ class JavaJdiExprParser {
         throw new IllegalArgumentException("无法在目标上调用方法 ." + method + "()");
     }
 
+    /** 目标进程里的对象原样传回去，本机整数能用 int 表示时优先传 int。 */
     private static Value mirror(VirtualMachine vm, EvalVal arg) {
         if (arg.getJdi() != null) {
             return arg.getJdi();
@@ -256,6 +274,7 @@ class JavaJdiExprParser {
         };
     }
 
+    /** 每次查值都重新核对线程和帧，调试过程中程序可能已继续执行。 */
     private StackFrame currentFrame() {
         try {
             Checks.isTrue(thread != null && frameIndex >= 0 && frameIndex < thread.frameCount(),
@@ -266,6 +285,7 @@ class JavaJdiExprParser {
         }
     }
 
+    /** 短路已经在读表达式时处理，这里只计算两边都已取值的情况。 */
     private static EvalVal applyBinary(String op, Object left, Object right) {
         if ("||".equals(op) || "&&".equals(op)) {
             return new EvalVal(JavaJdiEvaluator.isTruthy(right), null);
@@ -281,6 +301,7 @@ class JavaJdiExprParser {
         return applyNumber(op, requireNumber(left), requireNumber(right));
     }
 
+    /** 比较返回真假，算术则区分浮点和整数，只有整数除法或取余遇到零要主动报错。 */
     private static EvalVal applyNumber(String op, Number ln, Number rn) {
         if (CMP_OPS.get(op) instanceof IntPredicate cmp) {
             return new EvalVal(cmp.test(Double.compare(ln.doubleValue(), rn.doubleValue())), null);
@@ -298,6 +319,7 @@ class JavaJdiExprParser {
         return n instanceof Double || n instanceof Float;
     }
 
+    /** 从当前游标读取一个完整的变量名，匹配失败时指出具体位置。 */
     private String readIdent() {
         skipWs();
         Matcher m = IDENT_PAT.matcher(src).region(pos, src.length());
@@ -306,6 +328,7 @@ class JavaJdiExprParser {
         return m.group();
     }
 
+    /** 只认开头那种引号为结束符，读到表达式末尾还没闭合就报错。 */
     private String readString(char quote) {
         StringBuilder sb = new StringBuilder();
         for (pos++; pos < src.length();) {
@@ -313,6 +336,7 @@ class JavaJdiExprParser {
             if (ch == quote) {
                 return sb.toString();
             }
+            // 转义的引号是字符串内容，必须和反斜杠一起读掉。
             if (ch == '\\' && pos < src.length()) {
                 char esc = src.charAt(pos++);
                 sb.append(ESCAPES.getOrDefault(esc, esc));
@@ -329,6 +353,7 @@ class JavaJdiExprParser {
         }
     }
 
+    /** 单独匹配感叹号时多看一位，别拆散不等号。 */
     private boolean match(String token) {
         skipWs();
         if (!src.startsWith(token, pos)

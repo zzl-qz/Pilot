@@ -91,6 +91,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
             this::finishTerminated);
     }
 
+    /** 这里启动的是调试适配器，真正要调的程序再由适配器接手。 */
     static StdioDapDebugAdapter launch(String debugId, Path workspaceRoot, Path workdir, List<String> dapCommand,
         DapInitConfig cfg) {
         Checks.isTrue(dapCommand != null && !dapCommand.isEmpty(), "DAP 模式必须提供 dapCommand");
@@ -105,6 +106,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
 
         ConsoleRingBuffer console = new ConsoleRingBuffer(DEFAULT_CONSOLE_CAPACITY);
         EventDispatcher events = new EventDispatcher(debugId);
+        // 标准输入输出专门传调试消息，只有错误输出可以直接接到控制台。
         startOutputPump("pilot-dap-err-" + debugId, process.getErrorStream(),
             line -> DebugProcessSupport.emitConsole(console, events, "stderr", line));
         AdapterTarget meta = new AdapterTarget(debugId, DebugRuntime.DAP, DebugMode.LAUNCH, workspaceRoot,
@@ -113,11 +115,13 @@ class StdioDapDebugAdapter extends DebugAdapter {
         try {
             return connectStreams(meta, proc, process.getInputStream(), process.getOutputStream(), cfg);
         } catch (RuntimeException e) {
+            // 还没建立会话就失败时，父进程要负责收掉适配器。
             destroyProcessTree(process);
             throw e;
         }
     }
 
+    /** 先启动读消息的线程再握手，否则发出第一条命令之后就没人接收回包。 */
     static StdioDapDebugAdapter connectStreams(AdapterTarget meta, ProcessContext proc, InputStream fromAdapter,
         OutputStream toAdapter, DapInitConfig cfg) {
         DapInitConfig effective = cfg == null ? DapInitConfig.minimal(DEFAULT_TIMEOUT_MS) : cfg;
@@ -133,6 +137,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 适配器可能等客户端配好断点后才回复启动命令，不能一发出启动请求就同步等它。 */
     private void initializeHandshake(DapInitConfig cfg) {
         JsonNode caps = transport.sendRequest("initialize", DapProtocolMapper.buildInitializeArguments());
         ExceptionFilters detected = DapProtocolMapper.detectExceptionFilters(caps, caughtFilterId, uncaughtFilterId);
@@ -142,12 +147,14 @@ class StdioDapDebugAdapter extends DebugAdapter {
         String startCmd = mode == DebugMode.ATTACH ? "attach" : "launch";
         Map<String, Object> startArgs = cfg.getLaunchArgs() == null ? Map.of() : cfg.getLaunchArgs();
         CompletableFuture<JsonNode> startFuture = transport.sendRequestAsync(startCmd, startArgs);
+        // 有的适配器先发 initialized，有的直接回启动结果，哪边先到都可以接着配。
         CompletableFuture.anyOf(initializedEvent, startFuture)
             .completeOnTimeout(null, INITIALIZED_WAIT_MS, TimeUnit.MILLISECONDS).join();
 
         if (state == DebugSessionState.STARTING) {
             state = DebugSessionState.RUNNING;
         }
+        // 先把初始断点交过去，再通知调试器配置完成。
         installInitialBreakpoints(cfg.getInitialBps(), cfg.getBpPaths());
         if (cfg.getInitialExc() != null && (cfg.getInitialExc().caught() || cfg.getInitialExc().uncaught())) {
             setExceptionBreakpoints(cfg.getInitialExc().caught(), cfg.getInitialExc().uncaught());
@@ -157,6 +164,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         } catch (RuntimeException e) {
             log.debug("DAP configurationDone 忽略/不支持: {}", e.getMessage());
         }
+        // 到了这里才等启动的最终结果，确保启动失败也能传回界面。
         transport.awaitResponse(startCmd, startFuture);
     }
 
@@ -165,6 +173,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         return state == DebugSessionState.PAUSED ? String.valueOf(pausedThreadId) : null;
     }
 
+    /** 整组替换某个源文件的断点，传空列表也要通知调试器清空旧记录。 */
     @Override
     public List<BreakpointResult> setBreakpoints(Path resolvedFile, String relativePath, List<BreakpointSpec> specs) {
         ensureActive();
@@ -172,10 +181,12 @@ class StdioDapDebugAdapter extends DebugAdapter {
         Path canonical = canonicalPath(resolvedFile);
         PreparedBreakpoints prepared = DapProtocolMapper.prepareBreakpoints(normRel, specs);
 
+        // 调试器按真实路径定位文件，编辑器仍用项目相对路径显示。
         Map<String, Object> source = Map.of("path", canonical.toString(), "name", canonical.getFileName().toString());
         JsonNode returned =
             transport.sendRequest("setBreakpoints", Map.of("source", source, "breakpoints", prepared.getWireBreakpoints()))
                 .path("breakpoints");
+        // 远端只收到启用的断点，回给界面前把禁用项的状态也补上。
         List<BreakpointResult> results = DapProtocolMapper.mapBreakpointResults(normRel, prepared.getEnabledSpecs(),
             returned, prepared.getDisabledResults());
         if (results.isEmpty()) {
@@ -186,6 +197,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         return results;
     }
 
+    /** 沿用握手时协商出的选项名，适配器接受后才通知界面切换状态。 */
     @Override
     public ExceptionBreakpointState setExceptionBreakpoints(boolean caught, boolean uncaught) {
         ensureActive();
@@ -224,12 +236,14 @@ class StdioDapDebugAdapter extends DebugAdapter {
         transport.sendRequest("pause", Map.of("threadId", pausedThreadId));
     }
 
+    /** 先请求正常断开，等不到答复也要关闭管道和本地适配器进程。 */
     @Override
     protected void doShutdown(boolean terminateTarget) {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
         try {
+            // 是否终止被调试程序由调用方选择，和是否清理适配器是两件事。
             transport.sendRequestAsync("disconnect", Map.of("terminateDebuggee", terminateTarget))
                 .get(DISCONNECT_WAIT_MS, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
@@ -253,6 +267,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
             state);
     }
 
+    /** 未指定线程就查这次暂停的线程，顺带记住栈顶供求值使用。 */
     @Override
     public List<StackFrameInfo> frames(String threadId) {
         ensureActive();
@@ -266,6 +281,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         return out;
     }
 
+    /** 展开对象时已有引用，首次显示变量时则得先查当前栈帧有哪些作用域。 */
     @Override
     public List<VariableInfo> variables(String frameId, String variablesReference) {
         ensurePaused();
@@ -277,9 +293,11 @@ class StdioDapDebugAdapter extends DebugAdapter {
         String frameKey = String.valueOf(fid);
         List<ScopeRef> scopes = fetchScopes(fid);
         scopesByFrame.put(frameKey, scopes);
+        // 记下变量属于哪个作用域，用户稍后改值时还要把这个编号发回去。
         Map<String, Integer> varToScope = new ConcurrentHashMap<>();
         List<VariableInfo> out = new ArrayList<>();
         for (ScopeRef scope : scopes) {
+            // 已经取到变量时就不主动展开代价高的作用域。
             if (scope.getVariablesReference() <= 0 || (scope.isExpensive() && !out.isEmpty())) {
                 continue;
             }
@@ -292,6 +310,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         return List.copyOf(out);
     }
 
+    /** 修改变量要提供它所属的作用域，只有变量名不足以区分不同层里的同名声明。 */
     @Override
     public SetVariableResult setVariable(String frameId, String scope, String name, String value) {
         ensurePaused();
@@ -302,6 +321,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
             return SetVariableResult.failure(name, "变量值不能为空");
         }
         String cleanName = name.strip();
+        // 这里要传父容器的编号，不能拿变量值自身的引用替代。
         int containerRef = resolveVariableContainerRef(frameId, scope, cleanName);
         if (containerRef <= 0) {
             return SetVariableResult.failure(cleanName, "未找到可修改变量所属作用域");
@@ -309,6 +329,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         try {
             JsonNode body = transport.sendRequest("setVariable",
                 Map.of("variablesReference", containerRef, "name", cleanName, "value", value));
+            // 调试器可能把输入转成目标类型，界面优先显示写回后的值。
             return SetVariableResult.success(cleanName, body.path("value").asString(value),
                 body.path("type").asString("unknown"));
         } catch (RuntimeException e) {
@@ -316,6 +337,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 在指定的暂停帧求值，表达式出错时保留调试器返回的原因。 */
     @Override
     public EvaluateResult evaluate(String frameId, String expression) {
         ensurePaused();
@@ -325,6 +347,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         try {
             JsonNode body =
                 transport.sendRequest("evaluate", DapProtocolMapper.buildEvaluateArguments(expression, resolveFrameId(frameId)));
+            // 返回值也可能是对象，留下引用让用户像看普通变量一样展开。
             int ref = body.path("variablesReference").asInt(0);
             return EvaluateResult.success(body.path("result").asString(""), body.path("type").asString("unknown"),
                 ref > 0 ? String.valueOf(ref) : null, ref > 0);
@@ -342,6 +365,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
             transport.sendRequest("variables", Map.of("variablesReference", variablesReference)).path("variables"));
     }
 
+    /** 指定了作用域编号就直接用，否则查上次列变量时记下的归属，最后再按名称找。 */
     private int resolveVariableContainerRef(String frameId, String scope, String varName) {
         int explicitRef = DapProtocolMapper.parseIntOrDefault(scope, -1);
         if (explicitRef > 0) {
@@ -357,6 +381,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         return DapProtocolMapper.findScopeRef(scopes, scope);
     }
 
+    /** 优先用用户选中的帧，没给帧号才从缓存或当前调用栈里找栈顶。 */
     private int resolveFrameId(String frameId) {
         int parsed = DapProtocolMapper.parseIntOrDefault(frameId, -1);
         if (parsed >= 0) {
@@ -369,6 +394,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         return frames.isEmpty() ? 0 : DapProtocolMapper.parseIntOrDefault(frames.get(0).frameId(), 0);
     }
 
+    /** 恢复执行后原来那批变量编号已经不可靠，下次暂停时重新查。 */
     private void markRunning(String reason) {
         scopesByFrame.clear();
         varScopeByFrame.clear();
@@ -378,6 +404,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         events.emit("resumed", reason, String.valueOf(pausedThreadId), null, Map.of());
     }
 
+    /** 调试命令发出去以后，程序自己继续、暂停或退出也能通过事件通知界面。 */
     private void handleEvent(String eventName, JsonNode body) {
         switch (eventName) {
             case "initialized" -> initializedEvent.complete(null);
@@ -392,12 +419,14 @@ class StdioDapDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 先记住暂停原因，再另起任务取栈顶，避免读消息的线程停下来等自己收回包。 */
     private void onStoppedEvent(JsonNode body) {
         pausedThreadId = body.path("threadId").asInt(pausedThreadId);
         String reason = body.path("reason").asString("paused");
         String desc = body.path("description").asString(body.path("text").asString(""));
         lastPauseReason = reason;
         lastPauseDescription = desc.isBlank() ? null : desc;
+        // 同一线程再次停下也可能已进了另一个函数，旧的变量归属不能复用。
         scopesByFrame.clear();
         varScopeByFrame.clear();
         state = DebugSessionState.PAUSED;
@@ -413,6 +442,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
                 } catch (RuntimeException e) {
                     log.debug("DAP stopped 后读取栈顶失败: {}", e.getMessage());
                 }
+                // 即使拿不到源码位置也要发暂停事件，否则用户无法知道程序为什么不动了。
                 events.emit("paused", reason, String.valueOf(pausedThreadId), currentLocation, extra);
             });
         } catch (RejectedExecutionException e) {
@@ -420,6 +450,7 @@ class StdioDapDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 适配器可能在握手期间就退出，别让启动流程继续等初始化通知。 */
     private void finishTerminated(String reason) {
         initializedEvent.completeExceptionally(new IllegalStateException("DAP 会话已结束: " + reason));
         eventWorker.shutdownNow();

@@ -66,6 +66,7 @@ class SubagentServiceRunner {
 
     /** 触发 SubagentStart 钩子并按前后台模式启动子代理。 */
     ToolResult launch(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
+        // 先让启动钩子检查这次派发，被拦住时还没对外发出启动事件。
         Hooks.Result startHook = hooks.fireStartHook(ctx, runSession, plan);
         if (startHook.blocked()) {
             return rollbackVetoedLaunch(ctx, runSession, plan, startHook.output());
@@ -77,6 +78,7 @@ class SubagentServiceRunner {
         }
         LiveAgent live = new LiveAgent(plan.agentId(), ctx.parentSessionId(), rootSessionId, ctx.parentRunId(),
             plan.childSessionId(), plan.displayName());
+        // 先登记任务再通知界面，收到启动事件后就能立刻发消息或取消。
         registry.registerLive(plan.agentId(), live);
         emit(runSession, ctx.events(),
             new SubagentStarted(plan.agentId(),
@@ -84,6 +86,7 @@ class SubagentServiceRunner {
                 plan.childSessionId(), plan.role(), plan.mode(), plan.isolation(), plan.worktreeBranch(),
                 plan.background(), plan.ownedPaths()));
 
+        // 后台线程取不到当前线程的模型请求设置，切换线程前把推理强度带上。
         String inheritedEffort = ModelRequestScope.current().reasoningEffort();
         if (plan.background()) {
             try {
@@ -99,8 +102,10 @@ class SubagentServiceRunner {
         return outcome.toolResult();
     }
 
+    /** 线程池没接下任务，正常的结束清理就不会执行，这里要补齐失败记录。 */
     private void handleBackgroundSubmitFailure(RunContext ctx, RunSession runSession, ExecutionPlan plan,
         LiveAgent live, String rootSessionId, RuntimeException submitFailure) {
+        // 实际还没开工，可以立即把主工作区的写入占用让出来。
         if (plan.sharedWriterAcquired()) {
             registry.releaseSharedWriter(rootSessionId, plan.agentId());
         }
@@ -112,10 +117,12 @@ class SubagentServiceRunner {
             effectiveWorkspace, wtPath, plan.worktreeBranch()));
         hooks.fireStopHook(ctx, runSession, plan, live,
             new StopHookSummary("failed", "SUBMIT_FAILED", reason, List.of(), List.of(), effectiveWorkspace, 0L));
+        // 先让已经在等这个任务的人拿到失败原因，再移出运行列表。
         live.completion.complete(new SubagentOutcome("failed", List.of(), List.of(), ToolResult.text("ERROR: " + reason)));
         registry.removeLive(plan.agentId(), live);
     }
 
+    /** 启动被钩子阻止时，按新派任务和续跑任务分别归还资源。 */
     private ToolResult rollbackVetoedLaunch(RunContext ctx, RunSession runSession, ExecutionPlan plan,
         String rawReason) {
         String reason = rawReason == null || rawReason.isBlank() ? "SubagentStart 钩子阻止了子代理启动" : rawReason.strip();
@@ -123,12 +130,14 @@ class SubagentServiceRunner {
         if (plan.sharedWriterAcquired()) {
             registry.releaseSharedWriter(rootSessionId, plan.agentId());
         }
+        // 新派的任务还没动过文件，退回次数并清走刚创建的工作树。
         if (!plan.resuming()) {
             runSession.runSpawns.decrementAndGet();
             worktrees.cleanupVetoedWorktree(plan, ctx);
             store.save(plan.initialRecord().withFinished("stopped", "HOOK_BLOCKED", reason, List.of(), List.of(),
                 ctx.workspace(), "", ""));
         } else {
+            // 续跑时原目录里可能有上轮改动，保留工作树和已有检查结果。
             String keepWtPath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();
             String keepWorkspace = plan.worktreePath() != null ? keepWtPath : ctx.workspace();
             store.save(plan.initialRecord().withFinished("stopped", "HOOK_BLOCKED", reason,
@@ -138,6 +147,7 @@ class SubagentServiceRunner {
         return ToolResult.text("ERROR: SubagentStart 钩子阻止了子代理启动：" + reason);
     }
 
+    /** 后台任务先返回编号和实际工作范围，父任务可据此继续分工。 */
     private static String formatBackgroundStartNote(ExecutionPlan plan) {
         StringBuilder note = new StringBuilder();
         note.append("子代理已在后台启动。\n");
@@ -150,12 +160,14 @@ class SubagentServiceRunner {
         }
         note.append("status: running\n");
         note.append("mode: ").append(plan.mode()).append(" | isolation: ").append(plan.isolation());
+        // 把分支和负责的路径列出来，方便父任务避开这些文件。
         if (!plan.worktreeBranch().isEmpty()) {
             note.append(" | worktree_branch: ").append(plan.worktreeBranch());
         }
         if (!plan.ownedPaths().isEmpty()) {
             note.append(" | owned_paths: ").append(plan.ownedPaths());
         }
+        // 如果没能按要求隔离，在启动时就说明实际情况。
         if (!plan.downgradeNote().isEmpty()) {
             note.append('\n').append(plan.downgradeNote());
         }
@@ -163,6 +175,7 @@ class SubagentServiceRunner {
         return note.toString();
     }
 
+    /** 前台和后台都从这里执行，排队时取消、运行失败和正常完成共用一套清理流程。 */
     private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
         String startContext, String inheritedEffort) {
         // 后台独占线程与前台工具虚拟线程均需登记以支持打断，但绝不登记父运行自身线程以免连带打断父循环
@@ -173,6 +186,7 @@ class SubagentServiceRunner {
         boolean writeSlot = "write".equals(plan.mode()) || "worktree".equals(plan.isolation());
         Semaphore depthSlots = registry.slotsFor(ctx.parentRunId(), ctx.nesting().depth(), writeSlot);
         try {
+            // 先等到同层的并发名额，再分配工具和运行环境。
             live.currentStep = "等待并发槽位";
             acquireDepthSlot(depthSlots, live, ctx.parentCancelled());
             state.setSlotHeld(true);
@@ -188,11 +202,13 @@ class SubagentServiceRunner {
         } catch (RuntimeException e) {
             settlement.handleRuntimeFailure(ctx, runSession, plan, state, e);
         } finally {
+            // 即使在排队时就被打断，也要让等待方收到结束通知。
             settlement.cleanupExecution(ctx, runSession, plan, live, state, depthSlots);
         }
         return live.completion.getNow(state.toOutcome());
     }
 
+    /** 给子任务接上已有对话，边运行边保存进度，方便中途查看和下次续跑。 */
     private AgentLoop.Result runChildLoop(ExecutionPlan plan, RunContext ctx, LiveAgent live, ChildRuntime runtime,
         String startContext, String inheritedEffort) throws InterruptedException {
         List<Message> prior = loadPriorMessages(plan.childSessionId());
@@ -200,10 +216,12 @@ class SubagentServiceRunner {
         boolean swarmOn =
             ctx.nesting().swarmActive() || (swarmBoard != null && swarmBoard.hasActivity(runtime.getRootSessionId()));
         String prompt = buildPrompt(plan, swarmOn);
+        // 启动钩子可能给本轮补充了要求，放到任务正文前一起交给模型。
         if (startContext != null && !startContext.isBlank()) {
             prompt = "[SubagentStart]\n" + startContext.strip() + "\n\n" + prompt;
         }
         live.seedMessages(prior, prompt);
+        // 先让控制台看见这一步，再把对话写回子会话。
         Consumer<List<Message>> checkpoint = msgs -> {
             live.updateMessages(msgs);
             saveConversation(plan.childSessionId(), msgs);
@@ -222,6 +240,7 @@ class SubagentServiceRunner {
         return result;
     }
 
+    /** 只在本轮执行期间沿用父任务的撤销记录和推理强度设置。 */
     private AgentLoop.Result runWithSnapshotScope(RunContext ctx, ChildRuntime runtime, String prompt,
         List<Message> prior, Consumer<List<Message>> checkpoint, String inheritedEffort) throws InterruptedException {
         // 非隔离写入子代理在主工作区落盘时须显式挂接父 run 撤销快照作用域，防止虚拟线程漏备份
@@ -233,6 +252,7 @@ class SubagentServiceRunner {
                 inheritedEffort == null || inheritedEffort.isBlank() ? null : inheritedEffort,
                 () -> runtime.getLoop().run(prompt, prior, runtime.getChildSink(), checkpoint));
         } catch (Exception scopeCloseError) {
+            // 中断和运行异常留给外层分别处理，别把它们都报成快照关闭失败。
             if (scopeCloseError instanceof RuntimeException runtimeError) {
                 throw runtimeError;
             }
@@ -250,6 +270,7 @@ class SubagentServiceRunner {
         return conversations.load(childSessionId);
     }
 
+    /** 子会话历史保存失败只记日志，让子代理继续把本轮结果交给父任务。 */
     private void saveConversation(String childSessionId, List<Message> messages) {
         if (conversations == null || childSessionId == null || childSessionId.isBlank() || messages == null) {
             return;

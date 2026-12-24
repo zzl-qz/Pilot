@@ -81,6 +81,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         Path root = validator.root();
         WorkspaceEntry workspace = getOrCreateWorkspace(root);
         boolean unscoped = validator.scope() == null;
+        // 有访问范围限制的请求只能看自己的文件，不能套用整个工作区的快照。
         boolean cacheable = unscoped && snapshotTtlMs > 0L;
         String ignoreFingerprint = WorkspaceSymbolScanner.computeIgnoreFingerprint(root);
 
@@ -115,6 +116,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         String ext = FileNames.extension(relPath);
         String language = MultiLanguageSymbolExtractor.languageForExtension(ext);
         WorkspaceEntry workspace = getOrCreateWorkspace(root);
+        // 先查单个文件的最新属性，打开大纲不需要重新遍历整个项目。
         BasicFileAttributes attrs;
         try {
             attrs = Files.readAttributes(file, BasicFileAttributes.class);
@@ -127,6 +129,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         }
         synchronized (workspace.lock) {
             FileEntry cached = workspace.files.get(relPath);
+            // 上次只搜文件名时可能没有解析符号，即使文件没变也要补一次。
             if (cached != null && WorkspaceSymbolScanner.isUnchanged(cached, attrs) && cached.symbolsLoaded()) {
                 return new OutlineResult(relPath, language, cached.lineCount(), cached.symbols());
             }
@@ -168,6 +171,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
             return;
         }
         synchronized (entry.lock) {
+            // 文件树变了，下一次得重新走目录。单个文件的解析结果仍然可以复用。
             entry.clearSnapshots();
             entry.initialized = false;
             entry.symbolsWarm = false;
@@ -175,6 +179,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         }
     }
 
+    /** 默认略过隐藏目录，只有明确列出的点目录会继续扫描。 */
     static boolean isSkippedDirectoryName(String name) {
         if (name == null || name.isEmpty()) {
             return false;
@@ -186,6 +191,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         return lower.startsWith(".") && !ALLOWED_DOT_DIRS.contains(lower);
     }
 
+    /** 先从缓存里取走各工作区，再逐个关闭文件监听，避免持锁等待。 */
     @Override
     public void close() {
         closed = true;
@@ -199,6 +205,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         }
     }
 
+    /** 记下这次完整扫描的范围，后面才知道还能不能沿用它。 */
     private void updateUnscopedWorkspaceState(Path root, WorkspaceEntry workspace, boolean includeSymbols, int seenSize,
         boolean truncated, String ignoreFingerprint, Snapshot fresh, boolean cacheable) {
         workspace.initialized = true;
@@ -208,18 +215,21 @@ class WorkspaceSymbolCache implements AutoCloseable {
         if (includeSymbols) {
             workspace.symbolsWarm = true;
         }
+        // 文件量达到阈值才开监听，启动不了仍可以按原方式重扫。
         if (!closed && !workspace.closed && workspace.watcher == null && seenSize >= WATCHER_FAST_PATH_MIN_FILES) {
             workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
         }
         if (workspace.watcher != null) {
             workspace.watcher.drain();
         }
+        // 文件列表和带符号的列表能满足的请求不同，存的时候要分清。
         if (cacheable) {
             long expiresAt = clockMillis.getAsLong() + snapshotTtlMs;
             workspace.storeSnapshot(includeSymbols, new CachedSnapshot(fresh, expiresAt, ignoreFingerprint));
         }
     }
 
+    /** 只有能看完整工作区的请求，才可以从监听记录或短期缓存里直接取结果。 */
     private Snapshot tryFastSnapshot(PathValidator validator, WorkspaceEntry workspace, boolean unscoped,
         boolean includeSymbols, long nowMs, String ignoreFingerprint, boolean cacheable) {
         if (!unscoped) return null;
@@ -230,8 +240,10 @@ class WorkspaceSymbolCache implements AutoCloseable {
         return workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint);
     }
 
+    /** 尝试只更新监听到的文件。无法确认记录完整时交给外层重新扫描。 */
     private Snapshot tryWatcherFastPath(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
         long nowMs, String ignoreFingerprint, boolean cacheable) {
+        // 忽略规则变了，或者离上次全量扫描太久，不能只看最近变动的文件。
         boolean largeAndFresh = workspace.initialized && workspace.watcher != null
             && workspace.files.size() >= WATCHER_FAST_PATH_MIN_FILES && (!includeSymbols || workspace.symbolsWarm)
             && Objects.equals(workspace.lastIgnoreFingerprint, ignoreFingerprint)
@@ -243,6 +255,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
             workspace.clearSnapshots();
             return null;
         }
+        // 队列溢出意味着可能漏掉了变化，旧快照也不能继续使用。
         if (drained.overflowed()) {
             workspace.clearSnapshots();
             return null;
@@ -256,6 +269,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
             workspace.clearSnapshots();
             return null;
         }
+        // 这次只更新了文件信息，旧符号可能已经对不上新的内容。
         if (!includeSymbols) {
             workspace.symbolsWarm = false;
             workspace.symbolsSnapshot = null;
@@ -263,6 +277,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
     }
 
+    /** 没有新变动时即便快照已过期，也可以拿已知的文件列表重新组装。 */
     private Snapshot resolveUnchangedWatcherSnapshot(WorkspaceEntry workspace, boolean includeSymbols, long nowMs,
         String ignoreFingerprint, boolean cacheable) {
         Snapshot hit = cacheable ? workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint) : null;
@@ -270,6 +285,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
     }
 
+    /** 增量更新可能改变文件插入顺序，返回时仍按路径排序。 */
     private Snapshot buildAndStoreSnapshot(WorkspaceEntry workspace, boolean includeSymbols, String ignoreFingerprint,
         boolean cacheable) {
         List<FileEntry> ordered = new ArrayList<>(workspace.files.values());
@@ -282,6 +298,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         return snap;
     }
 
+    /** 同一目录只留一份缓存，超过工作区数量上限时还要回收监听。 */
     private WorkspaceEntry getOrCreateWorkspace(Path root) {
         String key = canonicalWorkspaceKey(root);
         WorkspaceEntry evicted = null;
@@ -292,6 +309,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
                 evicted = workspaces.pollFirstEntry().getValue();
             }
         }
+        // 关监听可能要等工作区自己的锁，先放开所有项目共用的锁。
         if (evicted != null) {
             evicted.closeWatcher();
         }
@@ -308,6 +326,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         }
     }
 
+    /** 尽量把不同入口指向的同一目录认作同一个工作区。 */
     private static String canonicalWorkspaceKey(Path root) {
         Path canonical = root.toAbsolutePath().normalize();
         try {
@@ -357,6 +376,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
         CachedSnapshot filesSnapshot; // 仅文件列表短 TTL 快照
         CachedSnapshot symbolsSnapshot; // 含符号短 TTL 快照
 
+        /** 带符号的结果也能用来只搜文件，反过来则不行。 */
         Snapshot cachedSnapshot(boolean includeSymbols, long nowMs, String ignoreFingerprint) {
             if (symbolsSnapshot != null && symbolsSnapshot.isValid(nowMs, ignoreFingerprint)) {
                 return symbolsSnapshot.getSnapshot();
@@ -367,6 +387,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
             return null;
         }
 
+        /** 完整快照可以同时替换两份记录，只查了文件名就只更新文件列表。 */
         void storeSnapshot(boolean includeSymbols, CachedSnapshot cached) {
             if (includeSymbols) {
                 symbolsSnapshot = cached;
@@ -381,6 +402,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
             symbolsSnapshot = null;
         }
 
+        /** 先标记工作区已关闭，以免未结束的扫描又为它开一个监听。 */
         void closeWatcher() {
             synchronized (lock) {
                 closed = true;

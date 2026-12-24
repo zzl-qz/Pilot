@@ -22,6 +22,7 @@ final class CliReplCommands {
 
     /** 处理单条斜杠命令，返回 {@code false} 表示退出 REPL 主循环。 */
     static boolean handle(CliReplSession state, String input) {
+        // 只在第一个空白处分开，后面的内容作为一个参数交给对应命令。
         String[] parts = WHITESPACE.split(input, 2);
         String cmd = parts[0].toLowerCase(Locale.ROOT);
         String arg = parts.length > 1 ? parts[1].strip() : "";
@@ -44,6 +45,7 @@ final class CliReplCommands {
         return true;
     }
 
+    /** 切换会话时带回原来的对话和设置。 */
     private static void handleResume(CliReplSession state, String arg) {
         String target = arg.isBlank() ? "latest" : arg;
         try {
@@ -52,6 +54,7 @@ final class CliReplCommands {
                 state.getIo().getOut().println("未找到会话：" + target);
                 return;
             }
+            // 确定目标存在后再保存当前会话，没找到就继续留在原来的会话里。
             state.saveSilently();
             CliSessionRecord next = loaded.get();
             state.setSession(next);
@@ -63,6 +66,7 @@ final class CliReplCommands {
             if (!next.reasoningEffort().isBlank()) {
                 state.setReasoningEffort(next.reasoningEffort());
             }
+            // 用户之前点的“一直允许”只对原会话有效。
             state.getBroker().clearSessionApprovals();
             state.getIo().getOut().println(state.getIo().style(CliReplTerminal.ANSI_GREEN,
                 "已切换并恢复会话：" + next.sessionId() + "（历史 " + next.turns().size() + " 轮）"));
@@ -71,6 +75,7 @@ final class CliReplCommands {
         }
     }
 
+    /** 只撤回对话记录，工作区里已经改过的文件不会一起还原。 */
     private static void handleRewind(CliReplSession state, String arg) {
         int turns = parseRewindTurns(arg);
         if (turns < 1) {
@@ -84,6 +89,7 @@ final class CliReplCommands {
         }
         try {
             state.setSession(state.getStore().rewind(state.getSession(), turns));
+            // 下一次提问要用回退后的历史，不能只改磁盘上的会话文件。
             state.reloadHistoryFromSession();
             int dropped = before - state.getSession().turns().size();
             state.getIo().getOut().println(state.getIo().style(CliReplTerminal.ANSI_YELLOW,
@@ -93,6 +99,7 @@ final class CliReplCommands {
         }
     }
 
+    /** 不填就回退一轮，参数不合法时交给命令入口显示用法。 */
     private static int parseRewindTurns(String arg) {
         if (arg.isBlank()) return 1;
         try {
@@ -103,6 +110,7 @@ final class CliReplCommands {
         }
     }
 
+    /** 单独输入 /mode 只查看，带参数才切换。 */
     private static void handleMode(CliReplSession state, String arg) {
         if (arg.isBlank()) {
             state.getIo().getOut().println("当前权限模式：" + CliReplTerminal.modeLabel(state.getPermissionMode())
@@ -111,6 +119,7 @@ final class CliReplCommands {
         }
         try {
             state.setPermissionMode(CliOptionParser.parsePermissionMode(arg));
+            // 把新权限跟会话一起保存，恢复时仍用这次选择。
             state.setSession(state.getStore()
                 .save(state.getSession().withSettings(state.getPermissionMode(), state.getReasoningEffort())));
             state.getIo().getOut().println(state.getIo().style(CliReplTerminal.ANSI_GREEN,
@@ -120,12 +129,14 @@ final class CliReplCommands {
         }
     }
 
+    /** 允许单独查看或切换当前会话的推理强度。 */
     private static void handleEffort(CliReplSession state, String arg) {
         if (arg.isBlank()) {
             String shown = state.getReasoningEffort().isBlank() ? "默认" : state.getReasoningEffort();
             state.getIo().getOut().println("当前推理强度：" + shown + "（可选：off | low | medium | high | max）");
             return;
         }
+        // 先检查输入再覆盖旧值，拼错时保留原来的设置。
         String normalized = arg.toLowerCase(Locale.ROOT);
         if (!CliReplSession.isValidEffort(normalized)) {
             state.getIo().getOut().println("无效的推理强度：" + arg + "（可选：off | low | medium | high | max）");
@@ -141,6 +152,7 @@ final class CliReplCommands {
         }
     }
 
+    /** 只缩短下一次发给模型的历史，保存的对话仍然完整。 */
     private static void handleCompact(CliReplSession state) {
         Compaction result = CliSessionStore.compactConversation(state.getHistory(), COMPACT_KEEP_RECENT_TURNS);
         if (!result.compacted()) {
@@ -153,6 +165,7 @@ final class CliReplCommands {
             + result.afterChars() + " 字符）。"));
     }
 
+    /** 先保存旧会话再开新会话，工具和审批记录也从头开始。 */
     private static void handleClear(CliReplSession state) {
         state.saveSilently();
         try {

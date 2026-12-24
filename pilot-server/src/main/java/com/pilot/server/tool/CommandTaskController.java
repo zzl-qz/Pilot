@@ -66,6 +66,7 @@ public class CommandTaskController {
         String workspace = Checks.isNotNull(session.workspace(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话未绑定工作区，请先选择工作区后再执行命令"));
 
+        // 空目录表示从会话根目录启动，显式给的子目录也要过工作区校验。
         Path targetDir;
         try {
             PathValidator validator = new PathValidator(Path.of(workspace));
@@ -77,6 +78,7 @@ public class CommandTaskController {
         Checks.isTrue(Files.isDirectory(targetDir),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "工作目录不存在：" + targetDir));
 
+        // 接口收的是秒，传到后台任务管理器时再换成毫秒。
         int timeoutSeconds = request == null || request.timeoutSeconds() == null ? DEFAULT_USER_TIMEOUT_SECONDS
             : Math.clamp(request.timeoutSeconds(), MIN_USER_TIMEOUT_SECONDS, MAX_USER_TIMEOUT_SECONDS);
         ProcessBuilder builder = new ProcessBuilder(shellCommand(command, HostOs.isWindows()));
@@ -97,6 +99,7 @@ public class CommandTaskController {
         return requireTask(commands.get(id, taskId));
     }
 
+    /** 日志按位置分段读，查找时同时核对会话和任务 ID。 */
     @GetMapping("/{taskId}/logs")
     public CommandTaskManager.LogChunk logs(@PathVariable String id, @PathVariable String taskId,
         @RequestParam(defaultValue = "0") long offset, @RequestParam(defaultValue = "16000") int limit) {
@@ -134,6 +137,7 @@ public class CommandTaskController {
         return windows ? List.of("cmd.exe", "/d", "/s", "/c", command) : List.of("/bin/sh", "-c", command);
     }
 
+    /** 先过滤继承来的环境变量，再把随应用打包的工具放到搜索路径前面。 */
     private static void prepareUserEnvironment(Map<String, String> environment) {
         EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
         environment.keySet().removeIf(key -> !sanitizer.allowed(key));
@@ -143,6 +147,7 @@ public class CommandTaskController {
             String current = environment.getOrDefault(pathKey, "");
             environment.put(pathKey, current.isBlank() ? bundledBin : bundledBin + File.pathSeparator + current);
         }
+        // 内嵌终端里不要停在分页器或 Git 的凭据提问上。
         environment.put("PAGER", "cat");
         environment.put("GIT_PAGER", "cat");
         environment.put("GIT_TERMINAL_PROMPT", "0");

@@ -41,6 +41,7 @@ class AcpMethodHandler {
         this.onSessionCancelled = Checks.isNotNull(onSessionCancelled, "onSessionCancelled 不能为空");
     }
 
+    /** 这里处理能直接给出结果的请求，提问和流式回复由服务端另外处理。 */
     Object execute(String method, JsonNode params) throws IOException {
         return switch (method) {
             case "initialize" -> handleInitialize(params);
@@ -51,6 +52,7 @@ class AcpMethodHandler {
             case "fs/read_text_file" -> handleFsRead(params);
             case "fs/write_text_file" -> handleFsWrite(params);
             case "fs/list_directory" -> handleFsList(params);
+            // 创建终端和后续读输出、等待、停止是几次独立请求。
             case "terminal/create" -> handleTerminalCreate(params);
             case "terminal/output" -> handleTerminalOutput(params);
             case "terminal/wait_for_exit" -> handleTerminalWait(params);
@@ -82,6 +84,7 @@ class AcpMethodHandler {
         return toRealOrNormalized(normalized);
     }
 
+    /** 客户端报的版本比服务端新时，双方用服务端能理解的最高版本。 */
     private Map<String, Object> handleInitialize(JsonNode params) {
         Integer requested = AcpProtocol.optionalInt(params, "protocolVersion");
         int negotiated = (requested != null && requested >= 1) ? Math.min(requested, AcpProtocol.PROTOCOL_VERSION)
@@ -89,6 +92,7 @@ class AcpMethodHandler {
         return AcpPayloads.initializeResult(negotiated, SERVER_NAME, serverVersion());
     }
 
+    /** 工作目录跟会话一起记下，后续文件请求就不用再带目录了。 */
     private Map<String, Object> handleSessionNew(JsonNode params) {
         String rawCwd = AcpProtocol.optionalString(params, "cwd", null);
         Path workspace = resolveSessionCwd(rawCwd);
@@ -100,10 +104,12 @@ class AcpMethodHandler {
         return result;
     }
 
+    /** 加载已有会话只认创建时的工作目录。 */
     private Map<String, Object> handleSessionLoad(JsonNode params) {
         String sessionId = AcpProtocol.requireString(params, "sessionId");
         SessionState session = requireSession(sessionId);
         String rawCwd = AcpProtocol.optionalString(params, "cwd", null);
+        // 客户端可以省略目录，传了就得核对，不能借加载会话切换项目。
         if (rawCwd != null && !rawCwd.isBlank()) {
             Path resolved = resolveSessionCwd(rawCwd);
             Checks.isTrue(resolved.equals(session.getWorkspace()),
@@ -117,6 +123,7 @@ class AcpMethodHandler {
         return result;
     }
 
+    /** 既要让正在跑的任务停下，也得唤醒等用户确认的调用。 */
     private Map<String, Object> handleSessionCancel(JsonNode params) {
         String sessionId = AcpProtocol.requireString(params, "sessionId");
         SessionState session = requireSession(sessionId);
@@ -133,6 +140,7 @@ class AcpMethodHandler {
         return Map.of("content", bridge.readTextFile(workspace, path, line, limit));
     }
 
+    /** 空字符串可以用来清空文件，缺少 content 则不能按空字符串处理。 */
     private Map<String, Object> handleFsWrite(JsonNode params) throws IOException {
         Path workspace = workspaceForParams(params);
         String path = AcpProtocol.requireString(params, "path");
@@ -153,6 +161,7 @@ class AcpMethodHandler {
         return result;
     }
 
+    /** 命令和参数分别传下去，路径里有空格也能保留为一个参数。 */
     private Map<String, Object> handleTerminalCreate(JsonNode params) throws IOException {
         String sessionId = AcpProtocol.optionalString(params, "sessionId", null);
         Path workspace = workspaceForParams(params);
@@ -192,11 +201,13 @@ class AcpMethodHandler {
         return Map.of();
     }
 
+    /** 有会话时以它打开的目录为准，没带会话才用默认工作区。 */
     private Path workspaceForParams(JsonNode params) {
         String sessionId = AcpProtocol.optionalString(params, "sessionId", null);
         return (sessionId == null || sessionId.isBlank()) ? defaultWorkspace : requireSession(sessionId).getWorkspace();
     }
 
+    /** 编辑器可以直接指定绝对目录，也可以从默认工作区往下选。 */
     private Path resolveSessionCwd(String rawCwd) {
         if (rawCwd == null || rawCwd.isBlank()) {
             return defaultWorkspace;
@@ -207,6 +218,7 @@ class AcpMethodHandler {
             if (given.isAbsolute()) {
                 candidate = given.normalize();
             } else {
+                // 相对路径不能用 .. 退到默认目录外面。
                 candidate = defaultWorkspace.resolve(given).normalize();
                 Checks.isTrue(candidate.startsWith(defaultWorkspace),
                     () -> new AcpProtocol.RpcException(AcpProtocol.ERR_WORKSPACE_VIOLATION,
@@ -215,6 +227,7 @@ class AcpMethodHandler {
         } catch (InvalidPathException e) {
             throw new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "Invalid cwd: " + rawCwd);
         }
+        // 新会话只能打开已有目录，拼错路径时不要悄悄建个空项目。
         Checks.isTrue(Files.isDirectory(candidate), () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
             "cwd is not an existing directory: " + candidate));
         return toRealOrNormalized(candidate);
@@ -247,6 +260,7 @@ class AcpMethodHandler {
             this.workspace = workspace;
         }
 
+        /** 同一个会话一次只跑一轮，已有任务时返回空，让上层提示正忙。 */
         AtomicBoolean beginTurn() {
             AtomicBoolean token = new AtomicBoolean(false);
             return activeTurn.compareAndSet(null, token) ? token : null;
@@ -256,6 +270,7 @@ class AcpMethodHandler {
             activeTurn.compareAndSet(token, null);
         }
 
+        /** 这里只打取消标记，等原来的任务退出后才能接下一轮。 */
         void cancelActiveTurn() {
             AtomicBoolean token = activeTurn.get();
             if (token != null) {

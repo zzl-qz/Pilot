@@ -80,6 +80,7 @@ public final class CoreWorkspaceTools {
             new WriteFileTool(paths, snapshots, reads, hook), new CreateFileTool(paths, snapshots, reads, hook),
             new DeleteFileTool(paths, snapshots, reads), new MoveFileTool(paths, snapshots, reads),
             new ApplyPatchTool(paths, snapshots, reads, hook), new AnchoredEditTool(paths, snapshots, reads, hook));
+        // 有些编辑方式要等会话明确启用，先登记，别一开始就全交给模型。
         for (Tool tool : writeTools) {
             if (editMode != null && CoreToolExposure.isSessionDeferred(tool.name(), editMode)) {
                 registry.registerDeferred(tool);
@@ -135,6 +136,7 @@ public final class CoreWorkspaceTools {
         LocalCodeChecker checker = LocalCodeChecker.installed(workspace);
         PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(paths, checker, null);
 
+        // 命令行没有服务端会话，读文件和改文件仍要共用一份读取记录。
         registerReadTools(registry, paths, reads);
         registerWriteTools(registry, paths, SnapshotSink.none(), reads, inlineDiagnostics, editMode);
         registry.register(new RunCommandTool(paths, CommandChangeTracker.fileStats()).withReads(reads)

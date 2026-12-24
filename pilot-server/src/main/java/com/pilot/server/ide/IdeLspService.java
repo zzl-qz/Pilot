@@ -70,6 +70,7 @@ public class IdeLspService implements AutoCloseable {
         this(sharedPool, false);
     }
 
+    /** 导航已经在用语言服务时直接共用，只有自己建的进程池才由这里关闭。 */
     IdeLspService(IdeIntelligenceService intelligence) {
         LspPool shared = intelligence == null ? null : intelligence.lspPool();
         this.pool = shared != null ? shared : new LspPool();
@@ -108,11 +109,13 @@ public class IdeLspService implements AutoCloseable {
         }
         ClientBinding target = binding.get();
         try {
+            // 编辑器报第 1 行第 1 列，发给语言服务要写成第 0 行第 0 列。
             JsonNode result = target.getClient().hover(file, target.getSpec().languageId(),
                 Math.max(0, oneBasedLine - 1), Math.max(0, oneBasedCol - 1), content);
             String markdown = extractHoverMarkdown(result);
             return new HoverResponse(!markdown.isBlank(), "lsp", target.getSpec().languageKey(), markdown);
         } catch (IOException | RuntimeException error) {
+            // 鼠标移动会连续发请求，服务出错后先歇一会儿再试。
             markCooldown(validator.root(), file);
             log.debug("LSP hover 降级（{}）：{}", file.getFileName(), error.getMessage());
             return new HoverResponse(false, "none", target.getSpec().languageKey(), "");
@@ -129,6 +132,7 @@ public class IdeLspService implements AutoCloseable {
             return new CodeActionsResponse(false, langKey(file), List.of());
         }
         ClientBinding target = binding.get();
+        // 没有选区时终点就取光标所在位置，这样也能查询单点修复。
         int sLine0 = Math.max(0, startLine - 1);
         int sCol0 = Math.max(0, startCol - 1);
         int eLine0 = endLine == null ? sLine0 : Math.max(sLine0, endLine - 1);
@@ -136,6 +140,7 @@ public class IdeLspService implements AutoCloseable {
         try {
             JsonNode result = target.getClient().codeActions(file, target.getSpec().languageId(), sLine0, sCol0, eLine0,
                 eCol0, content);
+            // 服务可用但没有适合当前文件的修复，和服务调用失败要分开返回。
             List<CodeActionItem> actions = parseCodeActions(result, file);
             return new CodeActionsResponse(true, target.getSpec().languageKey(), actions);
         } catch (IOException | RuntimeException error) {
@@ -158,6 +163,7 @@ public class IdeLspService implements AutoCloseable {
         try {
             Optional<List<JsonNode>> rawOpt =
                 target.getClient().diagnostics(file, target.getSpec().languageId(), content, LIVE_DIAG_BUDGET);
+            // 没等到新结果才查缓存，明确返回空列表表示旧错误已经消失。
             List<JsonNode> raw = rawOpt.orElseGet(() -> {
                 List<JsonNode> cached = target.getClient().cachedDiagnostics(file);
                 return cached == null ? List.of() : cached;
@@ -191,6 +197,7 @@ public class IdeLspService implements AutoCloseable {
         return IdeLspProtocolCodec.friendlyInstallCommand(lang, osName);
     }
 
+    /** 同一个项目尽量复用已经启动的语言服务，刚启动失败的先跳过。 */
     private Optional<ClientBinding> acquireClient(Path root, Path file) {
         // 1. 处于失败冷却期时直接快速降级
         String key = cooldownKey(root, file);
@@ -228,6 +235,7 @@ public class IdeLspService implements AutoCloseable {
             || Files.exists(root.resolve("build.gradle.kts"));
     }
 
+    /** 编辑器即使传了草稿，文件本身也要能在工作区里找到。 */
     private static Path resolveExistingFile(PathValidator validator, String relPath) {
         String trimmed = Checks.isNotBlank(relPath, "文件路径不能为空");
         Path resolved = validator.resolve(trimmed);
@@ -247,6 +255,7 @@ public class IdeLspService implements AutoCloseable {
         return LspManager.languageKeyForExtension(FileNames.extension(file));
     }
 
+    /** 服务池可能还在给定义跳转用，只有本实例创建的才在这里关闭。 */
     @PreDestroy
     @Override
     public void close() {

@@ -56,6 +56,7 @@ final class IdeLspProtocolCodec {
             if (title.isEmpty()) {
                 continue;
             }
+            // 一个建议可能会改好几个文件，这里的编辑器只接收当前文件的替换内容。
             List<TextEditItem> edits = extractTargetEdits(item.path("edit"), targetUri);
             if (edits.isEmpty()) {
                 continue;
@@ -81,11 +82,13 @@ final class IdeLspProtocolCodec {
             if (message.isEmpty()) {
                 continue;
             }
+            // 语言服务从 0 开始数行列，交给编辑器时统一从 1 开始。
             JsonNode range = diag.path("range");
             JsonNode start = range.path("start");
             int line = Math.max(1, start.path("line").asInt(0) + 1);
             int col = Math.max(1, start.path("character").asInt(0) + 1);
             DiagnosticEnd end = parseDiagnosticEnd(range.path("end"), line, col);
+            // 界面把提示和一般信息放在一类，警告和错误分别显示。
             int sevCode = diag.path("severity").asInt(1);
             String severity = switch (sevCode) {
                 case 2 -> "warning";
@@ -121,6 +124,7 @@ final class IdeLspProtocolCodec {
         };
     }
 
+    /** 悬浮说明可能是普通文本，也可能带语言名。后者要保留代码高亮。 */
     private static String extractSingleMarkedString(JsonNode node) {
         if (node == null || node.isNull()) {
             return "";
@@ -136,6 +140,7 @@ final class IdeLspProtocolCodec {
         return "";
     }
 
+    /** 有的服务按文件地址分组返回，有的逐个文档列出修改，两种都要读。 */
     private static List<TextEditItem> extractTargetEdits(JsonNode editNode, String targetUri) {
         if (editNode == null || !editNode.isObject()) return List.of();
         List<TextEditItem> out = new ArrayList<>();
@@ -144,6 +149,7 @@ final class IdeLspProtocolCodec {
         return List.copyOf(out);
     }
 
+    /** 每个键是一份文件的地址，同一文件写法不同时先统一路径再比较。 */
     private static void appendChangesMapEdits(JsonNode changes, String targetUri, List<TextEditItem> out) {
         if (changes == null || !changes.isObject()) return;
         for (String uri : changes.propertyNames()) {
@@ -152,6 +158,7 @@ final class IdeLspProtocolCodec {
         }
     }
 
+    /** 跳过创建、删除等文件操作，只接收当前文档中的文字替换。 */
     private static void appendDocumentChangesEdits(JsonNode docChanges, String targetUri, List<TextEditItem> out) {
         if (docChanges == null || !docChanges.isArray()) return;
         for (JsonNode dc : docChanges) {
@@ -161,6 +168,7 @@ final class IdeLspProtocolCodec {
         }
     }
 
+    /** 起点和终点都换成编辑器行列，替换文本为空表示删掉原选区。 */
     private static void appendEdits(JsonNode arr, List<TextEditItem> out) {
         if (arr == null || !arr.isArray()) {
             return;
@@ -176,6 +184,7 @@ final class IdeLspProtocolCodec {
         }
     }
 
+    /** 服务可能只给了起点。给出结束位置时，同一行的终点不能跑到起点之前。 */
     private static DiagnosticEnd parseDiagnosticEnd(JsonNode endNode, int startLine, int startCol) {
         if (endNode == null || !endNode.isObject() || !endNode.hasNonNull("line")) {
             return DiagnosticEnd.EMPTY;
@@ -193,6 +202,7 @@ final class IdeLspProtocolCodec {
         return canonicalUri(path.toAbsolutePath().normalize().toUri().toString());
     }
 
+    /** 地址先转成本机路径再比较，Windows 上还要忽略盘符等大小写差异。 */
     private static String canonicalUri(String rawUri) {
         try {
             String normalized = Path.of(URI.create(rawUri)).toAbsolutePath().normalize().toUri().toString();

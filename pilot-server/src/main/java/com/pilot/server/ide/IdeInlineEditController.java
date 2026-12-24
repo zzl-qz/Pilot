@@ -75,6 +75,7 @@ public class IdeInlineEditController {
         return startStream(sessionId, request);
     }
 
+    /** 请求没通过检查时仍是普通 HTTP 响应，编辑器可以直接读取错误说明。 */
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> onInvalidRequest(IllegalArgumentException error) {
         String msg =
@@ -83,6 +84,7 @@ public class IdeInlineEditController {
             .body(Map.of(ApiErrors.MESSAGE, msg));
     }
 
+    /** 关服务时先结束所有还连着的编辑器请求，再停止后台任务。 */
     @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdown() {
@@ -93,6 +95,7 @@ public class IdeInlineEditController {
         executor.shutdownNow();
     }
 
+    /** 在后台生成替换片段，用户关掉编辑器时也要通知生成任务停止。 */
     private ResponseEntity<SseEmitter> startStream(String sessionId, InlineEditRequest request) {
         // 1. 先同步校验请求体，确保非法入参直接返回 400 JSON 而非开启 SSE 流
         InlineEditRequest validated = service.validate(request);
@@ -124,13 +127,16 @@ public class IdeInlineEditController {
             .header("Cache-Control", "no-cache").header("X-Accel-Buffering", "no").body(emitter);
     }
 
+    /** 增量只用来预览，最终替换文本和差异在 done 事件里一起给出。 */
     private void runStream(String sessionId, InlineEditRequest request, SseEmitter emitter, AtomicBoolean closed,
         AtomicReference<Thread> workerRef) {
+        // 断开连接的回调通过这里保存的线程找到正在跑的模型请求。
         workerRef.set(Thread.currentThread());
         try {
             InlineEditResponse response = service.streamEdit(sessionId, request, chunk -> {
                 if (!closed.get()) sendEvent(emitter, closed, "delta", Map.of("text", chunk));
             });
+            // 最后一块发出后用户仍可能关掉窗口，别再往关闭的连接写。
             if (closed.get()) return;
             sendEvent(emitter, closed, "done", response);
             completeQuietly(emitter);
@@ -142,6 +148,7 @@ public class IdeInlineEditController {
         }
     }
 
+    /** 消息流已经开始，运行错误只能通过流里的 error 事件告诉编辑器。 */
     private void handleStreamFailure(SseEmitter emitter, AtomicBoolean closed, RuntimeException error) {
         if (closed.get()) return;
         String msg =
@@ -151,6 +158,7 @@ public class IdeInlineEditController {
         completeQuietly(emitter);
     }
 
+    /** 写入失败通常是对端已断开，标记关闭后不再尝试发送下一块。 */
     private void sendEvent(SseEmitter emitter, AtomicBoolean closed, String eventName, Object payload) {
         try {
             emitter.send(SseEmitter.event().name(eventName).data(objectMapper.writeValueAsString(payload),

@@ -66,6 +66,7 @@ public class IdeIntelligenceController {
         return ide.definition(workspace, path, line, column, symbol);
     }
 
+    /** 编辑器还没保存时把草稿一起发来，才能按最新的光标位置跳转。 */
     @PostMapping("/definition")
     public IdeIntelligenceService.NavigationResponse definitionDraft(@PathVariable String id,
         @RequestBody(required = false) NavigationRequest request) {
@@ -84,6 +85,7 @@ public class IdeIntelligenceController {
         return ide.references(workspace, path, line, column, symbol);
     }
 
+    /** 查找引用时允许当前文件使用草稿，其他文件仍从工作区读取。 */
     @PostMapping("/references")
     public IdeIntelligenceService.NavigationResponse referencesDraft(@PathVariable String id,
         @RequestBody(required = false) NavigationRequest request) {
@@ -93,6 +95,7 @@ public class IdeIntelligenceController {
         return ide.references(workspace, request.path(), line, request.column(), request.symbol(), request.content());
     }
 
+    /** 查的是文件正文，和按文件名、类名查找的入口分开。 */
     @GetMapping("/find-in-files")
     public IdeTextSearch.FindInFilesResponse findInFiles(@PathVariable String id,
         @RequestParam(name = "q") String query,
@@ -107,6 +110,7 @@ public class IdeIntelligenceController {
         return IdeTextSearch.search(new PathValidator(workspace), ide.symbolCache(), query, options);
     }
 
+    /** 文件创建成功后让列表重新扫描，下一次查找才能看见新路径。 */
     @PostMapping("/fs/create")
     public IdeFileOperations.FsMutationResult createPath(@PathVariable String id,
         @RequestBody(required = false) FsCreateRequest request) {
@@ -118,6 +122,7 @@ public class IdeIntelligenceController {
         return result;
     }
 
+    /** 移动文件后连同旧路径下的符号记录一起作废。 */
     @PostMapping("/fs/rename")
     public IdeFileOperations.FsMutationResult renamePath(@PathVariable String id,
         @RequestBody(required = false) FsRenameRequest request) {
@@ -129,6 +134,7 @@ public class IdeIntelligenceController {
         return result;
     }
 
+    /** 删除的可能是整个目录，不能只清掉与目标同名的单个文件记录。 */
     @PostMapping("/fs/delete")
     public IdeFileOperations.FsMutationResult deletePath(@PathVariable String id,
         @RequestBody(required = false) FsDeleteRequest request) {
@@ -161,6 +167,7 @@ public class IdeIntelligenceController {
         return ApiErrors.message(HttpStatus.BAD_REQUEST, e.getMessage() == null ? "非法请求参数" : e.getMessage());
     }
 
+    /** 工作区由会话决定，接口里的文件路径只能在这个范围内解释。 */
     private Path requireWorkspace(String sessionId) {
         Session session = SessionLookup.require(sessions, sessionId);
         String workspace = Checks.isNotBlank(session.workspace(),

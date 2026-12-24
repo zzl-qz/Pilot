@@ -20,6 +20,7 @@ public class SubagentCheckouts {
         this.opener = Checks.isNotNull(opener, "opener 不能为空");
     }
 
+    /** 在同一把锁里检查名额并创建目录，避免两个子任务同时占到最后一个名额。 */
     public synchronized Opened acquire(Path workspace) {
         if (open.size() >= MAX_OPEN) {
             return new Opened(null, "", "独立检出已有 " + MAX_OPEN + " 个，不能再创建");
@@ -34,6 +35,7 @@ public class SubagentCheckouts {
         return opened;
     }
 
+    /** 这里只归还名额，目录里可能还有等着合入的改动。 */
     public synchronized void release(Path path) {
         open.remove(path);
     }

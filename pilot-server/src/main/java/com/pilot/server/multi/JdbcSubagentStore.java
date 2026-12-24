@@ -89,14 +89,17 @@ public class JdbcSubagentStore {
         }
     }
 
+    /** 同一个子代理后续还会接新任务，按编号更新原记录。 */
     public void save(SubagentRecord record) {
         if (record == null || record.agentId().isEmpty()) {
             return;
         }
+        // 没有配置数据库时，查询和保存都用进程内的同一份记录。
         if (store == null) {
             memory.put(record.agentId(), record);
             return;
         }
+        // 已有记录只更新运行信息，保留最初的父子会话关系和创建时间。
         store.update("""
             INSERT INTO subagents (agent_id, parent_session_id, child_session_id, parent_run_id, name, role, mode,
                 isolation, workspace, worktree_path, worktree_branch, task, status, stop_reason, summary,
@@ -138,6 +141,7 @@ public class JdbcSubagentStore {
             st.setString(14, record.stopReason());
             st.setString(15, record.summary());
             st.setString(16, encodeList(record.changedFiles()));
+            // 改动文件、检查结果和负责的路径各存成一列，读出时再还原成列表。
             st.setString(17, encodeList(record.checks()));
             st.setInt(18, record.background() ? 1 : 0);
             st.setString(19, record.createdAt());
@@ -155,6 +159,7 @@ public class JdbcSubagentStore {
         if (store == null) {
             return Optional.ofNullable(memory.get(key));
         }
+        // 按子代理编号精确查找，拿不到记录时交给调用方判断是否已被删除。
         List<SubagentRecord> rows = store.query("""
             SELECT agent_id, parent_session_id, child_session_id, parent_run_id, name, role, mode, isolation,
                    workspace, worktree_path, worktree_branch, task, status, stop_reason, summary,
@@ -164,11 +169,13 @@ public class JdbcSubagentStore {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
 
+    /** 父会话可发起多轮任务，按创建顺序一起列出它派出去的子代理。 */
     public List<SubagentRecord> listByParentSession(String parentSessionId) {
         if (parentSessionId == null || parentSessionId.isBlank()) {
             return List.of();
         }
         String key = parentSessionId.strip();
+        // 内存里的遍历顺序不固定，要和下面的数据库查询一样显式排序。
         if (store == null) {
             return memory.values().stream().filter(r -> key.equals(r.parentSessionId()))
                 .sorted(Comparator.comparing(SubagentRecord::createdAt)).toList();
@@ -193,6 +200,7 @@ public class JdbcSubagentStore {
         store.update("DELETE FROM subagents WHERE parent_session_id = ?", st -> st.setString(1, key), "删除会话子代理失败");
     }
 
+    /** 重启后旧任务已经没人执行，把还显示运行中的记录标成中断。 */
     @EventListener(ApplicationReadyEvent.class)
     public void recoverInterrupted() {
         if (store == null) {
@@ -226,6 +234,7 @@ public class JdbcSubagentStore {
         }
     }
 
+    /** 某一列的列表损坏时只把这一项当空列表，其余运行信息照常读出。 */
     private List<String> decodeList(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
@@ -254,6 +263,7 @@ public class JdbcSubagentStore {
             workspace = Copies.trimmed(workspace);
             worktreePath = Copies.trimmed(worktreePath);
             worktreeBranch = Copies.trimmed(worktreeBranch);
+            // 任务正文和总结可能带有排版，保留原来的空白。
             task = Copies.text(task);
             status = Copies.trimmed(status);
             stopReason = Copies.trimmed(stopReason);
@@ -262,6 +272,7 @@ public class JdbcSubagentStore {
             checks = Copies.list(checks);
             createdAt = Copies.trimmed(createdAt);
             updatedAt = Copies.trimmed(updatedAt);
+            // 还没结束的任务没有结束时间，统一用 null 表示。
             finishedAt = finishedAt == null || finishedAt.isBlank() ? null : finishedAt.strip();
             ownedPaths = Copies.list(ownedPaths);
         }
@@ -276,6 +287,7 @@ public class JdbcSubagentStore {
                 createdAt, updatedAt, finishedAt, List.of());
         }
 
+        /** 继续派活时清掉上一次的停止原因和结束时间，前一轮的总结先保留。 */
         public SubagentRecord withRunning(String nextRunId, String nextTask, String nextWorkspace,
             String nextWorktreePath, String nextWorktreeBranch, boolean nextBackground) {
             String now = SqliteStore.canonicalInstant(Instant.now());
@@ -284,6 +296,7 @@ public class JdbcSubagentStore {
                 checks, nextBackground, createdAt, now, null, ownedPaths);
         }
 
+        /** 把这轮的总结、改动和检查结果放到一起，更新时间和结束时间取同一刻。 */
         public SubagentRecord withFinished(String nextStatus, String nextStopReason, String nextSummary,
             List<String> nextChangedFiles, List<String> nextChecks, String nextWorkspace, String nextWorktreePath,
             String nextWorktreeBranch) {
@@ -293,6 +306,7 @@ public class JdbcSubagentStore {
                 nextSummary, nextChangedFiles, nextChecks, background, createdAt, now, now, ownedPaths);
         }
 
+        /** 清走工作树后仍保留任务记录，清理说明接在原总结后面。 */
         public SubagentRecord withWorktreeCleared(String nextWorkspace, String note) {
             String now = SqliteStore.canonicalInstant(Instant.now());
             String nextSummary =

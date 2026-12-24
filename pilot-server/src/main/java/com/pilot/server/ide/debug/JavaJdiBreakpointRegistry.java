@@ -56,6 +56,7 @@ class JavaJdiBreakpointRegistry {
         SourceMeta meta = JavaJdiSupport.parseJavaSourceMeta(DebugPathSupport.canonicalPath(resolvedFile));
         EventRequestManager erm = vm.eventRequestManager();
 
+        // 同一文件的断点按整组替换，旧的断点和等类加载的请求都得移除。
         List<ManagedBp> old = breakpointsByPath.remove(normRel);
         if (old != null) {
             old.forEach(b -> erm.deleteEventRequests(List.copyOf(b.getRequests())));
@@ -76,6 +77,7 @@ class JavaJdiBreakpointRegistry {
             }
             ManagedBp bp = ManagedBp.create(bpId, normRel, meta, spec);
             created.add(bp);
+            // 已经加载的类不会再触发首次加载事件，现在就试着绑定。
             loaded.stream().filter(ref -> JavaJdiSupport.matchesType(bp.getMeta(), ref))
                 .forEach(ref -> bindBreakpoint(vm, bp, ref));
             results.add(bp.toResult());
@@ -83,6 +85,7 @@ class JavaJdiBreakpointRegistry {
 
         if (created.isEmpty()) return List.copyOf(results);
         breakpointsByPath.put(normRel, created);
+        // 还有些类要等程序跑到对应代码才加载，先订阅它们的加载事件。
         ClassPrepareRequest req = erm.createClassPrepareRequest();
         if (vm.canUseSourceNameFilters()) {
             req.addSourceNameFilter(meta.getFileName());
@@ -140,10 +143,12 @@ class JavaJdiBreakpointRegistry {
         try {
             rawSource = loc.sourcePath().replace('\\', '/');
         } catch (AbsentInformationException e) {
+            // 没有源码路径时，从包名推回目录，内部类用外层类的文件名。
             String outer = className.contains("$") ? className.substring(0, className.indexOf('$')) : className;
             rawSource = outer.replace('.', '/') + ".java";
         }
         String srcPath = rawSource;
+        // 先查已知源码目录，仍找不到再借用同一个类设置断点时提供的路径。
         String mapped = sourceRoots.stream().map(r -> r.resolve(srcPath)).filter(Files::isRegularFile)
             .map(p -> DebugPathSupport.toRelativePath(workspaceRoot, p)).filter(r -> r != null).findFirst()
             .orElseGet(() -> breakpointsByPath.values().stream().flatMap(List::stream)
@@ -154,18 +159,21 @@ class JavaJdiBreakpointRegistry {
             loc.lineNumber(), mapped != null);
     }
 
+    /** 把用户选的源码行关联到虚拟机真正能停下来的位置。 */
     private void bindBreakpoint(VirtualMachine vm, ManagedBp bp, ReferenceType ref) {
         try {
             List<Location> locs = ref.locationsOfLine(bp.getSpec().line());
             if (locs.isEmpty()) {
                 return;
             }
+            // 同一行可能对应多个位置，这里选第一个，把原断点也挂到请求上。
             BreakpointRequest req = vm.eventRequestManager().createBreakpointRequest(locs.get(0));
             req.setSuspendPolicy(EventRequest.SUSPEND_ALL);
             req.putProperty(BP_PROP, bp);
             req.enable();
             bp.getRequests().add(req);
             bp.getBoundTypes().add(ref);
+            // 请求启用后才标成已验证，空行等没有执行位置的情况保持未绑定。
             bp.getVerified().set(true);
             bp.getMessage().set(null);
         } catch (AbsentInformationException e) {

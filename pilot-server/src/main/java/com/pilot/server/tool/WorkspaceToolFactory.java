@@ -105,6 +105,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         this.questions = questions;
     }
 
+    /** 记忆工具已经记住了原数据目录，切换后要让下次取工具时重新创建。 */
     @Autowired(required = false)
     public synchronized void setDataDir(PilotDataDir dataDir) {
         this.dataDir = dataDir;
@@ -139,11 +140,13 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         if (mcp != null) {
             extras.add(new McpToolsTool(mcp, root));
             extras.add(new McpCallTool(mcp, root));
+            // 这里直接列出的只包括正在运行的服务已经提供的工具。
             extras.addAll(mcp.runningNativeTools(root));
         }
         if (externalPlugins != null) {
             extras.addAll(externalPlugins.toolsForWorkspace(root));
         }
+        // 读取附件时按当前会话查授权，不能只凭一个文件路径打开。
         if (attachmentReferences != null) {
             extras.add(new ReadAttachmentTool(path -> attachmentReferences.getObject().resolvePath(sessionId, path)));
         }
@@ -222,6 +225,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         }
     }
 
+    /** 线程可能被复用，没传检查规则时也要把上一轮留下的清掉。 */
     public void useWriteGuard(PathValidator.WriteGuard writeGuard) {
         currentWriteGuard.remove();
         if (writeGuard != null) {

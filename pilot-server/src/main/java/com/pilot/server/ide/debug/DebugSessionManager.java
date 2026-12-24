@@ -211,6 +211,7 @@ public class DebugSessionManager {
         return DebugSnapshotBuilder.build(workspaceRoot, adapter, frameId);
     }
 
+    /** 应用退出时逐个断开调试器，一个会话关闭失败也要继续收回其余连接。 */
     @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdownAll() {
@@ -231,6 +232,7 @@ public class DebugSessionManager {
         return registerSession(sessionId, workspaceRoot, adapter).summary();
     }
 
+    /** 先接上事件转发再公开会话，收到结束事件后通知并关闭所有订阅者。 */
     private ManagedSession registerSession(String sessionId, Path workspaceRoot, DebugAdapter adapter) {
         ManagedSession managed = new ManagedSession(adapter.debugId(), sessionId, workspaceRoot, adapter);
         adapter.addEventListener(event -> {
@@ -245,6 +247,7 @@ public class DebugSessionManager {
         return managed;
     }
 
+    /** 从会话里操作调试器时必须同时核对两个 ID，不能串到别的会话。 */
     private ManagedSession requireSession(String sessionId, String debugId) {
         ManagedSession managed = sessions.get(debugId);
         if (managed == null || !managed.getSessionId().equals(sessionId)) {
@@ -253,6 +256,7 @@ public class DebugSessionManager {
         return managed;
     }
 
+    /** 直接调试接口没有外层会话 ID，只按调试 ID 查找。 */
     private ManagedSession requireByDebugId(String debugId) {
         ManagedSession managed = sessions.get(debugId);
         if (managed == null) {
@@ -261,6 +265,7 @@ public class DebugSessionManager {
         return managed;
     }
 
+    /** 运行中的程序随时会换位置，只有暂停时才取当前线程的调用栈。 */
     private static DebugSessionDetail toDetail(ManagedSession managed) {
         DebugAdapter adapter = managed.getAdapter();
         List<StackFrameInfo> frames =
@@ -274,6 +279,7 @@ public class DebugSessionManager {
         return managed.getAdapter().setVariable(request.frameId(), request.scope(), request.name(), request.value());
     }
 
+    /** 只淘汰已经结束或失败的旧记录，不限制列表里正在调试的会话。 */
     private void pruneTerminatedSessions() {
         List<ManagedSession> ended = sessions.values().stream()
             .filter(s -> s.getAdapter().state() == DebugSessionState.TERMINATED

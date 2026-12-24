@@ -69,6 +69,7 @@ class AgentManagerOverviewAggregator {
         Map<String, Project> projectById = new LinkedHashMap<>();
         allProjects.forEach(project -> projectById.put(project.id(), project));
 
+        // 侧边会话不单列，子代理的工作量后面记回它所属的主会话。
         List<Session> eligible = sessions.list().stream().filter(s -> !s.isSide() && !s.archived()).toList();
         Map<String, String> titles = new HashMap<>();
         eligible.forEach(session -> titles.put(session.id(), session.title()));
@@ -90,6 +91,7 @@ class AgentManagerOverviewAggregator {
         int activeRuns = 0;
         int totalSubagents = 0;
         int totalArtifacts = 0;
+        // 总数从即将展示的这批会话里累计，避免隐去的会话还被算进来。
         for (Session session : eligible) {
             ManagedSessionView view = buildSessionView(session, workProducts,
                 subScan.getActiveCounts().getOrDefault(session.id(), 0),
@@ -109,6 +111,7 @@ class AgentManagerOverviewAggregator {
         return new Overview(summary, groups, allApprovals, allQuestions, Instant.now());
     }
 
+    /** 某个会话的子任务读不到时，其他项目的总览仍然可以打开。 */
     List<SubagentSummary> listSubagentsSafely(SubagentService service, String sessionId) {
         try {
             return service.list(sessionId);
@@ -118,6 +121,7 @@ class AgentManagerOverviewAggregator {
         }
     }
 
+    /** 优先用审批请求已经注明的风险等级，缺少时再从操作和运行范围判断。 */
     static PermissionTier resolveTier(String declared, String toolName, Map<String, Object> args) {
         PermissionTier parsed = PermissionTier.parse(declared);
         if (parsed != null) {
@@ -130,6 +134,7 @@ class AgentManagerOverviewAggregator {
         return PermissionTier.classify(toolName, args, true, destructive, unsandboxed, outside);
     }
 
+    /** 有些旧调用只在调用编号前面带了子代理 ID，参数里找不到再拆编号。 */
     static String extractAgentId(String callId, Map<String, Object> args) {
         String fromArgs = extractString(args, "agentId");
         if (!fromArgs.isEmpty()) {
@@ -143,6 +148,7 @@ class AgentManagerOverviewAggregator {
         return args != null && args.get(key) instanceof String raw && !raw.isBlank() ? raw.strip() : "";
     }
 
+    /** 扫一遍子代理，同时记下活动数量、子会话归属和待审批的工具调用。 */
     private SubagentScan scanSubagents(SubagentService service, List<Session> eligible, Map<String, String> titles) {
         Map<String, Integer> activeCounts = new HashMap<>();
         Map<String, SubagentOwner> childToOwner = new HashMap<>();
@@ -158,6 +164,7 @@ class AgentManagerOverviewAggregator {
         return new SubagentScan(activeCounts, childToOwner, subApprovals);
     }
 
+    /** 子会话发出的审批要回到主会话展示，先把两者的关系存好。 */
     private int scanSessionSubagents(SubagentService service, Session session, Map<String, String> titles,
         Map<String, SubagentOwner> childToOwner, Map<String, PendingApprovalItem> subApprovals) {
         int active = 0;
@@ -171,6 +178,7 @@ class AgentManagerOverviewAggregator {
         return active;
     }
 
+    /** 同一次工具调用只展示一条审批，没带可撤销说明时用风险等级自带的说明。 */
     private static void collectSubagentApprovals(Session session, SubagentSummary sub, Map<String, String> titles,
         Map<String, PendingApprovalItem> subApprovals) {
         for (PendingSubagentApproval item : sub.pendingApprovals()) {
@@ -183,11 +191,13 @@ class AgentManagerOverviewAggregator {
         }
     }
 
+    /** 汇总主会话和子代理两处的审批，同一个调用不能让用户点两次。 */
     private List<PendingApprovalItem> collectPendingApprovals(SubagentScan scan, Map<String, String> titles,
         Map<String, List<PendingApprovalItem>> bySession) {
         Map<String, PendingApprovalItem> merged = new LinkedHashMap<>();
         for (PendingApproval raw : approvals.pending()) {
             String rawSid = Copies.trimmed(raw.sessionId());
+            // 从子会话来的请求要带回父会话标题，同时保留实际发起的子代理。
             SubagentOwner owner = scan.getChildToOwner().get(rawSid);
             String sid = owner != null ? owner.getParentSessionId() : rawSid;
             String agentId = owner != null ? owner.getAgentId() : extractAgentId(raw.callId(), raw.args());
@@ -212,6 +222,7 @@ class AgentManagerOverviewAggregator {
             }
         }
 
+        // 先把全局列表按等待时间排好，再分到各个会话，保持两边看到的顺序一致。
         List<PendingApprovalItem> sorted = merged.values().stream()
             .sorted(Comparator
                 .comparing(PendingApprovalItem::requestedAt, Comparator.nullsLast(Comparator.naturalOrder()))
@@ -222,6 +233,7 @@ class AgentManagerOverviewAggregator {
         return sorted;
     }
 
+    /** 最早等回答的问题排在前面，没有会话归属的问题仍保留在总列表里。 */
     private List<PendingQuestionItem> collectPendingQuestions(Map<String, String> titles,
         Map<String, List<PendingQuestionItem>> bySession) {
         List<PendingQuestionItem> sorted = questions.pending().stream().map(raw -> {
@@ -237,6 +249,7 @@ class AgentManagerOverviewAggregator {
         return sorted;
     }
 
+    /** 用实际运行中的任务和会话锁判断当前是只读还是可写，空闲会话不显示模式。 */
     private ManagedSessionView buildSessionView(Session session, WorkProductService workProducts, int activeSubagents,
         List<PendingApprovalItem> sessionApprovals, List<PendingQuestionItem> sessionQuestions) {
         Optional<String> activeRun = runs.activeRun(session.id());
@@ -249,6 +262,7 @@ class AgentManagerOverviewAggregator {
             loadRecentArtifacts(workProducts, session.id()), session.updatedAt());
     }
 
+    /** 总览只需要最近几份产物的标题和验证状态，读取失败不影响任务本身。 */
     private List<ArtifactPreview> loadRecentArtifacts(WorkProductService service, String sessionId) {
         if (service == null) {
             return List.of();
@@ -263,6 +277,7 @@ class AgentManagerOverviewAggregator {
         }
     }
 
+    /** 有项目归项目，没绑定项目的再按临时会话、工作目录、独立会话来分。 */
     private WorkspaceBucket bucketForSession(Session session, Map<String, Project> projectById,
         Map<String, WorkspaceBucket> buckets) {
         String pid = Copies.trimmed(session.projectId());
@@ -273,6 +288,7 @@ class AgentManagerOverviewAggregator {
             return buckets.computeIfAbsent(SCRATCH_GROUP_KEY,
                 ignored -> new WorkspaceBucket("", "临时随手会话", "", session.updatedAt(), new ArrayList<>()));
         }
+        // 同一目录里的非项目会话也放在一起，让用户能按工作区找回来。
         String ws = Copies.trimmed(session.workspace());
         if (!ws.isEmpty()) {
             return buckets.computeIfAbsent("ws:" + normalizePathKey(ws), ignored -> new WorkspaceBucket("",
@@ -282,6 +298,7 @@ class AgentManagerOverviewAggregator {
             ignored -> new WorkspaceBucket("", "独立会话", "", session.updatedAt(), new ArrayList<>()));
     }
 
+    /** 先在每个工作区里排会话，再比较工作区，等着用户处理的放在最前面。 */
     private List<WorkspaceGroup> finalizeWorkspaces(Map<String, WorkspaceBucket> buckets) {
         Comparator<ManagedSessionView> sessionOrder =
             Comparator.<ManagedSessionView>comparingInt(s -> hasPending(s) ? 0 : 1)
@@ -296,6 +313,7 @@ class AgentManagerOverviewAggregator {
             WorkspaceGroup group = new WorkspaceGroup(bucket.getProjectId(), bucket.getProjectName(),
                 bucket.getWorkspacePath(), sorted);
             groups.add(group);
+            // 空项目没有会话可参考，沿用项目自身的更新时间。
             Instant latest = sorted.isEmpty() ? bucket.getUpdatedAt() : sorted.getFirst().updatedAt();
             sortTimes.put(group, latest == null ? Instant.EPOCH : latest);
         }
@@ -320,6 +338,7 @@ class AgentManagerOverviewAggregator {
         return !session.pendingApprovals().isEmpty() || !session.pendingQuestions().isEmpty();
     }
 
+    /** 同一个目录可能有多种写法，能取到真实路径时优先按真实路径分组。 */
     private static String normalizePathKey(String raw) {
         try {
             return RealPaths.realOrAbsolute(raw).toLowerCase(Locale.ROOT);
@@ -329,6 +348,7 @@ class AgentManagerOverviewAggregator {
         }
     }
 
+    /** 列表尽量只显示最后一层目录，遇到其他系统的路径格式还可以显示原文。 */
     private static String workspaceDisplayName(String workspacePath) {
         try {
             Path name = Path.of(workspacePath).getFileName();

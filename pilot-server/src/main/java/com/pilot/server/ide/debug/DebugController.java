@@ -91,17 +91,20 @@ public class DebugController {
         return manager.launch(id, requireWorkspace(id), request);
     }
 
+    /** 由服务端负责启动程序并连上调试端口，前端不用自己轮询端口是否就绪。 */
     @PostMapping(SESSION_BASE + "/sessions/launch")
     public DebugSessionSummary launchSessionAtomic(@PathVariable String id, @RequestBody LaunchDebugRequest request) {
         return manager.launchAndAttach(id, requireWorkspace(id), request);
     }
 
+    /** 直接调试没有会话提供工作区，启动前要另查请求里的目录是否已获准。 */
     @PostMapping(DIRECT_BASE + "/launch")
     public DebugSessionSummary launchDirectAtomic(@RequestBody LaunchDebugRequest request) {
         requireRegisteredDirectWorkspace(request);
         return manager.launchAndAttach(request);
     }
 
+    /** 目标进程已经在运行，这里只建立调试连接。 */
     @PostMapping(SESSION_BASE + "/attach")
     public DebugSessionSummary attach(@PathVariable String id, @RequestBody AttachRequest request) {
         return manager.attach(id, requireWorkspace(id), request);
@@ -118,6 +121,7 @@ public class DebugController {
         return manager.detailByDebugId(debugId);
     }
 
+    /** 暂停和继续事件要立即到达编辑器，避免代理把一批消息攒起来再发。 */
     @GetMapping(value = SESSION_BASE + "/{debugId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> events(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
@@ -186,6 +190,7 @@ public class DebugController {
         return manager.terminateByDebugId(debugId);
     }
 
+    /** 断开和停止是两个操作，连到已有进程时用户可能希望程序继续跑。 */
     @PostMapping(SESSION_BASE + "/{debugId}/disconnect")
     public DebugSessionSummary disconnect(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
@@ -204,6 +209,7 @@ public class DebugController {
         return manager.frames(id, debugId, threadId);
     }
 
+    /** 首次按栈帧取变量，展开对象时再传上一层给出的引用。 */
     @GetMapping(SESSION_BASE + "/{debugId}/variables")
     public List<VariableInfo> variables(@PathVariable String id, @PathVariable String debugId,
         @RequestParam(required = false) String frameId, @RequestParam(required = false) String variablesReference) {
@@ -230,6 +236,7 @@ public class DebugController {
         return manager.evaluate(id, debugId, request);
     }
 
+    /** 用户可以切到调用栈中的其他位置，再让模型分析那一帧的现场。 */
     @GetMapping(SESSION_BASE + "/{debugId}/ai-snapshot")
     public AiDebugSnapshot aiSnapshot(@PathVariable String id, @PathVariable String debugId,
         @RequestParam(required = false) String frameId) {
@@ -247,6 +254,7 @@ public class DebugController {
         return ApiErrors.message(HttpStatus.NOT_FOUND, error.getMessage());
     }
 
+    /** 例如程序已经继续运行，无法再改暂停时的变量，客户端应先刷新状态。 */
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Map<String, String>> onConflict(IllegalStateException error) {
         return ApiErrors.message(HttpStatus.CONFLICT, error.getMessage());
@@ -271,6 +279,7 @@ public class DebugController {
             "Direct 调试工作区未在已注册会话或项目中授权: " + request.workspace());
     }
 
+    /** 默认工作区、已有会话和项目绑定目录都可以作为直接调试的起点。 */
     private boolean isAllowedDirectRoot(Path target) {
         if (properties != null && isInsideRoot(target, properties.workspace())) return true;
         for (Session session : sessions.list()) {
@@ -295,6 +304,7 @@ public class DebugController {
         return root != null && Files.isDirectory(root) && target.startsWith(root);
     }
 
+    /** 比较前先找到链接实际指向的目录，路径无效则不能据此授权。 */
     private static Path canonicalOrNull(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
             return null;

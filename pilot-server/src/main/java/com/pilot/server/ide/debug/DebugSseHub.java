@@ -42,6 +42,7 @@ class DebugSseHub {
         AtomicBoolean closed = new AtomicBoolean(false);
         AtomicReference<ScheduledFuture<?>> pingRef = new AtomicReference<>();
 
+        // 超时、异常和主动关闭可能接连发生，只让第一个回调清理连接。
         Runnable cleanup = () -> {
             if (!closed.compareAndSet(false, true)) {
                 return;
@@ -58,12 +59,14 @@ class DebugSseHub {
         emitter.onError(err -> cleanup.run());
         clients.add(client);
 
+        // 刚打开调试面板时程序可能早已暂停，不能等下次断点才更新画面。
         sendInitialSnapshot(adapter, client, cleanup);
         if (closed.get()) return emitter;
         ScheduledFuture<?> scheduled = heartbeat.scheduleAtFixedRate(() -> {
             if (closed.get() || !client.sendComment("ping")) cleanup.run();
         }, SSE_HEARTBEAT_SECONDS, SSE_HEARTBEAT_SECONDS, TimeUnit.SECONDS);
         pingRef.set(scheduled);
+        // 发送首条消息后可能立刻断线，当时清理回调还拿不到刚创建的心跳任务。
         if (closed.get()) scheduled.cancel(false);
         return emitter;
     }
@@ -102,6 +105,7 @@ class DebugSseHub {
         heartbeat.shutdownNow();
     }
 
+    /** 根据当前状态补一条消息给新订阅者，补发的事件用 replay 标明。 */
     private static void sendInitialSnapshot(DebugAdapter adapter, EmitterClient client, Runnable cleanup) {
         if (adapter.state() == DebugSessionState.PAUSED) {
             DebugEvent synthetic = new DebugEvent(0L, "paused", System.currentTimeMillis(), adapter.debugId(),
@@ -111,6 +115,7 @@ class DebugSseHub {
                 cleanup.run();
             }
         } else if (adapter.state() == DebugSessionState.TERMINATED) {
+            // 终止后不会再有下一条事件，通知一次就关闭连接。
             DebugEvent synthetic = new DebugEvent(0L, "terminated", System.currentTimeMillis(), adapter.debugId(),
                 "terminated", null, null, Map.of("replay", true));
             client.sendEvent("terminated", Jsons.toJson(synthetic));
@@ -129,6 +134,7 @@ class DebugSseHub {
             this.emitter = emitter;
         }
 
+        /** 心跳和调试事件可能由不同线程推送，同一条连接要排队写。 */
         boolean sendEvent(String name, String data) {
             synchronized (lock) {
                 try {
@@ -141,6 +147,7 @@ class DebugSseHub {
             }
         }
 
+        /** 心跳只发注释，让连接保持活跃，也不会被编辑器当成调试事件。 */
         boolean sendComment(String comment) {
             synchronized (lock) {
                 try {

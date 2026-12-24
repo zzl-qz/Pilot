@@ -34,6 +34,7 @@ final class DebugSessionLauncher {
         Checks.isNotNull(request, "缺少启动参数");
         DebugRuntime runtime = DebugRuntime.parse(request.runtime());
         Path workdir = DebugAdapterSupport.resolveDirectory(validator, request.workdir());
+        // 断点路径出错应在启动前报告，避免程序跑起来才发现无法调试。
         Map<Path, String> bpPaths =
             DebugAdapterSupport.validateBreakpointPaths(validator, request.initialBreakpoints());
         String debugId = nextDebugId();
@@ -50,6 +51,7 @@ final class DebugSessionLauncher {
                 yield NodeInspectorDebugAdapter.launch(debugId, validator.root(), workdir, script, request, bpPaths);
             }
             case DAP -> {
+                // 这里的参数用于启动调试适配器，目标工作目录另放在启动请求里。
                 Checks.isTrue(request.args() != null && !request.args().isEmpty(), "DAP Launch 模式必须提供适配器命令 args");
                 DapInitConfig cfg = new DapInitConfig(Map.of("cwd", workdir.toString()), request.initialBreakpoints(),
                     bpPaths, ExceptionBreakpointState.NONE, request.effectiveTimeoutMs());
@@ -89,6 +91,7 @@ final class DebugSessionLauncher {
         };
     }
 
+    /** 调试适配器是服务端拉起的，结束会话时要一并收回子进程。 */
     private static DebugAdapter launchDapAtomic(String debugId, Path root, LaunchDebugRequest req,
         Map<String, List<BreakpointSpec>> groupedBps, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
         List<String> dapCmd = DebugAdapterSupport.resolveDapCommand(req);
@@ -100,6 +103,7 @@ final class DebugSessionLauncher {
         return adapter;
     }
 
+    /** 先启动目标，随后连接它开放的调试端口。两步中用的端口必须一致。 */
     private static DebugAdapter launchPortAtomic(String debugId, Path root, DebugRuntime runtime,
         LaunchDebugRequest req, Map<String, List<BreakpointSpec>> groupedBps, Map<Path, String> bpPaths,
         ExceptionBreakpointState initialExc) {
@@ -107,6 +111,7 @@ final class DebugSessionLauncher {
         int port = req.port() != null && req.port() > 0 ? req.port() : DebugProcessSupport.allocateFreePort();
         Checks.isTrue(port >= 1 && port <= MAX_TCP_PORT, "调试端口超出有效范围（1-65535）: " + port);
 
+        // 先替换命令里的占位符，再把同一个端口交给下方的连接请求。
         String expanded = command.replace("{{DEBUG_PORT}}", String.valueOf(port));
         StringBuilder stderr = new StringBuilder();
         ProcessContext proc =
@@ -117,6 +122,7 @@ final class DebugSessionLauncher {
             DebugAdapter adapter = runtime == DebugRuntime.JAVA
                 ? JavaJdiDebugAdapter.attachManaged(debugId, root, attachReq, proc, stderr, bpPaths, initialExc)
                 : NodeInspectorDebugAdapter.attachManaged(debugId, root, attachReq, proc, stderr, bpPaths, initialExc);
+            // 连上后由结束回调收进程，连接失败则走下面的异常分支立即清理。
             Process child = proc.getProcess();
             adapter.addTerminateHook(() -> ProcessSupport.terminate(child));
             return adapter;

@@ -78,6 +78,7 @@ final class DebugPathSupport {
         }
     }
 
+    /** 不同调试器给出的 file 地址斜杠数量可能不同，交给本机文件系统前先统一。 */
     private static Path parseFileUri(String trimmed) {
         try {
             String normalized = trimmed.startsWith("file:/") && !trimmed.startsWith("file:///")
@@ -98,6 +99,7 @@ final class DebugPathSupport {
         return "^(?:" + escapeJsPathRegex(fileUrl) + "|" + escapeJsPathRegex(rawPath.replace('\\', '/')) + ")$";
     }
 
+    /** 把文件路径写进脚本匹配规则时要转义特殊字符，Windows 盘符还要兼容大小写。 */
     private static String escapeJsPathRegex(String text) {
         String prefix = text.startsWith("file:///") ? "file:///" : "";
         String body = text.substring(prefix.length());

@@ -91,12 +91,14 @@ public abstract class DebugAdapter implements AutoCloseable {
             this.events = events;
         }
 
+        /** 连接已有进程时没有自己启动的子进程，仍需要独立的控制台和事件记录。 */
         static ProcessContext detached(String debugId) {
             return new ProcessContext(null, new ConsoleRingBuffer(DEFAULT_CONSOLE_CAPACITY),
                 new EventDispatcher(debugId));
         }
     }
 
+    /** 启动阶段可能已经产生了输出，沿用启动时的缓冲区才能保留这些内容。 */
     protected DebugAdapter(AdapterTarget meta, ProcessContext proc) {
         Checks.isNotNull(meta, "meta 不能为空");
         this.debugId = meta.getDebugId();
@@ -220,6 +222,7 @@ public abstract class DebugAdapter implements AutoCloseable {
 
     public abstract EvaluateResult evaluate(String frameId, String expression);
 
+    /** 进程可能在登记清理动作前就退出了，遇到这种情况立即清理。 */
     public void addTerminateHook(Runnable hook) {
         if (hook == null) {
             return;
@@ -243,6 +246,7 @@ public abstract class DebugAdapter implements AutoCloseable {
         events.removeListener(listener);
     }
 
+    /** 自己启动的程序随调试结束而终止，连到已有进程时只请求断开。 */
     @Override
     public void close() {
         if (mode == DebugMode.ATTACH) {
@@ -256,6 +260,7 @@ public abstract class DebugAdapter implements AutoCloseable {
         DebugProcessSupport.emitConsole(console, events, stream, text);
     }
 
+    /** 只给已经核对过路径的文件安装断点，编辑器里仍用相对路径标识。 */
     protected void installInitialBreakpoints(Map<String, List<BreakpointSpec>> raw, Map<Path, String> resolvedToRel) {
         if (raw == null || raw.isEmpty() || resolvedToRel == null) return;
         for (Map.Entry<Path, String> entry : resolvedToRel.entrySet()) {
@@ -265,6 +270,7 @@ public abstract class DebugAdapter implements AutoCloseable {
         }
     }
 
+    /** Windows 传来的断点路径可能用了反斜杠，直接匹配不到时再统一斜杠比较。 */
     private static List<BreakpointSpec> findBreakpointSpecs(Map<String, List<BreakpointSpec>> raw,
         String relativePath) {
         List<BreakpointSpec> direct = raw.get(relativePath);
@@ -285,6 +291,7 @@ public abstract class DebugAdapter implements AutoCloseable {
         Checks.isTrue(state == DebugSessionState.PAUSED, () -> new IllegalStateException("当前未处于断点或单步暂停状态"));
     }
 
+    /** 进程退出和用户停止都可能到这里，已经结束的会话不重复发结束通知。 */
     protected boolean transitionTerminated(String reason) {
         closed.set(true);
         boolean notify = state != DebugSessionState.TERMINATED;
@@ -298,6 +305,7 @@ public abstract class DebugAdapter implements AutoCloseable {
         return notify;
     }
 
+    /** 先取走这批清理动作再执行，避免回调再次触发关闭时重复处理。 */
     private void runTerminateHooks() {
         List<Runnable> snapshot = List.copyOf(terminateHooks);
         terminateHooks.clear();
@@ -306,6 +314,7 @@ public abstract class DebugAdapter implements AutoCloseable {
         }
     }
 
+    /** 某个资源清理失败也要继续执行剩下的清理动作。 */
     private void runHookSafely(Runnable hook) {
         try {
             hook.run();

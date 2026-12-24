@@ -44,6 +44,7 @@ final class SourceLexHelper {
             if (size > maxBytes) {
                 return null;
             }
+            // 后缀看起来像源码也可能是二进制文件，解码前先检查内容。
             byte[] bytes = Files.readAllBytes(file);
             if (Texts.isBinary(bytes)) {
                 return null;
@@ -83,6 +84,7 @@ final class SourceLexHelper {
         return masked;
     }
 
+    /** 统计配对的大括号，没有方法体的声明则在分号处结束。 */
     static int findBraceEndLine(List<String> maskedLines, int startIndex) {
         int depth = 0;
         boolean opened = false;
@@ -95,6 +97,7 @@ final class SourceLexHelper {
         return Math.min(maskedLines.size(), startIndex + 1);
     }
 
+    /** JSON 对象和数组可以互相嵌套，字符串里的括号不参与计数。 */
     static int findJsonBlockEndLine(List<String> lines, int startIndex) {
         int depth = 0;
         boolean opened = false;
@@ -111,11 +114,13 @@ final class SourceLexHelper {
         return Math.max(0, currentDepth + braceDelta(stripJsonStrings(line)));
     }
 
+    /** 这里只关心字符串外的括号，所以把引号里的内容整个略过。 */
     static String stripJsonStrings(String line) {
         StringBuilder out = new StringBuilder(line.length());
         boolean inString = false;
         for (int i = 0; i < line.length(); i++) {
             char ch = line.charAt(i);
+            // 转义字符要连同后一个字符跳过，避免把转义的引号当成结尾。
             if (inString && ch == '\\') {
                 i++;
                 continue;
@@ -152,6 +157,7 @@ final class SourceLexHelper {
         return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$';
     }
 
+    /** 首字符和后续字符的要求不同，名字中间能出现数字，开头不行。 */
     static boolean isValidIdentifier(String token) {
         if (token == null || token.isEmpty() || !isIdentStart(token.charAt(0))) {
             return false;
@@ -184,6 +190,7 @@ final class SourceLexHelper {
         return delta;
     }
 
+    /** 把会干扰匹配的部分换成空格，保留后面代码对应的列号。 */
     private static String maskCStyleLine(String line, boolean[] inBlockComment) {
         StringBuilder out = new StringBuilder(line.length());
         char[] activeQuote = new char[] {0};
@@ -191,6 +198,7 @@ final class SourceLexHelper {
         while (i < line.length()) {
             char ch = line.charAt(i);
             char next = i + 1 < line.length() ? line.charAt(i + 1) : 0;
+            // 上一行的块注释可能还没结束，先处理它再识别这行的新标记。
             if (inBlockComment[0]) {
                 i = advanceBlockComment(ch, next, inBlockComment, out, i);
                 continue;
@@ -199,6 +207,7 @@ final class SourceLexHelper {
                 i = advanceQuotedChar(line, i, activeQuote, out);
                 continue;
             }
+            // 只有在引号外面碰到双斜杠，才可以直接忽略余下整行。
             if (ch == '/' && next == '/') break;
             if (ch == '/' && next == '*') {
                 inBlockComment[0] = true;
@@ -218,6 +227,7 @@ final class SourceLexHelper {
         return out.toString();
     }
 
+    /** 块注释跨行时继续沿用标记，只有遇到结束符才把它清掉。 */
     private static int advanceBlockComment(char ch, char next, boolean[] inBlockComment, StringBuilder out, int index) {
         if (ch == '*' && next == '/') {
             inBlockComment[0] = false;
@@ -228,6 +238,7 @@ final class SourceLexHelper {
         return index + 1;
     }
 
+    /** 反斜杠和被转义的字符各占一列，替换时也要留下两个空格。 */
     private static int advanceQuotedChar(String line, int index, char[] activeQuote, StringBuilder out) {
         char ch = line.charAt(index);
         out.append(' ');
@@ -239,10 +250,12 @@ final class SourceLexHelper {
         return index + 1;
     }
 
+    /** 处理以井号开头的注释，Python 还要记住跨行的三引号字符串。 */
     private static List<String> maskHashCommentsAndStrings(List<String> lines, boolean python) {
         List<String> masked = new ArrayList<>(lines.size());
         String tripleQuote = null;
         for (String line : lines) {
+            // 遇到奇数次对应的结束标记才退出，整行留空以保持原行号。
             if (python && tripleQuote != null) {
                 tripleQuote = countTripleQuotes(line, tripleQuote) % 2 == 1 ? null : tripleQuote;
                 masked.add(" ".repeat(line.length()));
@@ -251,6 +264,7 @@ final class SourceLexHelper {
             String trimmed = line.stripLeading();
             String opened = python ? openingTripleQuote(trimmed) : null;
             if (opened != null) {
+                // 同一行就写完了一对三引号时，不应继续遮住下一行。
                 tripleQuote = countTripleQuotes(trimmed, opened) % 2 == 1 ? opened : null;
                 masked.add(" ".repeat(line.length()));
                 continue;
@@ -260,11 +274,13 @@ final class SourceLexHelper {
         return masked;
     }
 
+    /** 保留引号和注释外面的代码位置，供后面查找标识符。 */
     private static String maskSingleHashLine(String line) {
         StringBuilder out = new StringBuilder(line.length());
         char quote = 0;
         for (int i = 0; i < line.length(); i++) {
             char ch = line.charAt(i);
+            // 转义引号不结束字符串，两个字符也要照原样占两列。
             if (quote != 0 && ch == '\\' && i + 1 < line.length()) {
                 out.append("  ");
                 i++;
@@ -279,6 +295,7 @@ final class SourceLexHelper {
                 out.append(' ');
                 continue;
             }
+            // 走到这里已经不在引号内，井号后面才确实是注释。
             if (ch == '#') break;
             if (ch == '"' || ch == '\'') {
                 quote = ch;
@@ -290,6 +307,7 @@ final class SourceLexHelper {
         return out.toString();
     }
 
+    /** Python 字符串开头可以带 r 或 f 等前缀，跳过前缀再看引号。 */
     private static String openingTripleQuote(String trimmed) {
         String candidate = trimmed;
         if (candidate.length() >= 4 && "rRuUfFbB".indexOf(candidate.charAt(0)) >= 0) {
@@ -314,6 +332,7 @@ final class SourceLexHelper {
         return count;
     }
 
+    /** 从光标往两侧找完整名字，返回的列号指向名字开头。 */
     private static IdentifierSpan expandIdentifier(String line, int pivot) {
         int start = pivot;
         while (start > 0 && isIdentChar(line.charAt(start - 1))) {
@@ -327,6 +346,7 @@ final class SourceLexHelper {
         return isValidIdentifier(token) ? new IdentifierSpan(token, start + 1) : null;
     }
 
+    /** 光标没指明具体名字时，在这一行里挑一个更像符号的词。 */
     private static IdentifierSpan findFirstMeaningfulIdentifier(String line) {
         IdentifierSpan fallback = null;
         int i = 0;
@@ -344,6 +364,7 @@ final class SourceLexHelper {
             if (token.length() < 2) {
                 continue;
             }
+            // 先留个备选，再往后找非关键字，避免把 public 当成用户要跳转的名字。
             if (fallback == null) {
                 fallback = new IdentifierSpan(token, start + 1);
             }

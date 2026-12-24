@@ -55,10 +55,12 @@ class CommandRegistrar {
         CommandTaskManager manager = fallback;
         String sessionId = commandSession.get();
         Binding bound = scope.get();
+        // 后台工作线程可能临时绑定到另一个会话，管理器和会话 ID 要成对替换。
         if (bound != null) {
             manager = bound.getManager();
             sessionId = bound.getSessionId();
         }
+        // 知道任务归谁时才交给后台管理，否则保留普通执行方式。
         if (manager != null && sessionId != null && !sessionId.isBlank()) {
             tool = tool.useManagedTasks(manager, sessionId);
         }

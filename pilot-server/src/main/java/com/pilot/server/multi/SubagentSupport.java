@@ -46,6 +46,7 @@ final class SubagentSupport {
      */
     static void forwardChildEvent(Consumer<SessionEvent> sink, SessionEvent event, String agentId,
         AtomicReference<RunCompleted> completion, boolean forwardApprovals) {
+        // 子任务的结束事件只留给汇总结果时使用，不能让父会话跟着结束。
         if (event instanceof RunCompleted completed) {
             if (completion != null) {
                 completion.set(completed);
@@ -59,6 +60,7 @@ final class SubagentSupport {
         }
         switch (event.type()) {
             case TOOL_COMPLETED, SUBAGENT_STARTED, SUBAGENT_FINISHED -> sink.accept(event);
+            // 审批请求和处理结果都带上子代理编号，前端才能把两条事件对上。
             case APPROVAL_REQUIRED -> {
                 if (forwardApprovals && event instanceof ApprovalRequired req) {
                     sink.accept(enrichApprovalRequired(req, agentId));
@@ -91,6 +93,7 @@ final class SubagentSupport {
             effectiveAgentId, safetyTier, reversibilityNote);
     }
 
+    /** 审批请求没带可识别的风险级别时，再看工具是否要绕过沙箱或访问工作区外的文件。 */
     private static PermissionTier resolveSafetyTier(ApprovalRequired req) {
         PermissionTier parsed = PermissionTier.parse(req.safetyTier());
         if (parsed != null) {
@@ -103,6 +106,7 @@ final class SubagentSupport {
         return PermissionTier.classify(req.name(), args, true, false, unsandboxed, outsideWorkspace);
     }
 
+    /** 控制台只留一行显示当前步骤，工具没给说明时至少显示工具名。 */
     static String stepSummary(ToolStarted started) {
         if (started == null) {
             return "";
@@ -115,6 +119,7 @@ final class SubagentSupport {
         return summary.isEmpty() ? "执行 " + name : "执行 " + name + " · " + summary;
     }
 
+    /** 等待审批时只显示一小段参数，方便区分同一工具发起的多次请求。 */
     static String approvalStepSummary(ApprovalRequired req) {
         if (req == null) {
             return "等待审批";
@@ -132,6 +137,7 @@ final class SubagentSupport {
         return one.length() <= maxChars ? one : one.substring(0, maxChars - 1) + "…";
     }
 
+    /** 同一编号在登记和转发时都可能经过这里，已经带上本子代理前缀就不再重复加。 */
     static String namespaceCallId(String agentId, String callId) {
         if (agentId == null || agentId.isBlank() || callId == null || callId.startsWith(agentId + ":")) {
             return callId;
@@ -144,6 +150,7 @@ final class SubagentSupport {
         if (delegate == null || agentId == null || agentId.isBlank()) {
             return delegate;
         }
+        // 注册、查找和回复要用同一个带前缀的编号，否则审批通过了也唤不醒原来的工具。
         return new ApprovalBroker() {
             @Override
             public CompletableFuture<Boolean> register(String callId, String toolName, String argsSummary,
@@ -172,6 +179,7 @@ final class SubagentSupport {
                 return delegate.takeRejectionReason(namespaceCallId(agentId, callId));
             }
 
+            // 待审批列表仍由父会话统一提供，查单条记录时才补上子代理前缀。
             @Override
             public List<PendingApproval> pending() {
                 return delegate.pending();
@@ -184,6 +192,7 @@ final class SubagentSupport {
         };
     }
 
+    /** 父任务可能同时收回多份报告，限制单份总结的长度，给其他任务留出空间。 */
     static String truncateSummary(String raw) {
         String summary = raw == null ? "" : raw.strip();
         if (summary.length() > MAX_SUMMARY_CHARS) {
@@ -219,6 +228,7 @@ final class SubagentSupport {
         public void beforeRequest(List<Message> history) {
         }
 
+        /** 反复改同一文件或跑同一项检查时，按第一次出现的顺序各记一次。 */
         @Override
         public void observed(ToolCall call, ToolExecutor.Outcome outcome) {
             if (outcome == null) {
@@ -246,6 +256,7 @@ final class SubagentSupport {
         }
     }
 
+    /** 沿用父任务的系统要求和上下文限制，再追加子任务的职责并单独限制步数。 */
     static AgentLoop.Config subagentConfig(AgentLoop.Config parent, int maxSteps, String promptAddition) {
         int steps = Math.min(Math.max(2, parent.maxSteps()), maxSteps);
         String systemPrompt = parent.systemPrompt() == null || parent.systemPrompt().isBlank() ? promptAddition
@@ -254,6 +265,7 @@ final class SubagentSupport {
             parent.contextLimit(), false);
     }
 
+    /** 没指定子任务模型才沿用父模型，明确选了却创建失败要把原因报出来。 */
     static ModelClient resolveRoutedClient(ModelClient fallback, String route,
         Function<String, ModelClient> routedModels) {
         if (route == null || route.isBlank()) {
@@ -265,6 +277,7 @@ final class SubagentSupport {
         return routed;
     }
 
+    /** 每次调用模型前同时检查单个任务和整轮任务的请求次数。 */
     static ModelClient boundedClient(ModelClient delegate, int maxRequests, String childLimitMessage,
         AtomicInteger runRequests, int maxRequestsPerRun, String runLimitMessage, SpawnAgentTool.UsageSink usageSink) {
         AtomicInteger requests = new AtomicInteger();
@@ -272,6 +285,7 @@ final class SubagentSupport {
             int count = requests.incrementAndGet();
             Checks.isTrue(count <= maxRequests,
                 () -> new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, childLimitMessage));
+            // 单个任务已经超限时在上面就停下，不再占用其他子代理共用的次数。
             if (runRequests != null) {
                 int total = runRequests.incrementAndGet();
                 Checks.isTrue(total <= maxRequestsPerRun,

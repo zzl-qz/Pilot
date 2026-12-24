@@ -53,6 +53,7 @@ final class HeadlessOutputFormatter {
     /** 提取模型回复中的 JSON 内容并按 Schema 递归校验字段类型与必填约束。 */
     static JsonNode extractAndValidateJson(String text, JsonNode schema, ObjectMapper mapper) {
         String candidate = text == null ? "" : text.strip();
+        // 有些模型把 JSON 包在 Markdown 代码块里，先拿出里面的正文。
         Matcher fence = JSON_FENCE.matcher(candidate);
         if (fence.find()) {
             candidate = fence.group(1).strip();
@@ -64,10 +65,12 @@ final class HeadlessOutputFormatter {
             throw new IllegalArgumentException("模型最终输出不是合法 JSON：" + e.getMessage());
         }
         Checks.isNotNull(parsed, "模型最终输出为空，无法满足 JSON Schema");
+        // 从根节点开始记录路径，出错时能指出具体字段和数组下标。
         validateNode(parsed, schema, "$");
         return parsed;
     }
 
+    /** 只有逐行输出模式才发开始事件，普通 JSON 要等到最后一次性写出。 */
     static void emitRunStarted(PrintStream out, ObjectMapper mapper, Options options) {
         if (options.outputFormat() != OutputFormat.STREAM_JSON) {
             return;
@@ -81,6 +84,7 @@ final class HeadlessOutputFormatter {
     /** 记录最新 token 用量，并在 stream-json 模式下按行推送关键运行事件。 */
     static void handleEvent(SessionEvent event, Options options, ObjectMapper mapper, PrintStream out,
         AtomicReference<RunUsageUpdated> latestUsage) {
+        // 最后的汇总也需要用量，不能等判断完是否流式输出再记。
         if (event instanceof RunUsageUpdated usage) {
             latestUsage.set(usage);
         }
@@ -90,6 +94,7 @@ final class HeadlessOutputFormatter {
         Map<String, Object> line = new LinkedHashMap<>();
         line.put("type", event.type().wireName());
         line.put("timestamp", Instant.now().toString());
+        // 只输出已经确定的正文，半截预览和撤回的内容不写进结果流。
         if (event instanceof AssistantBlockEvent block && block.settled() && !block.isAborted()
             && block.kind() == AssistantBlockKind.TEXT) {
             line.put("blockId", block.blockId());
@@ -115,6 +120,7 @@ final class HeadlessOutputFormatter {
         writeJsonLine(out, mapper, line);
     }
 
+    /** 三种输出方式都按最终退出码判断成功与否。 */
     static void emitResult(Options options, AgentLoop.Result result, int exitCode, String failureCode,
         String errorMessage, JsonNode structuredOutput, RunUsageUpdated usage, long durationMs, ObjectMapper mapper,
         PrintStream out, PrintStream err) {
@@ -130,12 +136,14 @@ final class HeadlessOutputFormatter {
             case STREAM_JSON -> {
                 Map<String, Object> payload = buildResultPayload(options, result, ok, exitCode, failureCode,
                     errorMessage, structuredOutput, usage, durationMs);
+                // 流里前面还有工具调用等事件，给最后这一行加上结束标记。
                 payload.put("type", RUN_RESULT_EVENT);
                 writeJsonLine(out, mapper, payload);
             }
         }
     }
 
+    /** 没完成也可能有部分答案，正文和错误提示分开写。 */
     private static void emitTextResult(boolean ok, String finalText, String failureCode, String errorMessage,
         PrintStream out, PrintStream err) {
         if (ok) {
@@ -146,6 +154,7 @@ final class HeadlessOutputFormatter {
         err.println("执行未成功（" + failureCode + "）：" + errorMessage);
     }
 
+    /** 执行中途抛错时拿不到正常结果，仍要按用户指定的格式交代原因。 */
     static void emitFailure(Options options, ObjectMapper mapper, PrintStream out, PrintStream err, String code,
         String message, long durationMs) {
         if (options.outputFormat() == OutputFormat.TEXT) {
@@ -153,6 +162,7 @@ final class HeadlessOutputFormatter {
             return;
         }
         Map<String, Object> payload = new LinkedHashMap<>();
+        // 逐行读取的脚本也要能识别最后一条，不能一直等成功事件。
         if (options.outputFormat() == OutputFormat.STREAM_JSON) {
             payload.put("type", RUN_RESULT_EVENT);
         }
@@ -164,6 +174,7 @@ final class HeadlessOutputFormatter {
         writeJsonLine(out, mapper, payload);
     }
 
+    /** 一次性输出和逐行输出共用这组结果字段。 */
     private static Map<String, Object> buildResultPayload(Options options, AgentLoop.Result result, boolean ok,
         int exitCode, String failureCode, String errorMessage, JsonNode structuredOutput, RunUsageUpdated usage,
         long durationMs) {
@@ -177,6 +188,7 @@ final class HeadlessOutputFormatter {
         if (errorMessage != null && !errorMessage.isBlank() && !ok) {
             payload.put("error", errorMessage);
         }
+        // 保留原文，另外提供校验通过的对象，调用方不用从文本里再提取一遍。
         payload.put("finalText", result.finalText() == null ? "" : result.finalText());
         if (structuredOutput != null) {
             payload.put("structuredOutput", structuredOutput);
@@ -187,6 +199,7 @@ final class HeadlessOutputFormatter {
         payload.put("model", options.model() == null ? "" : options.model());
         payload.put("permissionMode", options.permissionMode().name());
         payload.put("durationMs", durationMs);
+        // 模型没报用量就不写，免得被当成一次零消耗的请求。
         if (usage != null) {
             payload.put("usage", Map.of("inputTokens", usage.inputTokens(), "outputTokens", usage.outputTokens(),
                 "totalTokens", usage.inputTokens() + usage.outputTokens()));
@@ -194,6 +207,7 @@ final class HeadlessOutputFormatter {
         return payload;
     }
 
+    /** 每深入一层都带着当前路径，校验嵌套的对象和数组。 */
     private static void validateNode(JsonNode value, JsonNode schema, String path) {
         if (schema == null || !schema.isObject()) return;
         validateNodeType(value, schema, path);
@@ -201,6 +215,7 @@ final class HeadlessOutputFormatter {
         validateArrayItems(value, schema, path);
     }
 
+    /** 这里只处理用一个字符串声明的基本类型。 */
     private static void validateNodeType(JsonNode value, JsonNode schema, String path) {
         JsonNode typeNode = schema.get("type");
         if (typeNode == null || !typeNode.isTextual()) return;
@@ -213,6 +228,7 @@ final class HeadlessOutputFormatter {
             case "number" -> value.isNumber();
             case "boolean" -> value.isBoolean();
             case "null" -> value.isNull();
+            // 没实现的类型不在这里判错，不能把这段检查当成完整的 Schema 校验。
             default -> true;
         };
         Checks.isTrue(ok,
@@ -225,6 +241,7 @@ final class HeadlessOutputFormatter {
         validateObjectProperties(value, schema.get("properties"), path);
     }
 
+    /** 这里只查键在不在，值为 null 是否允许留给类型检查。 */
     private static void validateRequiredFields(JsonNode value, JsonNode required, String path) {
         if (required == null || !required.isArray()) return;
         for (JsonNode req : required) {
@@ -233,6 +250,7 @@ final class HeadlessOutputFormatter {
         }
     }
 
+    /** 可选字段缺失不报错，实际出现时才继续往里查。 */
     private static void validateObjectProperties(JsonNode value, JsonNode props, String path) {
         if (props == null || !props.isObject()) return;
         for (String key : props.propertyNames()) {
@@ -241,6 +259,7 @@ final class HeadlessOutputFormatter {
         }
     }
 
+    /** 同一个元素约束逐项检查，报错路径保留出错项的下标。 */
     private static void validateArrayItems(JsonNode value, JsonNode schema, String path) {
         if (!value.isArray() || !schema.has("items")) return;
         JsonNode itemSchema = schema.get("items");

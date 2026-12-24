@@ -43,10 +43,12 @@ final class FuzzyMatcher {
     static int scoreFile(String query, String fileName, String relativePath) {
         String safeFile = fileName == null ? "" : fileName;
         String safePath = relativePath == null ? "" : relativePath.replace('\\', '/');
+        // 还没输入关键词时优先展示浅层文件，方便从项目入口开始找。
         if (query == null || query.isEmpty()) {
             int depth = countChar(safePath, '/');
             return Math.max(10, 100 - depth * 12);
         }
+        // 用户带了目录就按整条路径查，否则优先试文件名和去掉扩展名后的名字。
         if (query.indexOf('/') >= 0) {
             return scoreText(query, safePath);
         }
@@ -60,6 +62,7 @@ final class FuzzyMatcher {
         if (bestName > 0) {
             return bestName;
         }
+        // 只有目录命中时压低一点分数，避免盖过文件名本身就匹配的结果。
         int pathScore = scoreText(query, safePath);
         return pathScore > 0 ? Math.max(1, (pathScore * 3) / 4) : 0;
     }
@@ -74,6 +77,7 @@ final class FuzzyMatcher {
         if (query == null || query.isEmpty()) {
             return 60 + typeBonus;
         }
+        // 把 Class#method 和 Class::method 当成 Class.method 来找。
         if (hasQualifierSeparator(query)) {
             String normalizedQuery = query.replace("::", ".").replace('#', '.');
             String qualified =
@@ -85,6 +89,7 @@ final class FuzzyMatcher {
         if (nameScore > 0) {
             return nameScore + typeBonus;
         }
+        // 用户也可能用空格把类名和方法名分开输入。
         if (query.indexOf(' ') >= 0 && containerName != null && !containerName.isEmpty()) {
             int combined = scoreText(query, containerName + "." + safeName);
             return combined > 0 ? Math.max(1, (combined * 3) / 4) : 0;
@@ -103,6 +108,7 @@ final class FuzzyMatcher {
         return scoreSingleToken(rawQuery, rawCandidate);
     }
 
+    /** 空格分开的词可以出现在不同位置，但每个词都得找得到。 */
     private static int scoreMultiToken(String rawQuery, String rawCandidate) {
         String[] tokens = rawQuery.strip().split("\\s+");
         if (tokens.length == 0) {
@@ -119,9 +125,11 @@ final class FuzzyMatcher {
             }
             total += part;
         }
+        // 取平均，不能靠多打几个词就超过完全匹配的候选项。
         return Math.min(940, total / tokens.length);
     }
 
+    /** 先看能否直接命中整个名字或开头，再试连续片段和首字母缩写。 */
     private static int scoreSingleToken(String rawQuery, String rawCandidate) {
         String query = rawQuery.length() > MAX_QUERY_LEN ? rawQuery.substring(0, MAX_QUERY_LEN) : rawQuery;
         String candidate =
@@ -135,6 +143,7 @@ final class FuzzyMatcher {
         if (candidate.equalsIgnoreCase(query)) {
             return 950;
         }
+        // 都能匹配开头时，剩下的字符越少越靠前。
         int lengthPenalty = Math.min(80, candidate.length() - query.length());
         if (candidate.startsWith(query)) {
             return 880 - lengthPenalty;
@@ -142,6 +151,7 @@ final class FuzzyMatcher {
         if (candidate.regionMatches(true, 0, query, 0, query.length())) {
             return 840 - lengthPenalty;
         }
+        // 连字符顺序都对不上，后面两种匹配都不可能成功。
         if (!isSubsequenceIgnoreCase(query, candidate)) {
             return 0;
         }
@@ -150,6 +160,7 @@ final class FuzzyMatcher {
         return Math.min(820, Math.max(substringScore, dpScore));
     }
 
+    /** 名字中间出现同样的一段字时，单词开头和大小写一致的更贴近输入。 */
     private static int scoreContiguousSubstring(String query, String candidate) {
         String lowerCand = candidate.toLowerCase(Locale.ROOT);
         String lowerQuery = query.toLowerCase(Locale.ROOT);
@@ -163,11 +174,13 @@ final class FuzzyMatcher {
         if (exactCase) {
             score += 35;
         }
+        // 同样命中的片段，位置靠前、候选名更短的排在前面。
         score -= Math.min(60, pos * 2);
         score -= Math.min(60, candidate.length() - query.length());
         return Math.max(100, score);
     }
 
+    /** 比如输入 FB 搜 FooBar，算出每个字母分别落在哪个位置得分最高。 */
     private static int scoreCamelSubsequence(String query, String candidate) {
         int qLen = query.length();
         int cLen = candidate.length();
@@ -176,6 +189,7 @@ final class FuzzyMatcher {
         int[] curr = new int[cLen];
         Arrays.fill(prev, NEG_INF);
 
+        // 一行代表已经匹配到的一个查询字符，各列是它在候选名里可能的落点。
         for (int i = 0; i < qLen; i++) {
             scoreCamelRow(candidate, wordStart, i, query.charAt(i), prev, curr);
             int[] swap = prev;
@@ -183,6 +197,7 @@ final class FuzzyMatcher {
             curr = swap;
         }
 
+        // 最后一个字符不一定落在名字末尾，所有落点里取最高分。
         int best = NEG_INF;
         for (int value : prev) {
             best = Math.max(best, value);
@@ -193,6 +208,7 @@ final class FuzzyMatcher {
         return Math.clamp(normalized, 20, 810);
     }
 
+    /** 固定查询里的一个字符，从左到右试它能接在哪些位置。 */
     private static void scoreCamelRow(String candidate, boolean[] wordStart, int queryIdx, char qc, int[] prev,
         int[] curr) {
         Arrays.fill(curr, NEG_INF);
@@ -207,6 +223,7 @@ final class FuzzyMatcher {
         }
     }
 
+    /** 刚跳开时多扣一点分，以后每跨过一个字符再扣一点。 */
     private static int advanceGapBest(int queryIdx, int candIdx, int[] prev, int runningGapBest) {
         if (queryIdx == 0 || candIdx == 0) return runningGapBest;
         int candidateGap = prev[candIdx - 1] > NEG_INF ? prev[candIdx - 1] - 4 : NEG_INF;
@@ -214,6 +231,7 @@ final class FuzzyMatcher {
         return Math.max(decayed, candidateGap);
     }
 
+    /** 同时比较紧挨着上个字符和中间跳过一段的两种匹配。 */
     private static int scoreCamelCell(int queryIdx, int candIdx, int charBonus, int[] prev, int runningGapBest) {
         if (queryIdx == 0) return charBonus - Math.min(30, candIdx * 2);
         int fromConsecutive = candIdx > 0 && prev[candIdx - 1] > NEG_INF ? prev[candIdx - 1] + charBonus + 38 : NEG_INF;
@@ -221,6 +239,7 @@ final class FuzzyMatcher {
         return Math.max(fromConsecutive, fromGap);
     }
 
+    /** 大小写、单词开头、整个名字的开头分别加分，三项可以叠加。 */
     private static int computeCharBonus(char qc, char cc, boolean boundary, boolean atStart) {
         int bonus = 12;
         if (qc == cc) {
@@ -235,6 +254,7 @@ final class FuzzyMatcher {
         return bonus;
     }
 
+    /** 先标出候选名里所有单词的起点，后面每轮匹配都能复用。 */
     private static boolean[] computeWordStarts(String text) {
         int len = text.length();
         boolean[] starts = new boolean[len];
@@ -244,6 +264,7 @@ final class FuzzyMatcher {
         return starts;
     }
 
+    /** 识别分隔符、驼峰和连续大写缩写之后的新单词。 */
     private static boolean isWordStart(String text, int index) {
         if (index <= 0) {
             return true;
@@ -259,6 +280,7 @@ final class FuzzyMatcher {
         if (Character.isLowerCase(prev) || Character.isDigit(prev)) {
             return true;
         }
+        // 比如 HTTPServer 中的 S，前面也是大写，得看后面的小写 e 才认得出来。
         return index + 1 < text.length() && Character.isLowerCase(text.charAt(index + 1));
     }
 
@@ -266,6 +288,7 @@ final class FuzzyMatcher {
         return ch == '_' || ch == '-' || ch == '.' || ch == '/' || ch == '$' || ch == ' ' || ch == ':';
     }
 
+    /** 从左往右顺次找齐输入的字符即可，允许中间隔着别的字母。 */
     private static boolean isSubsequenceIgnoreCase(String query, String candidate) {
         int qi = 0;
         int qLen = query.length();
@@ -282,6 +305,7 @@ final class FuzzyMatcher {
         return query.indexOf('.') >= 0 || query.indexOf('#') >= 0 || query.contains("::");
     }
 
+    /** 点号在第一位时是隐藏文件名的一部分，不能把整个名字都去掉。 */
     private static String stripExtension(String fileName) {
         int dot = fileName.lastIndexOf('.');
         return dot > 0 ? fileName.substring(0, dot) : fileName;

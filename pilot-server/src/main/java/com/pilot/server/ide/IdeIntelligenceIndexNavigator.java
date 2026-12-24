@@ -110,6 +110,7 @@ class IdeIntelligenceIndexNavigator {
         boolean truncated = false;
         long deadline = System.nanoTime() + REF_TIME_BUDGET_NANOS;
 
+        // 文件多时可能来不及扫完，返回已找到的结果，同时标明还有内容没查。
         for (FileEntry entry : snapshot.files()) {
             if (scanned >= MAX_REF_SCAN_FILES || System.nanoTime() >= deadline || hits.size() >= MAX_NAV_RESULTS) {
                 truncated = true;
@@ -123,18 +124,21 @@ class IdeIntelligenceIndexNavigator {
                 continue;
             }
             scanned++;
+            // 当前文件要用编辑器里的草稿，其他文件才读磁盘。
             boolean useDraft = contentOverride != null && entry.path().equals(currentPath);
             String content = useDraft ? contentOverride
                 : SourceLexHelper.readUtf8Bounded(file, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
             if (content == null || !content.contains(symbol)) {
                 continue;
             }
+            // 改过的草稿行号可能已经变了，要用同一份内容重新找定义行。
             Set<Integer> defLines = useDraft
                 ? definitionLinesFor(symbolExtractor.extract(currentPath, SourceLexHelper.splitLines(content)), symbol)
                 : definitionLinesFor(entry.symbols(), symbol);
             truncated |= collectFileReferences(entry.path(), content, wordPattern, defLines, hits);
         }
 
+        // 先按定义、引用、导入分组，同组里优先展示当前文件。
         hits.sort(Comparator.comparingInt(IdeIntelligenceIndexNavigator::referenceKindOrder)
             .thenComparing(loc -> loc.path().equals(currentPath) ? 0 : 1)
             .thenComparing(NavigationLocation::path, String.CASE_INSENSITIVE_ORDER)
@@ -143,17 +147,20 @@ class IdeIntelligenceIndexNavigator {
         return new NavigationResponse(symbol, "index", List.copyOf(hits), truncated);
     }
 
+    /** 把排好序的符号转成编辑器能直接跳转的位置和预览。 */
     private List<NavigationLocation> buildDefinitionLocations(Path root, List<RankedDefinition> ranked,
         String simpleName) {
         Map<String, List<String>> fileLineCache = new LinkedHashMap<>();
         List<NavigationLocation> results = new ArrayList<>();
         for (RankedDefinition item : ranked) {
             ExtractedSymbol sym = item.getSymbol();
+            // 一个文件可能贡献好几个同名定义，这一轮只读一次。
             List<String> lines = fileLineCache.computeIfAbsent(sym.path(), rel -> {
                 String content =
                     SourceLexHelper.readUtf8Bounded(root.resolve(rel), WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
                 return content == null ? List.of() : SourceLexHelper.splitLines(content);
             });
+            // 索引建立后源码可能又改了，读不到原行时至少保留当时的签名。
             String preview = sym.signature();
             int col = 1;
             if (sym.startLine() >= 1 && sym.startLine() <= lines.size()) {
@@ -166,16 +173,19 @@ class IdeIntelligenceIndexNavigator {
         return List.copyOf(results);
     }
 
+    /** 索引没收录局部变量时，尝试在光标所在行及其上方找最近的声明。 */
     private NavigationLocation findLocalDeclaration(String content, String currentPath, int sourceLine, String symbol) {
         if (content == null) {
             return null;
         }
         List<String> lines = SourceLexHelper.splitLines(content);
+        // 先遮掉注释和字符串里的示例声明，给编辑器的预览仍用原文。
         List<String> masked = SourceLexHelper.maskForExtension(FileNames.extension(currentPath), lines);
         String quoted = Pattern.quote(symbol);
         Pattern declPattern = Pattern.compile("(?:\\b(?:const|let|var|val|final|auto)\\s+|"
             + "[A-Za-z_][A-Za-z0-9_.<>\\[\\],? ]*\\s+)" + quoted + "\\s*(?:=|:|,|\\)|;)|\\b" + quoted + "\\s*:=");
         int maxLine = Math.min(sourceLine, masked.size());
+        // 同名变量可能声明过多次，从使用处倒着找。
         for (int i = maxLine - 1; i >= 0; i--) {
             Matcher matcher = declPattern.matcher(masked.get(i));
             if (matcher.find()) {
@@ -187,6 +197,7 @@ class IdeIntelligenceIndexNavigator {
         return null;
     }
 
+    /** 先按名字和所属类型筛掉无关项，再比较剩下的定义哪个更可能是目标。 */
     private static void collectMatchingDefinitions(FileEntry entry, String simpleName, String qualifiedContainer,
         String currentPath, String currentDir, boolean callerIsTest, String sourceContent,
         List<RankedDefinition> ranked) {
@@ -197,6 +208,7 @@ class IdeIntelligenceIndexNavigator {
         }
     }
 
+    /** 在去掉注释和字符串的副本上查找，预览和列号仍对应原文件。 */
     private static boolean collectFileReferences(String path, String content, Pattern wordPattern,
         Set<Integer> defLines, List<NavigationLocation> out) {
         List<String> lines = SourceLexHelper.splitLines(content);
@@ -209,6 +221,7 @@ class IdeIntelligenceIndexNavigator {
         return false;
     }
 
+    /** 一行里可能用到好几次同名符号，每个位置都要能跳转。 */
     private static boolean collectLineReferences(String path, int lineNo, String rawLine, String maskedLine,
         Pattern wordPattern, Set<Integer> defLines, List<NavigationLocation> out) {
         Matcher matcher = wordPattern.matcher(maskedLine);
@@ -225,21 +238,25 @@ class IdeIntelligenceIndexNavigator {
             : SourceLexHelper.readUtf8Bounded(file, WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES);
     }
 
+    /** 带了类名或包名时匹配完整名称或末尾几段，不能只比最后的方法名。 */
     private static boolean matchesDefinitionSymbol(ExtractedSymbol sym, String simpleName, String qualifiedContainer) {
         return sym.name().equals(simpleName)
             && (qualifiedContainer.isEmpty() || sym.containerName().equals(qualifiedContainer)
                 || sym.containerName().endsWith("." + qualifiedContainer));
     }
 
+    /** 索引里可能有很多同名定义，用位置、文件名和命名习惯排列候选项。 */
     private static int rankDefinition(ExtractedSymbol sym, String currentPath, String currentDir, boolean callerIsTest,
         String sourceContent) {
         int score = 0;
+        // 同一文件里的声明最值得先看，其次才是同目录下的其他文件。
         if (sym.path().equals(currentPath)) {
             score += 120;
         } else if (parentDir(sym.path()).equals(currentDir)) {
             score += 45;
         }
         score += importedStemBonus(sym, currentPath, sourceContent);
+        // 首字母大写更像类型名，只加分，不据此排除其他写法。
         boolean startsUpper = !sym.name().isEmpty() && Character.isUpperCase(sym.name().charAt(0));
         boolean isType = TYPE_KINDS.contains(sym.kind());
         if (startsUpper && isType) {
@@ -247,12 +264,14 @@ class IdeIntelligenceIndexNavigator {
         } else if (!startsUpper && !isType) {
             score += 20;
         }
+        // 从业务文件跳转时，让测试里的同名声明往后靠。
         if (!callerIsTest && !isTestPath(sym.path()) && !"test".equals(sym.kind())) {
             score += 15;
         }
         return score;
     }
 
+    /** 源码里同时出现了符号名和目标文件名，只把它当成可能引入过的线索。 */
     private static int importedStemBonus(ExtractedSymbol sym, String currentPath, String sourceContent) {
         if (sourceContent == null || sym.path().equals(currentPath) || !sourceContent.contains(sym.name())) return 0;
         String stem = FileNames.stem(sym.path());
@@ -264,6 +283,7 @@ class IdeIntelligenceIndexNavigator {
             .collect(Collectors.toSet());
     }
 
+    /** 先认定义行，再识别各语言的导入语句，剩下的才算普通引用。 */
     private static String classifyReferenceKind(int lineNo, String rawLine, Set<Integer> defLines) {
         if (defLines.contains(lineNo)) {
             return "definition";
@@ -289,6 +309,7 @@ class IdeIntelligenceIndexNavigator {
         return Pattern.compile("(?<![A-Za-z0-9_$])" + Pattern.quote(symbol) + "(?![A-Za-z0-9_$])");
     }
 
+    /** 优先找完整单词，再试普通文本匹配，都找不到时把光标放到行首。 */
     private static int findSymbolColumn(String line, String symbol) {
         if (line == null || line.isEmpty() || symbol == null || symbol.isEmpty()) {
             return 1;

@@ -46,6 +46,7 @@ class AcpAgentEventBridge {
         this.updates = updates;
     }
 
+    /** 同一条回复可能先逐字推送，再整段送到。两种事件要分开处理。 */
     void onEvent(SessionEvent event) {
         if (updates == null || event == null) {
             return;
@@ -55,12 +56,14 @@ class AcpAgentEventBridge {
         } else if (event instanceof AssistantBlockEvent block) {
             onSettledBlock(block);
         } else if (event instanceof ToolStarted started) {
+            // 先用调用 ID 在编辑器里占一行，等工具结束再更新这一行。
             String summary = started.summary() == null ? "" : started.summary().strip();
             String title = summary.isEmpty() ? started.name() : started.name() + ": " + summary;
             Map<String, Object> rawInput = summary.isEmpty() ? Map.of() : Map.of("summary", summary);
             updates.toolCall(started.callId(), title, toolKind(started.name()), "in_progress", rawInput);
         } else if (event instanceof ToolCompleted completed) {
             String summary = completed.resultSummary() == null ? "" : completed.resultSummary();
+            // 用户拒绝后工具没执行，不能把这条记录标成成功。
             String status = (ToolResults.isError(summary) || ToolResults.isDenied(summary)) ? "failed" : "completed";
             updates.toolCallUpdate(completed.callId(), status, summary);
         }
@@ -74,6 +77,7 @@ class AcpAgentEventBridge {
         textEmitted.set(true);
     }
 
+    /** 把需要确认的工具调用发给编辑器，用户点了哪一项，就按那一项决定这次能不能执行。 */
     static ApprovalBroker createApprovalBroker(PromptContext context, Set<String> sessionAllowed,
         AtomicBoolean permissionCancelled) {
         Map<String, String> rejectionReasons = new ConcurrentHashMap<>();
@@ -86,11 +90,13 @@ class AcpAgentEventBridge {
                 }
                 Map<String, Object> safeArgs = args == null ? Map.of() : args;
                 String safeTool = toolName == null || toolName.isBlank() ? "unknown" : toolName.strip();
+                // 即便这个工具之前选过“一直允许”，出了沙箱又没法撤销的操作也得重新问。
                 boolean irreversible = PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE.name()
                     .equalsIgnoreCase(String.valueOf(safeArgs.getOrDefault("safetyTier", "")));
                 if (!irreversible && sessionAllowed.contains(safeTool)) {
                     return CompletableFuture.completedFuture(true);
                 }
+                // 客户端没法弹确认框时，保留原因让模型知道这次为什么没执行。
                 if (context.permissions() == null) {
                     rejectionReasons.put(callId, "ACP 客户端未提供权限确认通道");
                     return CompletableFuture.completedFuture(false);
@@ -99,6 +105,7 @@ class AcpAgentEventBridge {
                     (argsSummary == null || argsSummary.isBlank()) ? safeTool : safeTool + ": " + argsSummary;
                 PermissionRequest request =
                     new PermissionRequest(callId, title, toolKind(safeTool), buildPermissionOptions(irreversible));
+                // 单独等用户点击，先把将来接收结果的对象交回去。
                 return CompletableFuture.supplyAsync(() -> {
                     PermissionDecision decision = context.permissions().request(request);
                     return applyDecision(callId, safeTool, irreversible, decision, sessionAllowed, rejectionReasons,
@@ -117,6 +124,7 @@ class AcpAgentEventBridge {
         };
     }
 
+    /** 编辑器用这个分类展示工具，真正能不能执行还要看权限。 */
     static String toolKind(String toolName) {
         String name = toolName == null ? "" : toolName.strip().toLowerCase(Locale.ROOT);
         if (READ_TOOLS.contains(name)) {
@@ -131,9 +139,11 @@ class AcpAgentEventBridge {
         if (FETCH_TOOLS.contains(name)) {
             return "fetch";
         }
+        // 没认出的工具不要猜成只读。
         return "other";
     }
 
+    /** 只转发新增的正文，记下发过的块，后面整段到齐时还要用。 */
     private void onPreview(AssistantBlockPreview preview) {
         if (preview.kind() != AssistantBlockKind.TEXT || preview.isReset() || preview.delta() == null
             || preview.delta().isEmpty()) {
@@ -144,6 +154,7 @@ class AcpAgentEventBridge {
         textEmitted.set(true);
     }
 
+    /** 没走过逐字推送的回复，在这里一次发全。 */
     private void onSettledBlock(AssistantBlockEvent block) {
         if (!block.settled() || block.isAborted() || block.kind() != AssistantBlockKind.TEXT) {
             return;
@@ -154,6 +165,7 @@ class AcpAgentEventBridge {
         }
     }
 
+    /** 不可撤销的操作只给本次选项。 */
     private static List<PermissionOption> buildPermissionOptions(boolean irreversible) {
         PermissionOption allowOnce = new PermissionOption("allow_once", "Allow once", "allow_once");
         PermissionOption rejectOnce = new PermissionOption("reject_once", "Reject", "reject_once");
@@ -165,16 +177,19 @@ class AcpAgentEventBridge {
         return List.of(allowOnce, allowAlways, rejectOnce);
     }
 
+    /** 区分“取消整轮”和“只拒绝这次调用”。 */
     private static boolean applyDecision(String callId, String toolName, boolean irreversible,
         PermissionDecision decision, Set<String> sessionAllowed, Map<String, String> rejectionReasons,
         AtomicBoolean permissionCancelled) {
         if (decision == null || decision.cancelled()) {
+            // 后续工具也要停下来，不能弹完一个确认框又弹下一个。
             permissionCancelled.set(true);
             rejectionReasons.put(callId, "客户端已取消权限确认");
             return false;
         }
         if (decision.approved()) {
             String optionId = decision.optionId() == null ? "" : decision.optionId().strip().toLowerCase(Locale.ROOT);
+            // 再检查一次，防止客户端自己传回了不该出现的“一直允许”。
             if (!irreversible && ("allow_always".equals(optionId) || optionId.contains("always"))) {
                 sessionAllowed.add(toolName);
             }

@@ -57,6 +57,7 @@ class WorkspaceSymbolScanner {
                     }
                     if (dir.equals(root)) return FileVisitResult.CONTINUE;
                     String dirName = dir.getFileName() == null ? "" : dir.getFileName().toString();
+                    // 进入目录前就检查访问权限和忽略规则，命中后整棵子树都不用再看。
                     if (attrs.isSymbolicLink() || attrs.isOther()
                         || WorkspaceSymbolCache.isSkippedDirectoryName(dirName) || !validator.allowsDirectory(dir)
                         || sensitiveGuard.isDirectoryBlocked(dir)) {
@@ -79,9 +80,11 @@ class WorkspaceSymbolScanner {
                     if (WorkspaceSymbolCache.SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT))) {
                         return FileVisitResult.CONTINUE;
                     }
+                    // 复用旧记录的文件也算这次见过，不能在清理旧缓存时误删。
                     String relPath = root.relativize(file).toString().replace('\\', '/');
                     seen.add(relPath);
                     FileEntry existing = files.get(relPath);
+                    // 文件没变还要看上次有没有读过符号，只缓存路径满足不了符号搜索。
                     if (existing != null && isUnchanged(existing, attrs)
                         && (!includeSymbols || existing.symbolsLoaded())) {
                         return FileVisitResult.CONTINUE;
@@ -115,6 +118,7 @@ class WorkspaceSymbolScanner {
         for (String raw : changedPaths) {
             String relPath = raw.replace('\\', '/');
             String leaf = relPath.contains("/") ? relPath.substring(relPath.lastIndexOf('/') + 1) : relPath;
+            // 忽略规则的变化可能影响整棵目录树，这时单看变动列表不够。
             if (SensitiveFileGuard.IGNORE_FILE_NAMES.contains(leaf)) {
                 return false;
             }
@@ -125,10 +129,12 @@ class WorkspaceSymbolScanner {
             if (!file.startsWith(root)) {
                 continue;
             }
+            // 目录删除可能只收到一条通知，下层所有文件也要从列表里移除。
             if (!Files.exists(file)) {
                 removeSubtreeEntries(files, relPath);
                 continue;
             }
+            // 原来可读的文件现在可能被保护，旧的搜索记录也得删掉。
             if (!Files.isRegularFile(file) || Files.isSymbolicLink(file) || !validator.allows(file)
                 || sensitiveGuard.checkFile(relPath, file).blocked()) {
                 files.remove(relPath);
@@ -141,6 +147,7 @@ class WorkspaceSymbolScanner {
         return true;
     }
 
+    /** 监听只给了路径，跟随实际目录检查仍在工作区内才重新读取。 */
     private void refreshChangedFile(Path file, String relPath, Path realRoot, Map<String, FileEntry> files,
         AtomicLong parseCount, boolean includeSymbols) {
         try {
@@ -162,10 +169,12 @@ class WorkspaceSymbolScanner {
         String fileName = file.getFileName() == null ? relPath : file.getFileName().toString();
         int slash = relPath.lastIndexOf('/');
         String parentDir = slash > 0 ? relPath.substring(0, slash) : "";
+        // 只搜文件名时不要打开文件，留个“还没解析”的标记方便以后补读。
         if (!loadSymbols) {
             return new FileEntry(relPath, fileName, parentDir, attrs.lastModifiedTime(), attrs.size(), 0, false,
                 List.of());
         }
+        // 过大或不支持的文件仍可按名字找到，但不用每次搜索都尝试解析。
         if (attrs.size() > WorkspaceSymbolCache.MAX_SYMBOL_FILE_BYTES || !extractor.supports(file)) {
             return new FileEntry(relPath, fileName, parentDir, attrs.lastModifiedTime(), attrs.size(), 0, true,
                 List.of());
@@ -210,6 +219,7 @@ class WorkspaceSymbolScanner {
         return sb.toString();
     }
 
+    /** 用修改时间和大小判断忽略规则是否变了，区分文件不存在和读取失败。 */
     private static void appendIgnoreFileToken(StringBuilder sb, Path ignoreFile) {
         try {
             if (!Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) {
@@ -229,6 +239,7 @@ class WorkspaceSymbolScanner {
         return cached.size() == attrs.size() && cached.mtime().equals(attrs.lastModifiedTime());
     }
 
+    /** 文件监听可能直接报出深层路径，沿途任何一级被排除都要跳过。 */
     private static boolean hasSkippedAncestorDir(String relPath) {
         String[] parts = relPath.split("/");
         for (int i = 0; i < parts.length - 1; i++) {
@@ -239,6 +250,7 @@ class WorkspaceSymbolScanner {
         return false;
     }
 
+    /** 删子目录时给前缀补上分隔符，删 src 不能连带删掉 src2。 */
     private static void removeSubtreeEntries(Map<String, FileEntry> files, String relPath) {
         files.remove(relPath);
         String prefix = relPath.endsWith("/") ? relPath : relPath + "/";

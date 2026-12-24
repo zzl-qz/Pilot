@@ -109,6 +109,7 @@ final class CliOptionParser {
             state.completionChecks, state.help);
     }
 
+    /** 参数写成两段还是用等号连接，取出值后都走这里。 */
     private static void applyHeadlessValueFlag(HeadlessParseState state, String flagName, String value) {
         switch (flagName) {
             case "-p", "--prompt" -> state.prompt = value;
@@ -118,6 +119,7 @@ final class CliOptionParser {
             case "--api-key" -> state.apiKey = value;
             case "--protocol" -> state.protocol = value;
             case "--permission-mode" -> state.permissionMode = parsePermissionMode(value);
+            // 在启动前就把步数和超时限制在允许范围，别等到发请求才报错。
             case "--max-steps" -> state.maxSteps = parseBoundedInt(value, 1, MAX_ALLOWED_STEPS, "--max-steps");
             case "--timeout-seconds" ->
                 state.timeoutSeconds = parseBoundedInt(value, 5, MAX_TIMEOUT_SECONDS, "--timeout-seconds");
@@ -127,6 +129,7 @@ final class CliOptionParser {
         }
     }
 
+    /** 管道里的内容接在命令行提示词后面，两段之间空一行。 */
     private static String mergeStdinPrompt(String prompt, boolean readStdin, InputStream in) throws IOException {
         if (!readStdin || in == null) return prompt == null ? "" : prompt.strip();
         String stdinText = readBoundedStdin(in).strip();
@@ -151,6 +154,7 @@ final class CliOptionParser {
         private boolean completionChecks; // 是否开启收尾门禁
         private boolean help; // 是否展示帮助信息
 
+        /** 先用环境变量填初值，后面遇到命令行选项再逐项覆盖。 */
         HeadlessParseState(Map<String, String> env) {
             this.model = firstNonBlank(env.get("PILOT_MODEL"), env.get("OPENAI_MODEL"), env.get("ANTHROPIC_MODEL"));
             this.endpoint = firstNonBlank(env.get("PILOT_MODEL_ENDPOINT"), env.get("OPENAI_BASE_URL"),
@@ -166,6 +170,7 @@ final class CliOptionParser {
         return args[index];
     }
 
+    /** 兼容连字符、下划线和旧写法，例如 plan 仍按只读处理。 */
     static PermissionMode parsePermissionMode(String raw) {
         String normalized = raw == null ? "" : raw.strip().toUpperCase(Locale.ROOT).replace('-', '_');
         return switch (normalized) {
@@ -178,6 +183,7 @@ final class CliOptionParser {
         };
     }
 
+    /** 区分“填的不是整数”和“超出范围”，报错时带上具体选项。 */
     static int parseBoundedInt(String raw, int min, int max, String flag) {
         try {
             int value = Integer.parseInt(raw.strip());
@@ -213,6 +219,7 @@ final class CliOptionParser {
         String proto = options.protocol() == null ? "auto" : options.protocol().strip().toLowerCase(Locale.ROOT);
         String lowerEndpoint = endpoint.toString().toLowerCase(Locale.ROOT);
 
+        // 用户没选协议时才看端点特征，代理地址未必能反映背后的模型。
         if ("gemini-generate-content".equals(proto) || "gemini".equals(proto)
             || ("auto".equals(proto) && (lowerEndpoint.contains("generativelanguage.googleapis.com")
                 || lowerEndpoint.contains(":generatecontent") || lowerEndpoint.contains(":streamgeneratecontent")))) {
@@ -230,6 +237,7 @@ final class CliOptionParser {
             return new OpenAiResponsesModelClient(http, mapper, endpoint, apiKey, modelName, timeout,
                 ModelProfile.generic(), Set.of());
         }
+        // 自动识别不出来时按 Chat Completions 发，手工拼错协议名则直接报错。
         Checks.isTrue("auto".equals(proto) || "chat-completions".equals(proto) || "openai".equals(proto),
             () -> new IllegalArgumentException("未知的 --protocol：" + options.protocol()
                 + "（支持 auto / chat-completions / openai-responses / anthropic-messages / gemini-generate-content）"));
@@ -256,6 +264,7 @@ final class CliOptionParser {
         out.println("  --endpoint <URL>                模型端点（默认读 PILOT_MODEL_ENDPOINT / OPENAI_BASE_URL）");
         out.println("  --api-key <密钥>                API 密钥（默认读 PILOT_MODEL_API_KEY / OPENAI_API_KEY）");
         out.println("  --protocol <类型>               auto | chat-completions | openai-responses | anthropic-messages");
+        // 同名选项在批处理和交互会话里默认值不同，帮助里要分开写。
         out.println(
             "  --permission-mode <档位>        read_only | ask | auto_edit | full_auto（exec 默认 read_only，repl 默认 ask）");
         out.println("  --max-steps <数量>              单轮最大执行步数（exec 默认 40 上限 200；repl 默认 100 上限 500）");
@@ -271,6 +280,7 @@ final class CliOptionParser {
         out.println("退出码：0=成功，1=运行/Schema 失败，2=参数/配置错误，3=权限或步数受阻，130=中断");
     }
 
+    /** ndjson 和 stream-json 都是一行一个事件。 */
     private static OutputFormat parseOutputFormat(String raw) {
         String normalized = raw == null ? "" : raw.strip().toLowerCase(Locale.ROOT);
         return switch (normalized) {
@@ -282,12 +292,14 @@ final class CliOptionParser {
         };
     }
 
+    /** 标准输入可能来自很大的文件，只取上限内的内容。 */
     private static String readBoundedStdin(InputStream in) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         byte[] chunk = new byte[4096];
         int total = 0;
         int n;
         while ((n = in.read(chunk)) != -1) {
+            // 最后一块可能只有一部分放得下，按剩余字节数截取。
             int take = Math.min(n, MAX_STDIN_BYTES - total);
             if (take > 0) {
                 buffer.write(chunk, 0, take);

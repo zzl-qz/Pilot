@@ -47,6 +47,7 @@ public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Ar
         this.actor = Copies.trimmedOr(actor, "coordinator");
     }
 
+    /** 以当前成员的身份读写消息板，没指定动作时只查看任务和最近消息。 */
     @Override
     public String execute(Args args) {
         String action = args == null || args.action() == null ? "status"
@@ -58,6 +59,7 @@ public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Ar
                     SwarmMessage msg = board.post(sessionId, actor, args.topic(), args.content());
                     yield "已发布蜂群消息 #" + msg.seq() + "（" + msg.topic() + "，sender=" + msg.sender() + "）";
                 }
+                // 带上次读到的序号就能接着往后读，也可以只看点名自己的消息。
                 case "read" -> renderMessages(board.read(sessionId, args.since_seq() == null ? 0L : args.since_seq(),
                     args.mention(), args.limit() == null ? 25 : args.limit()));
                 case "create_task" -> {
@@ -66,6 +68,7 @@ public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Ar
                         + (task.ownedPaths().isEmpty() ? "" : "（负责路径：" + String.join(", ", task.ownedPaths()) + "）");
                 }
                 case "claim_task" -> {
+                    // 多人可能同时看见待认领的任务，以看板实际分配的结果为准。
                     ClaimOutcome outcome = board.claimTask(sessionId, args.task_id(), actor);
                     yield outcome.claimed() ? "已认领子任务 " + outcome.task().id() + "（owner=" + outcome.task().owner()
                         + "）：" + outcome.task().title() : "ERROR: 认领失败：" + outcome.reason();
@@ -87,6 +90,7 @@ public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Ar
         }
     }
 
+    /** 任务全部列出，消息只附最近十五条，避免聊天记录挤掉任务分工。 */
     private static String renderSnapshot(BoardSnapshot snapshot) {
         StringBuilder out = new StringBuilder();
         out.append("## 蜂群共享任务板（").append(snapshot.tasks().size()).append(" 项任务）\n");
@@ -102,6 +106,7 @@ public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Ar
             out.append("- （暂无子任务）\n");
             return;
         }
+        // 把负责人和负责路径放在同一行，领任务前就能看出是否会改到同一份文件。
         for (SwarmTask task : tasks) {
             out.append("- [").append(task.status()).append("] ").append(task.id()).append("：").append(task.title());
             if (!task.owner().isEmpty()) out.append("（owner=").append(task.owner()).append("）");
@@ -113,6 +118,7 @@ public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Ar
         }
     }
 
+    /** 保留每条消息的序号，下一次查询可以从最后读到的地方继续。 */
     private static String renderMessages(List<SwarmMessage> messages) {
         if (messages.isEmpty()) {
             return "（暂无消息）";

@@ -28,6 +28,7 @@ public final class DebugModels {
             return wire;
         }
 
+        /** 用户可以填语言名，也可以填调试器名，最终只在三种连接方式里选。 */
         public static DebugRuntime parse(String raw) {
             String normalized = Checks.isNotBlank(raw, "必须指定调试运行时 runtime（java、node 或 dap）").toLowerCase(Locale.ROOT);
             return switch (normalized) {

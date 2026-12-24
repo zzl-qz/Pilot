@@ -84,22 +84,26 @@ public class IdeInlineEditService {
         return new InlineEditResponse(replacement, unifiedDiff, counts[0], counts[1], outcome.getModel(), latencyMs);
     }
 
+    /** 同一轮固定用一个模型，有没有预览回调只影响回复的接收方式。 */
     private InvocationOutcome invokeModel(List<Message> messages, Consumer<String> onDelta) {
         ModelClient active = modelClient.snapshot();
         StringBuilder streamed = new StringBuilder();
         ModelResponse response =
             onDelta == null ? active.chat(messages, List.of()) : active.chat(messages, List.of(), chunk -> {
                 if (chunk != null && !chunk.isEmpty()) {
+                    // 一边给编辑器看，一边留下完整副本，部分模型只会返回这些增量。
                     streamed.append(chunk);
                     onDelta.accept(chunk);
                 }
             });
+        // 最后有完整答案就直接用，不能再把前面的增量拼上去。
         String rawText = response != null && response.content() != null && !response.content().isEmpty()
             ? response.content() : streamed.toString();
         ModelProfile profile = active.profile();
         return new InvocationOutcome(rawText, profile == null || profile.model() == null ? "" : profile.model());
     }
 
+    /** 把用户要改的选区和只供参考的前后文分开标明。 */
     static List<Message> buildMessages(InlineEditRequest request, String safePath, int startLine) {
         String language =
             request.language() == null || request.language().isBlank() ? "plain text" : request.language().strip();
@@ -110,12 +114,14 @@ public class IdeInlineEditService {
 
         StringBuilder prompt = new StringBuilder();
         prompt.append("File: ").append(safePath).append("\nLanguage: ").append(language).append('\n');
+        // 没选中文字代表在光标处插入，不能替换光标所在的整行。
         if (selection.isEmpty()) {
             prompt.append("Mode: insert at line ").append(startLine).append('\n');
         } else {
             prompt.append("Target lines: L").append(startLine).append("-L").append(endLine).append('\n');
         }
         prompt.append("\n<instruction>\n").append(request.instruction().strip()).append("\n</instruction>\n");
+        // 按文件里的顺序摆放上下文，方便模型看清前后两段怎么接。
         if (!before.isEmpty()) {
             prompt.append("\n<before_context>\n").append(before).append("\n</before_context>\n");
         }
@@ -130,6 +136,7 @@ public class IdeInlineEditService {
         return List.of(Message.system(SYSTEM_PROMPT), Message.user(prompt.toString()));
     }
 
+    /** 选区前面的内容保留离光标最近的末尾，尽量从完整的一行开始。 */
     static String truncateBefore(String text) {
         if (text == null || text.isEmpty()) {
             return "";
@@ -145,6 +152,7 @@ public class IdeInlineEditService {
         return tail;
     }
 
+    /** 选区后面则保留开头，能在换行处收尾就不留半行。 */
     static String truncateAfter(String text) {
         if (text == null || text.isEmpty()) {
             return "";
@@ -157,6 +165,7 @@ public class IdeInlineEditService {
         return nl > MAX_CONTEXT_CHARS / 2 ? head.substring(0, nl) : head;
     }
 
+    /** 先统一换行符再处理缩进，原选区全用 CRLF 时最后换回去。 */
     static String postProcessReplacement(String rawOutput, String originalSelection) {
         String raw = rawOutput == null ? "" : rawOutput;
         String orig = originalSelection == null ? "" : originalSelection;
@@ -168,6 +177,7 @@ public class IdeInlineEditService {
         return useCrlf ? indented.replace("\n", "\r\n") : indented;
     }
 
+    /** 模型有时会把替换文本包进代码块，只剥最外层的标记。 */
     static String stripCodeFences(String text) {
         if (text == null || text.isEmpty()) {
             return "";
@@ -180,6 +190,7 @@ public class IdeInlineEditService {
         if (first >= lines.length) {
             return text;
         }
+        // 看第一条非空行，不能因为正文中间出现代码块就把整段拆掉。
         Matcher openMatcher = OPENING_FENCE.matcher(lines[first].strip());
         if (!openMatcher.matches()) {
             return text;
@@ -189,10 +200,12 @@ public class IdeInlineEditService {
         while (last > first && lines[last].isBlank()) {
             last--;
         }
+        // 结尾没有对应围栏时，最后一行可能仍是代码，要留着。
         int endExclusive = last > first && isClosingFence(lines[last].strip(), fence) ? last : last + 1;
         return String.join("\n", Arrays.asList(lines).subList(first + 1, endExclusive));
     }
 
+    /** 只给整体丢了缩进的答案补上选区的公共前缀，模型已经缩进过就不再叠加。 */
     static String preserveIndentation(String replacement, String selection) {
         if (replacement == null || replacement.isEmpty() || selection == null || selection.isEmpty()) {
             return replacement == null ? "" : replacement;
@@ -208,12 +221,14 @@ public class IdeInlineEditService {
         return String.join("\n", lines);
     }
 
+    /** 比较的是两个片段，但差异里的行号要能直接跳回原文件。 */
     static String buildUnifiedDiff(String path, String selection, String replacement, int startLine) {
         String diff =
             UnifiedDiff.create(path, selection == null ? "" : selection, replacement == null ? "" : replacement);
         if (diff.isEmpty() || startLine <= 1) {
             return diff;
         }
+        // 片段第一行对应原文件的 startLine，新旧起点一起平移，行数不变。
         int offset = startLine - 1;
         return HUNK_HEADER.matcher(diff).replaceAll(match -> {
             int oldStart = Integer.parseInt(match.group(1)) + offset;
@@ -224,6 +239,7 @@ public class IdeInlineEditService {
         });
     }
 
+    /** 选区包含的末尾换行决定替换后要不要换行，避免和下一行粘住或多出空行。 */
     private static String alignTrailingNewline(String output, String selection) {
         if (selection.isEmpty()) {
             return output;
@@ -237,6 +253,7 @@ public class IdeInlineEditService {
         return output;
     }
 
+    /** 从所有非空行里找完全相同的缩进，制表符和空格分别比较。 */
     private static String commonLeadingWhitespace(String text) {
         String common = null;
         for (String line : text.split("\n", -1)) {
@@ -278,6 +295,7 @@ public class IdeInlineEditService {
         return text.replace("\r\n", "\n").replace('\r', '\n');
     }
 
+    /** 草稿可能还没文件名，给提示词和差异预览用同一个占位名。 */
     private static String normalizePath(String path) {
         if (path == null || path.isBlank()) {
             return "untitled";
@@ -286,6 +304,7 @@ public class IdeInlineEditService {
         return clean.isEmpty() ? "untitled" : clean;
     }
 
+    /** 请求没带有效结束行时，从选区实际跨过的行数推算。 */
     private static int resolveEndLine(int startLine, Integer endLine, String selection) {
         if (endLine != null && endLine >= startLine) {
             return endLine;

@@ -50,6 +50,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
     private volatile int defaultContextId = 1; // 默认执行上下文 ID
     private volatile List<CachedFrame> pausedFrames = List.of(); // 当前暂停态调用栈缓存
 
+    /** 启动时 Node 会先停一下，记住是否要替用户自动跳过这次暂停。 */
     private NodeInspectorDebugAdapter(AdapterTarget meta, ProcessContext proc, boolean stopOnEntry) {
         super(meta, proc);
         this.stopOnEntry = stopOnEntry;
@@ -59,6 +60,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         this.transport = new NodeCdpTransport(meta.getDebugId(), this::onCdpEvent, this::cleanupAndTerminate);
     }
 
+    /** 启动脚本后先向本机调试端口询问连接地址，再按用户选择决定要不要停在入口。 */
     static NodeInspectorDebugAdapter launch(String debugId, Path workspaceRoot, Path workdir, Path resolvedScript,
         LaunchRequest req, Map<Path, String> bpPaths) {
         int port = allocateFreePort();
@@ -66,6 +68,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         StringBuilder stderr = new StringBuilder();
         ProcessContext proc = launchProcessContext(debugId, cmd, workdir, req.env(), stderr);
         try {
+            // 启动脚本不代表调试服务已就绪，还得等它给出实际的 WebSocket 地址。
             String wsUrl =
                 NodeCdpSupport.discoverWsUrl("127.0.0.1", port, req.effectiveTimeoutMs(), proc.getProcess(), stderr);
             String label = resolvedScript.getFileName() == null ? resolvedScript.toString()
@@ -75,6 +78,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
                     "127.0.0.1:" + port),
                 proc, req.shouldStopOnEntry(), wsUrl, req.initialBreakpoints(), bpPaths, ExceptionBreakpointState.NONE);
         } catch (RuntimeException e) {
+            // 初始化没完成就没有会话可以点停止，这里得收回子进程。
             destroyProcessTree(proc.getProcess());
             throw e;
         }
@@ -86,6 +90,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
             ExceptionBreakpointState.NONE);
     }
 
+    /** 外部进程和服务端刚启动的进程都能连接，但结束时只有后者归我们清理。 */
     static NodeInspectorDebugAdapter attachManaged(String debugId, Path workspaceRoot, AttachRequest req,
         ProcessContext proc, StringBuilder stderr, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
         Checks.isTrue(req.port() != null && req.port() >= 1 && req.port() <= MAX_TCP_PORT,
@@ -101,6 +106,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
             initialExc);
     }
 
+    /** 连上 Inspector 后先配置断点，再让等待调试器的脚本开始运行。 */
     private static NodeInspectorDebugAdapter connectAndInit(AdapterTarget meta, ProcessContext proc,
         boolean stopOnEntry, String wsUrl, Map<String, List<BreakpointSpec>> initialBps, Map<Path, String> paths,
         ExceptionBreakpointState initialExc) {
@@ -110,6 +116,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
             adapter.transport.send("Debugger.enable", Map.of());
             adapter.transport.send("Runtime.enable", Map.of());
             adapter.state = DebugSessionState.RUNNING;
+            // 脚本一放行就可能执行到第一行，普通断点和异常断点都得提前装好。
             adapter.installInitialBreakpoints(initialBps, paths);
             if (initialExc != null && (initialExc.caught() || initialExc.uncaught())) {
                 adapter.setExceptionBreakpoints(initialExc.caught(), initialExc.uncaught());
@@ -120,6 +127,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
+            // 初始化失败也要关闭连接，不能顺带终止用户原本就在跑的程序。
             adapter.doShutdown(meta.getMode() == DebugMode.LAUNCH);
             throw new IllegalStateException("初始化 Node Inspector 会话失败: " + e.getMessage(), e);
         }
@@ -136,6 +144,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         return breakpointRegistry.replaceBreakpoints(transport, resolvedFile, relativePath, specs);
     }
 
+    /** Node 不能单独选择仅捕获的异常，要求捕获时暂停就得监听全部异常。 */
     @Override
     public ExceptionBreakpointState setExceptionBreakpoints(boolean caught, boolean uncaught) {
         ensureActive();
@@ -186,6 +195,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         closeAndCleanup(terminateTarget, terminateTarget ? "terminated" : "disconnected", "Node 调试会话已关闭");
     }
 
+    /** 收到结束事件和用户主动断开可能同时发生，只让先到的一方清理。 */
     private void closeAndCleanup(boolean terminateTarget, String reason, String message) {
         if (!closed.compareAndSet(false, true)) {
             return;
@@ -210,6 +220,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         return pausedFrames.stream().map(CachedFrame::getInfo).toList();
     }
 
+    /** 展开对象按引用取属性，首次打开变量面板则把当前栈帧的作用域合起来。 */
     @Override
     public List<VariableInfo> variables(String frameId, String variablesReference) {
         ensurePaused();
@@ -221,17 +232,21 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
             return List.of();
         }
         Map<String, VariableInfo> merged = new LinkedHashMap<>();
+        // 普通调用里的 this 可以展开，全局对象就不把它塞进局部变量列表了。
         if (frame.getThisObjectId() != null && !"global".equals(frame.getThisClassName())) {
             merged.put("this", new VariableInfo("this", frame.getThisSummary(), frame.getThisType(),
                 frame.getThisObjectId(), true));
         }
+        // 同名变量保留最先遇到的那一个，避免外层声明把内层值盖掉。
         frame.getScopeObjectIds().forEach(oid -> fetchProperties(oid).forEach(v -> merged.putIfAbsent(v.name(), v)));
         return List.copyOf(merged.values());
     }
 
+    /** 在选中的调用位置执行赋值，避免改到另一个函数里的同名变量。 */
     @Override
     public SetVariableResult setVariable(String frameId, String scope, String name, String value) {
         ensurePaused();
+        // 变量名要拼到赋值号左边，只允许单个标识符。
         if (!NodeCdpSupport.isSafeJsIdentifier(name)) {
             return SetVariableResult.failure(name, "非法变量标识符: " + name);
         }
@@ -243,6 +258,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
             return SetVariableResult.failure(name, "当前没有可用的调用栈帧");
         }
         String cleanName = name.strip();
+        // 右边可能是整段表达式，加括号后交给当前帧计算。
         EvaluateResult res = evaluateOnCallFrame(frame.getInfo().frameId(), cleanName + " = (" + value.strip() + ")");
         if (!res.ok()) {
             return SetVariableResult.failure(cleanName, res.error());
@@ -250,6 +266,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         return SetVariableResult.success(cleanName, res.value(), res.type());
     }
 
+    /** 没有可用的暂停帧时不要退到全局求值，两处能看到的变量可能不同。 */
     @Override
     public EvaluateResult evaluate(String frameId, String expression) {
         ensurePaused();
@@ -261,10 +278,12 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
             : evaluateOnCallFrame(frame.getInfo().frameId(), expression);
     }
 
+    /** 让 Node 在指定栈帧中计算，返回对象引用以便继续展开。 */
     private EvaluateResult evaluateOnCallFrame(String callFrameId, String expression) {
         try {
             JsonNode res = transport.send("Debugger.evaluateOnCallFrame", Map.of("callFrameId", callFrameId,
                 "expression", expression, "returnByValue", false, "generatePreview", true));
+            // 命令收到了回复，表达式本身仍可能抛出异常。
             JsonNode exc = res.path("exceptionDetails");
             if (!exc.isMissingNode() && !exc.isNull()) {
                 return EvaluateResult
@@ -277,12 +296,14 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 只查对象自己拥有的属性，不沿原型链把继承成员都拉回来。 */
     private List<VariableInfo> fetchProperties(String objectId) {
         JsonNode list = transport.send("Runtime.getProperties", Map.of("objectId", objectId, "ownProperties", true,
             "accessorPropertiesOnly", false, "generatePreview", true)).path("result");
         return NodeCdpSupport.parseProperties(list);
     }
 
+    /** 没指定位置或原帧已找不到时，优先展示这次暂停的栈顶。 */
     private CachedFrame findFrame(String frameId) {
         List<CachedFrame> current = pausedFrames;
         if (current.isEmpty()) {
@@ -291,14 +312,17 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         return current.stream().filter(f -> f.getInfo().frameId().equals(frameId)).findFirst().orElse(current.get(0));
     }
 
+    /** 处理 Node 主动上报的脚本加载、执行状态和控制台输出。 */
     private void onCdpEvent(String method, JsonNode params) {
         switch (method) {
             case "Debugger.scriptParsed" -> {
+                // 后面暂停时可能只给脚本编号，先把它对应的地址记下来。
                 if (!params.path("scriptId").asString("").isEmpty() && !params.path("url").asString("").isEmpty()) {
                     scriptsById.put(params.path("scriptId").asString(), params.path("url").asString());
                 }
             }
             case "Debugger.breakpointResolved" -> breakpointRegistry.onBreakpointResolved(params, events);
+            // 暂停后可能还要请求求值，把这一步移出接收消息的线程才能继续收回包。
             case "Debugger.paused" -> submitWorker(() -> handlePaused(params));
             case "Debugger.resumed" -> {
                 pausedFrames = List.of();
@@ -318,6 +342,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
                 }
             }
             case "Runtime.executionContextDestroyed" -> {
+                // 辅助执行环境也会销毁，只有默认环境结束才按脚本退出处理。
                 if (params.path("executionContextId").asInt(-1) == defaultContextId) {
                     submitWorker(() -> closeAndCleanup(false, "exited", "Node 脚本执行完毕"));
                 }
@@ -326,6 +351,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 检查之后线程池也可能刚好关掉，这时迟到的事件可以忽略。 */
     private void submitWorker(Runnable task) {
         if (closed.get() || worker.isShutdown()) {
             return;
@@ -337,10 +363,12 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 启动时的停顿和纯日志断点可以自动继续，真正需要用户处理的暂停才显示在界面上。 */
     private void handlePaused(JsonNode params) {
         String reason = params.path("reason").asString("other");
         List<String> hitIds = new ArrayList<>();
         params.path("hitBreakpoints").forEach(n -> hitIds.add(n.asString("")));
+        // 第一次停下时也可能正好命中用户断点，有命中记录就不能自动跳过。
         boolean initialPause = awaitingInitialStartPause.getAndSet(false);
         if (!stopOnEntry && initialPause && hitIds.isEmpty()
             && ("Break on start".equals(reason) || (mode == DebugMode.LAUNCH && "other".equals(reason)))) {
@@ -350,6 +378,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         List<CachedFrame> frames =
             NodeCdpSupport.parseCallFrames(params.path("callFrames"), workspaceRoot, scriptsById);
         List<NodeBp> hitBps = breakpointRegistry.findHitBreakpoints(hitIds);
+        // 所有命中项都是日志断点时才输出后继续，不能跳过同一行的普通断点。
         if (!hitBps.isEmpty() && hitBps.stream().allMatch(bp -> bp.getSpec().hasLogMessage()) && !frames.isEmpty()) {
             String topId = frames.get(0).getInfo().frameId();
             hitBps.forEach(bp -> appendOutput("logpoint",
@@ -360,6 +389,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         pausedFrames = frames;
         lastPauseReason = reason;
         Map<String, Object> extra = Map.of();
+        // 同步异常和未处理的 Promise 拒绝都可能附带具体出错对象。
         if ("exception".equals(reason) || "promiseRejection".equals(reason)) {
             String desc = NodeCdpSupport.formatRemoteObject(params.path("data"), true);
             if (!desc.isBlank()) {
@@ -382,6 +412,7 @@ class NodeInspectorDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 断线后不能再读取旧的栈帧，也没必要让在途的命令等到超时。 */
     private void cleanupAndTerminate(String reason, Throwable error) {
         transport.failPending(error);
         pausedFrames = List.of();

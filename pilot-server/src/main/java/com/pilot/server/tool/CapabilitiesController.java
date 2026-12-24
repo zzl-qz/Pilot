@@ -75,6 +75,7 @@ public class CapabilitiesController {
         this.browserBackend = browserBackend;
     }
 
+    /** 按会话打开的目录查能力，同一台机器上的不同项目可以有不同的插件。 */
     @GetMapping("/capabilities")
     public CapabilitiesResponse capabilities(@PathVariable String id) {
         Path root = SessionLookup.workspace(sessions, agentProperties, id);
@@ -99,6 +100,7 @@ public class CapabilitiesController {
             all.addAll(factory.sessionExtras(sessionId, workspace));
         }
 
+        // 先收常驻工具再收会话工具，同名的只展示先遇到的那一个。
         List<ToolPayload> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Tool tool : all) {
@@ -106,6 +108,7 @@ public class CapabilitiesController {
                 result.add(payload(tool));
             }
         }
+        // 浏览器由单独的服务提供，普通工具表里没列出也要检查它是否可用。
         BrowserBackend browser = browserBackend == null ? null : browserBackend.getIfAvailable();
         if (browser != null && seen.add(ToolNames.BROWSER_AGENT)) {
             Availability availability = safeAvailability(browser::availability);
@@ -126,6 +129,7 @@ public class CapabilitiesController {
         for (McpServerConfig config : configured.values()) {
             boolean running = manager.running(workspace, config.name());
             List<McpToolInfo> known = manager.knownTools(workspace, config.name());
+            // 启动失败的诊断里可能带有命令行密钥，返回页面之前也要遮掉。
             String failure = manager.failure(workspace, config.name());
             String safeFailure = failure == null ? null : McpSecretRedactor.scrubDiagnosticText(failure, config);
             String safeUnsupported = config.unsupported() == null ? null
@@ -144,6 +148,7 @@ public class CapabilitiesController {
             availability.reason());
     }
 
+    /** 单个工具探测失败只影响它自己的可用状态，其他工具仍要展示。 */
     private static Availability safeAvailability(Supplier<Availability> probe) {
         try {
             Availability availability = probe.get();
@@ -161,6 +166,7 @@ public class CapabilitiesController {
         StringBuilder text = new StringBuilder();
         for (String raw : description.lines().toList()) {
             String line = raw.strip();
+            // 跳过标题和代码围栏，尽量让列表里先看到有用的说明。
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("```")) {
                 continue;
             }
@@ -172,6 +178,7 @@ public class CapabilitiesController {
                 break;
             }
         }
+        // 最后加进来的一整行可能很长，返回前再按字符数截一次。
         String value = text.toString();
         return value.length() > MAX_DESCRIPTION_CHARS ? value.substring(0, MAX_DESCRIPTION_CHARS) + "…" : value;
     }

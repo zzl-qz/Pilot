@@ -91,6 +91,7 @@ public class AcpServer implements AutoCloseable {
         }
     }
 
+    /** 从同一条输入流连续读消息，单条格式错误不影响继续接收。 */
     private void serveLoop(BufferedInputStream buffered, OutputStream out) throws IOException {
         while (!closed.get()) {
             AcpProtocol.Frame frame;
@@ -104,11 +105,13 @@ public class AcpServer implements AutoCloseable {
                 eofReached = true;
                 break;
             }
+            // 客户端用哪种方式分隔消息，回包就沿用哪一种。
             activeFraming = frame.framing();
             processFrame(frame.payload(), out);
         }
     }
 
+    /** 关闭时先通知任务停止，别让工具还在等一个不会再来的确认。 */
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
@@ -121,6 +124,7 @@ public class AcpServer implements AutoCloseable {
         promptExecutor.shutdownNow();
     }
 
+    /** 先检查消息格式，再判断是编辑器发来的请求，还是它对我们的回复。 */
     private void processFrame(byte[] payload, OutputStream out) throws IOException {
         JsonNode message;
         try {
@@ -153,12 +157,14 @@ public class AcpServer implements AutoCloseable {
         dispatchMethod(message, out);
     }
 
+    /** 有 ID 的请求需要回包，单向通知即使处理失败也不用回复。 */
     private void dispatchMethod(JsonNode message, OutputStream out) throws IOException {
         String method = message.get("method").asText();
         JsonNode id = message.get("id");
         boolean isRequest = id != null && !id.isNull();
         JsonNode params = message.get("params");
 
+        // shutdown 后仍要接收 exit，否则读消息的循环退不出来。
         if ("exit".equals(method)) {
             closed.set(true);
             return;
@@ -170,6 +176,7 @@ public class AcpServer implements AutoCloseable {
             }
             return;
         }
+        // 模型可能还要反过来问用户要权限，读消息的线程不能在这里等它跑完。
         if ("session/prompt".equals(method)) {
             if (!isRequest) {
                 logErr("Ignoring session/prompt notification without id");
@@ -180,6 +187,7 @@ public class AcpServer implements AutoCloseable {
         }
 
         try {
+            // 其余方法直接处理，再按原请求 ID 回结果。
             Object result = "shutdown".equals(method) ? handleShutdown() : methodHandler.execute(method, params);
             if (isRequest) {
                 writeSafely(out, AcpProtocol.response(id, result));
@@ -202,6 +210,7 @@ public class AcpServer implements AutoCloseable {
         }
     }
 
+    /** 先停止接单并释放会话里的终端，等客户端发 exit 才结束读循环。 */
     private Map<String, Object> handleShutdown() {
         shutdownRequested = true;
         methodHandler.cancelAllTurns();
@@ -211,6 +220,7 @@ public class AcpServer implements AutoCloseable {
         return Map.of();
     }
 
+    /** 先核实提问属于哪个会话，再交给后台跑。 */
     private void launchPromptAsync(JsonNode id, JsonNode params, OutputStream out) throws IOException {
         SessionState session;
         String promptText;
@@ -224,17 +234,20 @@ public class AcpServer implements AutoCloseable {
             writeSafely(out, AcpProtocol.errorResponse(id, e.code(), e.getMessage(), e.data()));
             return;
         }
+        // 同一会话只能有一轮在跑，拿不到取消标记说明上一轮还没结束。
         AtomicBoolean cancelled = session.beginTurn();
         if (cancelled == null) {
             writeSafely(out, AcpProtocol.errorResponse(id, AcpProtocol.ERR_INVALID_REQUEST,
                 "Session already has an active prompt: " + session.getSessionId(), null));
             return;
         }
+        // 先登记再提交任务，避免短任务已经收尾了才被记作运行中。
         CompletableFuture<Void> tracker = new CompletableFuture<>();
         activePrompts.put(session.getSessionId(), tracker);
         promptExecutor.submit(() -> runPromptTurn(id, session, promptText, rawPrompt, cancelled, out, tracker));
     }
 
+    /** 正文和工具进度随时推送，最后给提问请求回一次停止原因。 */
     private void runPromptTurn(JsonNode id, SessionState session, String promptText, JsonNode rawPrompt,
         AtomicBoolean cancelled, OutputStream out, CompletableFuture<Void> tracker) {
         try {
@@ -243,6 +256,7 @@ public class AcpServer implements AutoCloseable {
             PromptContext context = new PromptContext(session.getSessionId(), session.getWorkspace(), promptText,
                 rawPrompt, () -> cancelled.get() || closed.get(), emitter, requester);
             PromptResult result = bridge.executePrompt(context);
+            // 执行器没给出原因时，区分正常答完和用户点了停止。
             String stopReason = (result == null || result.stopReason() == null || result.stopReason().isBlank())
                 ? (cancelled.get() ? AcpSessionBridge.STOP_CANCELLED : AcpSessionBridge.STOP_END_TURN)
                 : result.stopReason();
@@ -254,12 +268,14 @@ public class AcpServer implements AutoCloseable {
             writeQuietly(out, AcpProtocol.errorResponse(id, AcpProtocol.ERR_INTERNAL,
                 "Prompt execution failed: " + e.getMessage(), null));
         } finally {
+            // 只移除自己这轮的记录，别把刚开始的下一轮一起删掉。
             session.endTurn(cancelled);
             activePrompts.remove(session.getSessionId(), tracker);
             tracker.complete(null);
         }
     }
 
+    /** 绑定当前会话，避免同时提问时把消息发到别的窗口。 */
     private UpdateEmitter createUpdateEmitter(String sessionId, OutputStream out) {
         return new UpdateEmitter() {
             @Override
@@ -267,6 +283,7 @@ public class AcpServer implements AutoCloseable {
                 sendSessionUpdate(sessionId, AcpPayloads.messageChunkUpdate(text), out);
             }
 
+            // 工具开始和结束分两次通知，编辑器靠相同的调用 ID 对上。
             @Override
             public void toolCall(String toolCallId, String title, String kind, String status,
                 Map<String, Object> rawInput) {
@@ -288,6 +305,7 @@ public class AcpServer implements AutoCloseable {
         writeQuietly(out, AcpProtocol.notification("session/update", params));
     }
 
+    /** 这次由服务端发问，读消息的线程收到回执后会唤醒这里。 */
     private PermissionDecision requestPermission(String sessionId, PermissionRequest request, OutputStream out) {
         if (closed.get() || shutdownRequested || eofReached) {
             return new PermissionDecision(false, "cancelled", true);
@@ -295,7 +313,9 @@ public class AcpServer implements AutoCloseable {
         String requestId = "acp-perm-" + serverRequestSeq.incrementAndGet();
         String key = AcpProtocol.idKey(requestId);
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        // 先登记再发送，否则客户端立即回复时会找不到等待者。
         pendingClientRequests.put(key, new PendingClientRequest(sessionId, future));
+        // 登记期间也可能已断开连接，错过了批量取消就自己清掉。
         if (closed.get() || shutdownRequested || eofReached) {
             pendingClientRequests.remove(key);
             return new PermissionDecision(false, "cancelled", true);
@@ -312,10 +332,12 @@ public class AcpServer implements AutoCloseable {
             logErr("Permission callback failed for " + sessionId + ": " + e.getMessage());
             return new PermissionDecision(false, "cancelled", true);
         } finally {
+            // 超时或中断时也要移除，迟到的回复直接忽略。
             pendingClientRequests.remove(key);
         }
     }
 
+    /** 等待中的请求只能被完成一次，重复或迟到的回执没有对应记录。 */
     private void completeClientResponse(JsonNode message) {
         String key = AcpProtocol.idKey(message.get("id"));
         PendingClientRequest pending = pendingClientRequests.remove(key);
@@ -324,6 +346,7 @@ public class AcpServer implements AutoCloseable {
         }
     }
 
+    /** 连接断开后不会再有回执，让所有正在等确认的任务马上结束等待。 */
     private void failAllPendingClientRequests(String reason) {
         List<String> keys = new ArrayList<>(pendingClientRequests.keySet());
         for (String key : keys) {
@@ -334,6 +357,7 @@ public class AcpServer implements AutoCloseable {
         }
     }
 
+    /** 只取消当前会话发起的询问，其他窗口仍然可以正常点击确认。 */
     private void cancelPendingClientRequestsForSession(String sessionId, String reason) {
         pendingClientRequests.forEach((key, pending) -> {
             if (sessionId.equals(pending.getSessionId()) && pendingClientRequests.remove(key, pending)) {
@@ -342,12 +366,14 @@ public class AcpServer implements AutoCloseable {
         });
     }
 
+    /** 客户端停止输入时，已经发来的问题可能还没答完。 */
     private void drainActivePrompts() {
         List<CompletableFuture<Void>> pending = new ArrayList<>(activePrompts.values());
         if (pending.isEmpty()) {
             return;
         }
         try {
+            // 给所有在跑的任务共用一段收尾时间，别按任务数累加超时。
             CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new)).get(EOF_DRAIN_TIMEOUT_MS,
                 TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -358,6 +384,7 @@ public class AcpServer implements AutoCloseable {
         }
     }
 
+    /** 多个会话共用同一条输出流，一整条消息写完才能换下一个线程。 */
     private void writeSafely(OutputStream out, Object payload) throws IOException {
         synchronized (writeLock) {
             AcpProtocol.writeMessage(out, mapper, payload, activeFraming);

@@ -94,11 +94,13 @@ final class JavaJdiSupport {
         }
     }
 
+    /** 用当前 JDK 开一个只在本机监听的调试端口，连接前让程序停在入口。 */
     static List<String> buildLaunchCommand(int port, String classpath, LaunchRequest req) {
         String javaBin =
             Path.of(System.getProperty("java.home"), "bin", HostOs.isWindows() ? "java.exe" : "java").toString();
         List<String> cmd = new ArrayList<>(
             List.of(javaBin, "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + port));
+        // 虚拟机参数和类路径放在主类名前面，主类名后面的才会交给 main。
         if (req.vmArgs() != null) {
             req.vmArgs().stream().filter(a -> a != null && !a.isBlank()).forEach(cmd::add);
         }
@@ -112,11 +114,13 @@ final class JavaJdiSupport {
         return cmd;
     }
 
+    /** 向当前 JDK 查找能通过网络端口连接目标 JVM 的调试器。 */
     static VirtualMachine attachVm(String host, int port, int timeoutMs, Process proc, StringBuilder stderr) {
         AttachingConnector conn = Bootstrap.virtualMachineManager().attachingConnectors().stream()
             .filter(c -> (c.name() != null && c.name().endsWith(SOCKET_ATTACH_SUFFIX))
                 || (c.transport() != null && SOCKET_ATTACH_TRANSPORT.equals(c.transport().name())))
             .findFirst().orElseThrow(() -> new IllegalStateException("当前 JDK 未提供 JDI SocketAttachingConnector"));
+        // 新进程打开端口需要时间，给每次连接单独设限，整体按请求的超时重试。
         return DebugProcessSupport.waitWithRetry("JDWP " + host + ":" + port, timeoutMs, proc, stderr, () -> {
             Map<String, Connector.Argument> args = conn.defaultArguments();
             args.get("hostname").setValue(host);
@@ -128,6 +132,7 @@ final class JavaJdiSupport {
         });
     }
 
+    /** 先复制当前的单步请求再批量删除，避免边删边遍历同一份列表。 */
     static void deleteStepRequests(VirtualMachine vm) {
         List<StepRequest> existing = List.copyOf(vm.eventRequestManager().stepRequests());
         if (!existing.isEmpty()) {
@@ -135,6 +140,7 @@ final class JavaJdiSupport {
         }
     }
 
+    /** 一次单步只停一次，进入方法时还要跳过不关心的库代码。 */
     static void createStepRequest(VirtualMachine vm, ThreadReference thread, StepKind kind) {
         int depth = switch (kind) {
             case OVER -> StepRequest.STEP_OVER;
@@ -150,6 +156,7 @@ final class JavaJdiSupport {
         req.enable();
     }
 
+    /** 线程是否暂停和它是不是本次命中断点的线程是两件事。 */
     static List<DebugThread> mapThreads(VirtualMachine vm, ThreadReference pausedThread) {
         return vm.allThreads().stream()
             .map(t -> new DebugThread(String.valueOf(t.uniqueID()), t.name(),
@@ -157,6 +164,7 @@ final class JavaJdiSupport {
             .toList();
     }
 
+    /** 没指定线程时先看当前暂停线程，手动暂停找不到它时再试主线程。 */
     static ThreadReference resolveThread(VirtualMachine vm, ThreadReference pausedThread, String threadId) {
         if (threadId != null && !threadId.isBlank()) {
             return vm.allThreads().stream().filter(t -> String.valueOf(t.uniqueID()).equals(threadId)).findFirst()
@@ -166,6 +174,7 @@ final class JavaJdiSupport {
             .findFirst().orElseGet(() -> vm.allThreads().isEmpty() ? null : vm.allThreads().get(0));
     }
 
+    /** 帧 ID 可以是线程号加帧序号，也兼容只给当前线程的帧序号。 */
     static FrameRef parseFrameRef(VirtualMachine vm, ThreadReference pausedThread, String frameId) {
         if (frameId == null || frameId.isBlank()) {
             return new FrameRef(pausedThread, 0);
@@ -176,6 +185,7 @@ final class JavaJdiSupport {
         return new FrameRef(thread != null ? thread : pausedThread, Math.max(0, idx));
     }
 
+    /** 栈帧只带包内路径，解析源码位置时还要试项目和一级子模块的源码根目录。 */
     static List<Path> discoverSourceRoots(Path root) {
         List<Path> roots = new ArrayList<>(List.of(root));
         Stream.of("src/main/java", "src/test/java", "src").map(root::resolve).filter(Files::isDirectory)
@@ -190,6 +200,7 @@ final class JavaJdiSupport {
         return List.copyOf(roots);
     }
 
+    /** 从声明的包名还原完整类名，不能直接拿工作区相对目录当包名。 */
     static SourceMeta parseJavaSourceMeta(Path file) {
         String name = file.getFileName().toString();
         String stem = name.endsWith(".java") ? name.substring(0, name.length() - 5) : name;
@@ -208,6 +219,7 @@ final class JavaJdiSupport {
         }
     }
 
+    /** 主类和内部类可以直接匹配，同一文件里的其他类还要核对包名和源文件名。 */
     static boolean matchesType(SourceMeta meta, ReferenceType ref) {
         String name = ref.name();
         if (name.equals(meta.getFqn()) || name.startsWith(meta.getFqn() + "$")) return true;
@@ -222,6 +234,7 @@ final class JavaJdiSupport {
         }
     }
 
+    /** 暂停在异常处时，尽量给出异常类型和它自带的错误说明。 */
     static String describeException(ExceptionEvent event) {
         ObjectReference exc = event.exception();
         if (exc == null) {
@@ -229,6 +242,7 @@ final class JavaJdiSupport {
         }
         String typeName = exc.referenceType().name();
         try {
+            // 直接读 detailMessage，拿不到时保留类型名，不执行目标程序里的方法。
             Field detail = exc.referenceType().fieldByName("detailMessage");
             if (detail != null && exc.getValue(detail) instanceof StringReference msg && msg.value() != null
                 && !msg.value().isBlank()) {
@@ -240,6 +254,7 @@ final class JavaJdiSupport {
         return typeName;
     }
 
+    /** 把编辑器输入的新值写回选中帧，区分局部变量和对象字段。 */
     static SetVariableResult setFrameVariable(VirtualMachine vm, ThreadReference thread, int frameIndex, String scope,
         String name, String rawValue) throws IncompatibleThreadStateException {
         if (name == null || name.isBlank()) {
@@ -252,11 +267,13 @@ final class JavaJdiSupport {
             return SetVariableResult.failure(name, "无效栈帧索引: " + frameIndex);
         }
         String cleanName = name.strip();
+        // 明确写了 this 或指定字段时，不能误改同名局部变量。
         boolean preferField =
             "this".equalsIgnoreCase(scope) || "field".equalsIgnoreCase(scope) || cleanName.startsWith("this.");
         String fieldName = cleanName.startsWith("this.") ? cleanName.substring(5) : cleanName;
         StackFrame frame = thread.frame(frameIndex);
         try {
+            // 没指定范围才按平常的名字查找顺序，先局部变量再字段。
             SetVariableResult localResult = preferField ? null : trySetLocal(vm, frame, cleanName, rawValue);
             if (localResult != null) return localResult;
             SetVariableResult fieldResult = trySetField(vm, frame, cleanName, fieldName, rawValue);
@@ -268,6 +285,7 @@ final class JavaJdiSupport {
         }
     }
 
+    /** 局部变量先按声明类型转换，再写入这一层栈帧。 */
     private static SetVariableResult trySetLocal(VirtualMachine vm, StackFrame frame, String cleanName,
         String rawValue) throws InvalidTypeException, ClassNotLoadedException {
         LocalVariable local = findLocal(frame, cleanName);
@@ -287,6 +305,7 @@ final class JavaJdiSupport {
         }
     }
 
+    /** 优先从当前对象找实例字段，找不到再看所属类的静态字段。 */
     private static SetVariableResult trySetField(VirtualMachine vm, StackFrame frame, String reportName,
         String fieldName, String rawValue) throws InvalidTypeException, ClassNotLoadedException {
         SetVariableResult instanceResult =
@@ -317,8 +336,10 @@ final class JavaJdiSupport {
         return SetVariableResult.success(reportName, JavaJdiEvaluator.formatAny(mirrored), type);
     }
 
+    /** 按目标变量的声明类型解析输入，不能把所有输入都当字符串写回去。 */
     static Value toJdiValue(VirtualMachine vm, String typeName, String rawValue) {
         String s = rawValue.strip();
+        // 不带引号的 null 表示空引用，带引号的才是字符串内容。
         if ("null".equals(s)) {
             Checks.isTrue(!PRIMITIVES.contains(typeName), "原始类型 " + typeName + " 不能赋值为 null");
             return null;
@@ -326,6 +347,7 @@ final class JavaJdiSupport {
         if (STRING_LIKE_TYPES.contains(typeName)) {
             return vm.mirrorOf(unquoteString(s));
         }
+        // 不同数字类型分别解析，超出目标类型范围时直接报错。
         return switch (typeName) {
             case "boolean" -> vm.mirrorOf(parseBooleanStrict(s));
             case "byte" -> vm.mirrorOf(Byte.parseByte(s));
@@ -339,6 +361,7 @@ final class JavaJdiSupport {
         };
     }
 
+    /** 布尔值拼错时要告诉用户，不能无声地把变量改成 false。 */
     private static boolean parseBooleanStrict(String raw) {
         String lower = raw.toLowerCase(Locale.ROOT);
         if ("true".equals(lower)) {
@@ -350,6 +373,7 @@ final class JavaJdiSupport {
         throw new IllegalArgumentException("非法 boolean 值: " + raw);
     }
 
+    /** 允许照 Java 源码的习惯在数字后面带上类型后缀。 */
     private static String stripSuffix(String s, char upperSuffix) {
         if (s.length() > 1 && Character.toUpperCase(s.charAt(s.length() - 1)) == upperSuffix) {
             return s.substring(0, s.length() - 1);
@@ -357,12 +381,14 @@ final class JavaJdiSupport {
         return s;
     }
 
+    /** 先还原转义再检查长度，例如换行符写出来有两个字符，实际只占一个 char。 */
     private static char parseChar(String s) {
         String inner = unquoteString(s);
         Checks.isTrue(inner.length() == 1, "非法 char 值: " + s);
         return inner.charAt(0);
     }
 
+    /** 成对引号包住的输入才按字符串字面量解析，普通文本按原样保留。 */
     private static String unquoteString(String s) {
         boolean doubleQuoted = s.startsWith("\"") && s.endsWith("\"");
         boolean singleQuoted = s.startsWith("'") && s.endsWith("'");
@@ -371,6 +397,7 @@ final class JavaJdiSupport {
         StringBuilder out = new StringBuilder(body.length());
         for (int i = 0; i < body.length(); i++) {
             char ch = body.charAt(i);
+            // 紧跟反斜杠的字符和它一起处理，下一轮从转义序列后面继续。
             if (ch == '\\' && i + 1 < body.length()) {
                 out.append(unescapeChar(body.charAt(++i)));
             } else {

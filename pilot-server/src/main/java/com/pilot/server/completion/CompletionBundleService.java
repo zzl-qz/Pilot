@@ -73,6 +73,7 @@ public class CompletionBundleService {
         List<ChangeService.RunFileChange> changes, int added, int removed, boolean changesTruncated,
         String changesError, List<String> nextSteps, List<BrowserEvidenceRecord> browserEvidence) {
         public CompletionBundle {
+            // 早期记录可能没写版本，按第一版解读。
             version = version <= 0 ? 1 : version;
             generatedAt = Copies.text(generatedAt);
             sessionId = Copies.text(sessionId);
@@ -86,6 +87,7 @@ public class CompletionBundleService {
             phase = Copies.text(phase);
             gap = Copies.text(gap);
             workspace = Copies.text(workspace);
+            // 文件列表和证据都留一份生成时的副本，后续变动不应改到这份凭证。
             evidence = Copies.list(evidence);
             changes = Copies.list(changes);
             changesError = Copies.text(changesError);
@@ -93,6 +95,7 @@ public class CompletionBundleService {
             browserEvidence = Copies.list(browserEvidence);
         }
 
+        /** 兼容还没收集浏览器证据时的调用，缺少的部分按空列表处理。 */
         public CompletionBundle(int version, String generatedAt, String sessionId, String taskId, String goal,
             List<String> constraints, List<TaskControlService.Acceptance> acceptance, List<String> corrections,
             String status, String mode, String phase, String gap, String workspace, ValidationSnapshot verification,
@@ -108,6 +111,7 @@ public class CompletionBundleService {
     public record VerifyReport(String status, String code, String reason, String currentCandidateHash,
         String evidenceCandidateHash, String evidenceRunId, VerificationPolicyService.PolicyReport policy,
         String note) {
+        /** 没有验证状态时按未验证处理，不能默认通过。 */
         public VerifyReport {
             status = status == null ? ValidationSnapshot.UNVERIFIED : status;
             code = Copies.text(code);
@@ -124,12 +128,14 @@ public class CompletionBundleService {
         EvaluationContext ctx = evaluate(sessionId);
         TaskControlService.TaskContract task = ctx.getTask();
         ValidationEvidence latest = ctx.getLatest();
+        // 文件差异跟着最新证据的运行 ID 走，避免把另一轮的改动算进来。
         ChangeService.RunChangeReport report = latest == null ? null : changes(latest.runId());
         List<ChangeService.RunFileChange> changes = report == null ? List.of() : report.files();
         List<String> nextSteps = nextSteps(task, ctx.getVerification(), ctx.getPolicy());
         List<BrowserEvidenceRecord> browserRecords =
             browserEvidence == null ? List.of() : browserEvidence.list(sessionId, "", MAX_BROWSER_EVIDENCE);
 
+        // 没建任务的会话也能导出，目标和验收项留空，已有证据照常展示。
         return new CompletionBundle(BUNDLE_VERSION, Instant.now().toString(), sessionId,
             task == null ? "" : task.taskId(), task == null ? "" : task.originalGoal(),
             task == null ? List.of() : task.constraints(), task == null ? List.of() : task.acceptance(),
@@ -171,6 +177,7 @@ public class CompletionBundleService {
         return new EvaluationContext(workspace, task, evidence, latest, policy, verification);
     }
 
+    /** 没有策略服务时仍能核对已有证据，策略部分标明未配置。 */
     private VerificationPolicyService.PolicyReport currentPolicy(Path workspace, List<String> files,
         List<String> checks) {
         VerificationPolicyService.PolicyReport report =
@@ -185,17 +192,20 @@ public class CompletionBundleService {
         if (!snapshot.verified()) {
             return snapshot;
         }
+        // 文件和证据能对得上，还要看项目要求的检查有没有跑全。
         if (!policy.passed()) {
             String reason = policy.error().isBlank() ? "缺少策略要求的检查：" + String.join("、", policy.missing())
                 : "验证策略错误：" + policy.error();
             return ValidationSnapshot.unverified(reason, ValidationReason.FAILED, snapshot.candidateHash());
         }
+        // 任务本身记了验证失败时，不能只凭旧证据给出通过结论。
         if (task != null && TaskControlStatus.VERIFICATION_FAILED.is(task.status())) {
             return ValidationSnapshot.unverified("任务验证未通过", ValidationReason.FAILED, snapshot.candidateHash());
         }
         return snapshot;
     }
 
+    /** 先列任务留下的问题，再补策略和验证还差什么。重复的提醒只留第一条。 */
     private static List<String> nextSteps(TaskControlService.TaskContract task, ValidationSnapshot verification,
         VerificationPolicyService.PolicyReport policy) {
         Set<String> steps = new LinkedHashSet<>();
@@ -212,6 +222,7 @@ public class CompletionBundleService {
         return List.copyOf(new ArrayList<>(steps));
     }
 
+    /** 交接时既要保留明确没做完的事，也要带上还没查清的疑问。 */
     private static void appendExecutionNextSteps(TaskControlService.TaskContract task, Set<String> steps) {
         if (task == null || task.execution() == null) return;
         if (task.execution().gap() != null && !task.execution().gap().isBlank()) {
@@ -222,6 +233,7 @@ public class CompletionBundleService {
         }
     }
 
+    /** 少跑了检查就补跑，策略文件有问题则得先修文件。 */
     private static void appendPolicyNextSteps(VerificationPolicyService.PolicyReport policy, Set<String> steps) {
         if (!policy.configured() || policy.passed()) return;
         if (!policy.missing().isEmpty()) {
@@ -230,6 +242,7 @@ public class CompletionBundleService {
         if (!policy.error().isBlank()) steps.add("修复验证策略文件：" + policy.error());
     }
 
+    /** 找不到最近的验证记录时，用任务里记过的目标文件来判断适用哪些检查。 */
     private static List<String> fallbackFiles(TaskControlService.TaskContract task) {
         if (task == null || task.execution() == null) {
             return List.of();
@@ -238,6 +251,7 @@ public class CompletionBundleService {
             .filter(target -> target != null && !target.isBlank()).distinct().toList();
     }
 
+    /** 旧运行的改动快照可能已被清理，读不到时其余凭证仍可导出。 */
     private ChangeService.RunChangeReport changes(String runId) {
         if (runId == null || runId.isBlank()) {
             return null;

@@ -81,13 +81,16 @@ public class SubagentService {
         this(sessions, conversations, store, toolFactory, worktrees == null ? null : worktrees.getIfAvailable());
     }
 
+    /** 启动、等待和结束子任务都查同一份运行记录，控制台才看得到最新进度。 */
     public SubagentService(SessionService sessions, ConversationRepository conversations, JdbcSubagentStore store,
         WorkspaceToolFactory toolFactory, GitWorktrees worktrees) {
         JdbcSubagentStore checkedStore = Checks.isNotNull(store, "store 不能为空");
         WorkspaceToolFactory checkedTools = Checks.isNotNull(toolFactory, "toolFactory 不能为空");
+        // 先备好共用的运行记录和工作树管理，任务执行和结束清理都要用到。
         this.registry = new SubagentServiceRegistry(checkedStore, this.liveAgents);
         this.hooks = new SubagentServiceHooks(checkedTools, () -> this.hooksLoader, () -> this.hookExecutionOverride);
         this.worktrees = new SubagentServiceWorktrees(sessions, checkedStore, checkedTools, this.registry, worktrees);
+        // 消息板可能稍后才注入，各处使用时再取当前实例。
         SubagentServiceSettlement settlement =
             new SubagentServiceSettlement(checkedStore, this.registry, this.worktrees, this.hooks, this::swarmBoard);
         this.runtimeBuilder =
@@ -105,6 +108,7 @@ public class SubagentService {
         this.worktrees.setWorktrees(worktrees);
     }
 
+    /** 消息板启用后，谁被点名就给谁正在运行的任务捎一条提醒。 */
     @Autowired(required = false)
     public void setSwarmBoard(SwarmBoardService swarmBoard) {
         this.swarmBoard = swarmBoard;
@@ -163,6 +167,7 @@ public class SubagentService {
         return registry.notifySwarmMentions(rootSessionId, sender, mentions, content);
     }
 
+    /** 应用退出时先停子任务，再关掉为验收临时创建的服务管理器。 */
     @PreDestroy
     void shutdown() {
         registry.shutdown();
@@ -232,6 +237,7 @@ public class SubagentService {
         return mergeWorktree(parentSessionId, agentId, allowConflicts, deleteBranch, parentRunId, null, null);
     }
 
+    /** 工具合入时额外带上看过的版本和父任务信息，避免把新变化直接合进去。 */
     MergeResult mergeWorktree(String parentSessionId, String agentId, boolean allowConflicts, boolean deleteBranch,
         String parentRunId, String expectedRevision, RunContext ctx) {
         return worktrees.mergeWorktree(parentSessionId, agentId, allowConflicts, deleteBranch, parentRunId,
@@ -292,6 +298,7 @@ public class SubagentService {
             this(depth, maxDepth, parentNotifier, rootSessionId, writesAllowed, swarmActive, SubagentE2eSupport.NONE);
         }
 
+        /** 根任务从第零层算起，外部指定的深度上限也不能超过系统限制。 */
         public Nesting {
             depth = Math.max(0, depth);
             maxDepth = maxDepth <= 0 ? MAX_SUBAGENT_DEPTH : Math.min(maxDepth, MAX_SUBAGENT_DEPTH);
@@ -314,6 +321,7 @@ public class SubagentService {
             return new Nesting(depth, maxDepth, parentNotifier, rootSessionId, writesAllowed, swarmActive, support);
         }
 
+        /** 再往下派活只增加一级深度，仍沿用根会话的消息板和写入审批。 */
         public Nesting child(Consumer<String> childParentNotifier, String fallbackRootSessionId) {
             String effectiveRoot = rootSessionId.isEmpty() ? fallbackRootSessionId : rootSessionId;
             return new Nesting(depth + 1, maxDepth, childParentNotifier, effectiveRoot, writesAllowed, swarmActive,
@@ -344,6 +352,7 @@ public class SubagentService {
         public RunContext {
             // 缺省构造总是发生在父运行线程上；嵌套上下文会显式续传父运行线程
             parentWorkerThread = parentWorkerThread == null ? Thread.currentThread() : parentWorkerThread;
+            // 把父任务交来的目录和模型表复制一份，后面并发使用时互不影响。
             extraRoots = Copies.list(extraRoots);
             alternateModels = Copies.map(alternateModels);
             childRoute = childRoute == null ? () -> "" : childRoute;
@@ -447,6 +456,7 @@ public class SubagentService {
         boolean background, boolean live, boolean hasUnmergedWorktree, String createdAt, String updatedAt,
         String finishedAt, List<String> ownedPaths, List<PendingSubagentApproval> pendingApprovals,
         int pendingApprovalCount, String currentStep) {
+        /** 待审批数从这次返回的列表算，避免界面上的数字和实际条目对不上。 */
         public SubagentSummary {
             pendingApprovals = Copies.list(pendingApprovals);
             pendingApprovalCount = pendingApprovals.size();

@@ -54,7 +54,9 @@ class SubagentServiceHooks {
         this.hookTrustStore = hookTrustStore;
     }
 
+    /** 开工前把实际目录和负责的文件告诉钩子，让它能分清新任务和续跑。 */
     Hooks.Result fireStartHook(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
+        // 分了独立工作树就用它的路径，父目录里的代码可能与这里不同。
         String effectiveWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
         Map<String, Object> payload = buildPayload(ctx, plan, effectiveWorkspace);
         payload.put("resuming", plan.resuming());
@@ -65,6 +67,7 @@ class SubagentServiceHooks {
         if (plan.worktreePath() != null) {
             payload.put("worktree_path", plan.worktreePath().toString());
         }
+        // 只在分派了写入范围时传路径，避免把未指定误解成没有文件可改。
         if (!plan.ownedPaths().isEmpty()) {
             payload.put("owned_paths", List.copyOf(plan.ownedPaths()));
         }
@@ -76,6 +79,7 @@ class SubagentServiceHooks {
         }
     }
 
+    /** 正常结束、取消和异常处理都有机会走到这里，同一轮停止钩子只触发一次。 */
     void fireStopHook(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
         StopHookSummary summary) {
         if (!live.stopHookFired.compareAndSet(false, true)) {
@@ -101,9 +105,11 @@ class SubagentServiceHooks {
         }
     }
 
+    /** 统一给开始和结束钩子携带父子会话、运行编号和实际工作目录。 */
     private Map<String, Object> buildPayload(RunContext ctx, ExecutionPlan plan, String workspace) {
         String agentType = !plan.role().isBlank() ? plan.role() : plan.mode();
         Map<String, Object> payload = new LinkedHashMap<>();
+        // 旧脚本读 session_id 时仍拿到父会话，子会话另有自己的字段。
         payload.put("session_id", ctx.parentSessionId());
         payload.put("parent_session_id", ctx.parentSessionId());
         payload.put("child_session_id", plan.childSessionId());
@@ -121,8 +127,10 @@ class SubagentServiceHooks {
         return payload;
     }
 
+    /** 有父任务的执行环境就复用它的钩子配置，独立运行时再从工作区加载。 */
     private Hooks.Result fireHook(RunContext ctx, RunSession runSession, Hooks.Event event, String target,
         Map<String, Object> payload, boolean nonInteractive) {
+        // 钩子的进度也发到父会话，发送失败不妨碍钩子本身执行。
         Consumer<SessionEvent> hookEvents = hookEvent -> {
             try {
                 emit(runSession, ctx.events(), hookEvent);
@@ -137,6 +145,7 @@ class SubagentServiceHooks {
             }
             return parentLoop.fireLifecycleHook(event, target, payload, hookEvents, nonInteractive);
         }
+        // 没有父循环可借用时，自己准备权限检查、审批和执行环境。
         Path workspacePath = toolFactory.resolve(ctx.workspace());
         Function<Path, Hooks> loader = hooksLoaderProvider.get();
         Hooks hooks = loader == null ? null : loader.apply(workspacePath);
@@ -148,10 +157,12 @@ class SubagentServiceHooks {
         ExecutionBackends.Selection execution = override != null ? override : toolFactory.executionSelection();
         ToolExecutor executor = new ToolExecutor(new ToolRegistry(), ctx.permissionGate(), broker).withHooks(hooks)
             .withHookExecution(execution).withHookTrustStore(hookTrustStore);
+        // 停止钩子要在父任务取消后也能执行，此时不再等用户交互。
         Supplier<String> guard = nonInteractive ? () -> "" : () -> ctx.parentCancelled().getAsBoolean() ? "父运行已取消" : "";
         return executor.runLifecycleHook(event, target, payload, hookEvents, guard, nonInteractive);
     }
 
+    /** 优先用角色名匹配钩子，临时派出的任务没有角色时改用显示名或读写模式。 */
     private static String hookTarget(ExecutionPlan plan) {
         if (!plan.role().isBlank()) {
             return plan.role();

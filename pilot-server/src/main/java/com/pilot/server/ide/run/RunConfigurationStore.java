@@ -77,6 +77,7 @@ public class RunConfigurationStore {
         }
         Set<String> hiddenIds = Set.copyOf(stored.hiddenIds());
         Map<String, RunConfiguration> merged = new LinkedHashMap<>();
+        // 有自定义内容时替换原位置的配置，单独新建的再追加到后面。
         for (RunConfiguration auto : autoList) {
             if (customById.containsKey(auto.id())) {
                 merged.put(auto.id(), customById.get(auto.id()));
@@ -104,6 +105,7 @@ public class RunConfigurationStore {
         Checks.isNotNull(config, "运行配置不能为空");
         RunConfiguration custom = config.withAutoDetected(false);
         Path file = resolveStoreFile(workspace);
+        // 同一工作区的读取和写回要一起加锁，否则两个窗口保存时可能互相覆盖。
         synchronized (lockFor(workspace)) {
             StoredState current = readStateStrict(file);
             Map<String, RunConfiguration> nextConfigs = new LinkedHashMap<>();
@@ -111,6 +113,7 @@ public class RunConfigurationStore {
                 nextConfigs.put(existing.id(), existing.withAutoDetected(false));
             }
             nextConfigs.put(custom.id(), custom);
+            // 重新保存意味着用户想继续使用这个入口，顺便撤销之前的隐藏记录。
             List<String> nextHidden =
                 current.hiddenIds().stream().filter(hidden -> !hidden.equals(custom.id())).toList();
             writeStateAtomically(file, new StoredState(SCHEMA_VERSION, List.copyOf(nextConfigs.values()), nextHidden));
@@ -132,6 +135,7 @@ public class RunConfigurationStore {
             StoredState current = readStateStrict(file);
             boolean existedCustom = current.configs().stream().anyMatch(item -> targetId.equals(item.id()));
             LinkedHashSet<String> hidden = new LinkedHashSet<>(current.hiddenIds());
+            // 覆盖过自动配置时，默认只撤销用户的修改，要求隐藏时才连原项一起藏掉。
             if (existedCustom) {
                 List<RunConfiguration> remaining =
                     current.configs().stream().filter(item -> !targetId.equals(item.id())).toList();
@@ -145,6 +149,7 @@ public class RunConfigurationStore {
                 log.info("已删除自定义运行配置 id={}, resetToAuto={}", targetId, isAuto);
                 return isAuto ? DeleteAction.RESET_TO_AUTO : DeleteAction.DELETED;
             }
+            // 纯自动项下次扫描还会出现，得把它的 ID 记进隐藏列表。
             if (!isAuto || hidden.contains(targetId)) return DeleteAction.NOT_FOUND;
             hidden.add(targetId);
             writeStateAtomically(file, new StoredState(SCHEMA_VERSION, current.configs(), List.copyOf(hidden)));
@@ -162,6 +167,7 @@ public class RunConfigurationStore {
         log.info("已重置工作区运行配置存储（{}）", STORE_RELATIVE_PATH);
     }
 
+    /** 配置里会存启动命令和环境变量，目录和文件本身都不能指向外部链接。 */
     Path resolveStoreFile(Path workspace) {
         PathValidator validator = new PathValidator(workspace);
         Path pilotDir = validator.resolve(".pilot");
@@ -175,11 +181,13 @@ public class RunConfigurationStore {
         return file;
     }
 
+    /** 同一个工作区共用一把锁，不同项目可以各自保存。 */
     private Object lockFor(Path workspace) {
         Path root = new PathValidator(workspace).root();
         return workspaceLocks.computeIfAbsent(root, key -> new Object());
     }
 
+    /** 修改前读不懂旧文件时直接停止，不能当作空配置再覆盖回去。 */
     private StoredState readStateStrict(Path file) {
         if (!Files.exists(file)) {
             return StoredState.EMPTY;
@@ -192,6 +200,7 @@ public class RunConfigurationStore {
         }
     }
 
+    /** 空文件按尚未配置处理，已有内容则先限制大小再解析。 */
     private StoredState readStateFile(Path file) throws IOException {
         Checks.isTrue(!Files.isSymbolicLink(file) && Files.isRegularFile(file), () -> new IOException("运行配置文件不是常规文件"));
         long size = Files.size(file);
@@ -203,6 +212,7 @@ public class RunConfigurationStore {
         return parsed == null ? StoredState.EMPTY : parsed;
     }
 
+    /** 写入前再检查一遍文件和目录，随后把整份配置一次换上。 */
     private void writeStateAtomically(Path file, StoredState state) {
         try {
             Path parent = Checks.isNotNull(file.getParent(), () -> new IOException("缺少存储父目录"));

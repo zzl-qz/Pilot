@@ -124,6 +124,7 @@ public class IdeIntelligenceService implements AutoCloseable {
             .thenComparing(item -> "file".equals(item.type()) ? 0 : 1).thenComparingInt(item -> item.name().length())
             .thenComparing(SearchItem::path, String.CASE_INSENSITIVE_ORDER).thenComparingInt(SearchItem::line));
 
+        // 结果页没装下，或者前面的扫描没扫完，都要告诉用户列表不完整。
         int total = matches.size();
         boolean truncated = total > effectiveLimit || snapshot.truncated();
         List<SearchItem> paged =
@@ -195,6 +196,7 @@ public class IdeIntelligenceService implements AutoCloseable {
             return new NavigationResponse(nav.getSymbol(), "lsp", lspHits,
                 lspHits.size() >= IdeIntelligenceIndexNavigator.MAX_NAV_RESULTS);
         }
+        // 退到纯文本查找时，单个字母容易命中过多无关代码。
         if (nav.getSymbol().length() < 2 || !SourceLexHelper.isValidIdentifier(nav.getSymbol())) {
             return new NavigationResponse(nav.getSymbol(), "index", List.of(), false);
         }
@@ -212,6 +214,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         List<DiagnosticItem> items = new ArrayList<>(result.entries().size());
         int errors = 0;
         int warnings = 0;
+        // 按界面统一的严重程度计数，避免检查器对同类问题用了不同名字。
         for (LocalCodeChecker.DiagnosticEntry entry : result.entries()) {
             String severity = mapSeverity(entry.severity());
             if ("error".equals(severity)) {
@@ -223,6 +226,7 @@ public class IdeIntelligenceService implements AutoCloseable {
                 entry.column() > 0 ? entry.column() : 1, severity, extractDiagnosticCode(entry.message()),
                 entry.message(), result.checker()));
         }
+        // 没有报错也可能是检查器没装或执行超时，要把这些状态一并返回。
         return new DiagnosticsResponse(List.copyOf(items), errors, warnings, result.checker(), result.available(),
             result.timedOut(), result.durationMs(), result.rawSummary());
     }
@@ -251,6 +255,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         return symbolCache.listWorkspaceFiles(validator);
     }
 
+    /** 每一层目录都要查，子项目也可能有自己的 .pilot 数据。 */
     static void rejectProtectedPilotPath(Path root, Path target) {
         Checks.isTrue(target.startsWith(root), () -> new WorkspaceViolationException("路径超出工作区范围"));
         Path relative = root.relativize(target);
@@ -260,6 +265,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         }
     }
 
+    /** 各检查器把诊断编号写在消息里的不同位置，提取不到就保留原消息。 */
     static String extractDiagnosticCode(String message) {
         if (message == null || message.isBlank()) {
             return "";
@@ -274,6 +280,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         return "";
     }
 
+    /** 文件命中后跳到用户在查询里附带的行列。 */
     private static void appendFileMatch(boolean includeFiles, String query, FileEntry file, int jumpLine, int jumpCol,
         List<SearchItem> matches) {
         if (!includeFiles) return;
@@ -283,6 +290,7 @@ public class IdeIntelligenceService implements AutoCloseable {
             file.parentDir(), "", fileScore));
     }
 
+    /** 符号有自己的定义位置，不能套用文件搜索指定的跳转行。 */
     private static void appendSymbolMatches(boolean includeSymbols, String query, FileEntry file,
         List<SearchItem> matches) {
         if (!includeSymbols) return;
@@ -294,6 +302,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         }
     }
 
+    /** 没指定路径或直接选了工作区根目录，都按全项目检查。 */
     private static String resolveDiagnosticTargetPath(PathValidator validator, String relativePath) {
         if (relativePath == null || relativePath.isBlank()) return null;
         Path resolved = validator.resolve(normalizeIncomingPath(relativePath));
@@ -302,6 +311,7 @@ public class IdeIntelligenceService implements AutoCloseable {
         return ".".equals(normalized) ? null : normalized;
     }
 
+    /** 跳转前确认文件仍然存在，防止沿着已经过期的索引去读目录。 */
     private static Path resolveReadableFile(PathValidator validator, String relativePath) {
         Checks.isNotBlank(relativePath, "缺少文件路径参数 path");
         Path resolved = validator.resolve(normalizeIncomingPath(relativePath));

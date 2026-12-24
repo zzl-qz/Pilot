@@ -73,6 +73,7 @@ class WorkspaceToolResources implements AutoCloseable {
         registryCache.clear();
     }
 
+    /** 搜索设置变了，旧工具表里还握着旧的搜索工具，需要一起更新。 */
     void setWebSearchSettings(WebSearchSettings settings) {
         this.webSearchSettings = settings;
         this.sharedSearchTool = settings == null ? null : new WebSearchTool(settings::httpClient, mapper,
@@ -99,6 +100,7 @@ class WorkspaceToolResources implements AutoCloseable {
         }
     }
 
+    /** 有运行时设置就用共享的搜索工具，否则按启动配置创建。 */
     WebSearchTool searchTool() {
         WebSearchTool shared = sharedSearchTool;
         if (shared != null) {
@@ -128,6 +130,7 @@ class WorkspaceToolResources implements AutoCloseable {
         lspPool.releaseTransientManager(lsp);
     }
 
+    /** 同一目录复用上一次的诊断状态，打开太多项目时逐出旧记录。 */
     InlineCodeDiagnostics.SharedState inlineDiagnosticStateFor(Path root) {
         synchronized (codeIndexes) {
             InlineCodeDiagnostics.SharedState state = inlineDiagnosticStates.computeIfAbsent(workspaceCacheKey(root),
@@ -139,6 +142,7 @@ class WorkspaceToolResources implements AutoCloseable {
         }
     }
 
+    /** 长期打开的项目共用索引，临时工作树用自己的索引。 */
     CodeIndex codeIndexFor(Path root, boolean cacheWorkspaceResources) {
         if (!cacheWorkspaceResources) {
             return new CodeIndex(root);
@@ -149,6 +153,7 @@ class WorkspaceToolResources implements AutoCloseable {
             index = codeIndexes.computeIfAbsent(workspaceCacheKey(root), ignored -> new CodeIndex(root));
             evicted = codeIndexes.size() > CACHE_LIMIT ? codeIndexes.pollFirstEntry().getValue() : null;
         }
+        // 锁里只做查找和替换，耗时的关闭操作放到锁外。
         if (evicted != null) {
             evicted.close();
         }
@@ -165,6 +170,7 @@ class WorkspaceToolResources implements AutoCloseable {
         }
     }
 
+    /** 共享的语言服务池由外部管理，这里只关自己创建的池和索引。 */
     @Override
     public void close() {
         webClient.close();
@@ -181,6 +187,7 @@ class WorkspaceToolResources implements AutoCloseable {
         log.debug("已释放工作区工具资源：closedIndexes={}, ownsLspPool={}", toClose.size(), ownsLspPool);
     }
 
+    /** 明确选了本地搜索，或者自动选择却没配其他服务时，才需要启动本地进程。 */
     private WebSearchConfig ensureLocalSearchIfNeeded(WebSearchConfig config) {
         if (config == null || localSearchRuntime == null) return config;
         boolean needsLocal = config.provider() == WebSearchProvider.SEARXNG

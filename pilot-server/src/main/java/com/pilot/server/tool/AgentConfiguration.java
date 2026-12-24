@@ -20,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 @EnableConfigurationProperties(WebSearchProperties.class)
 public class AgentConfiguration {
 
+    /** 后台命令的记录放在应用数据目录，切换项目时仍由同一个管理器查找。 */
     @Bean(destroyMethod = "close")
     CommandTaskManager commandTaskManager(PilotDataDir data, ObjectMapper mapper) {
         Checks.isNotNull(data, "data 不能为空");

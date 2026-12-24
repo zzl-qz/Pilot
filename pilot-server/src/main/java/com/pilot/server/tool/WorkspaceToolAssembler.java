@@ -89,6 +89,7 @@ class WorkspaceToolAssembler {
         LocalCodeChecker code = LocalCodeChecker.installed(root);
         LspManager lsp = cacheWorkspaceResources ? resources.lspManagerFor(validator.root())
             : resources.createTransientLspManager(validator.root());
+        // 临时目录单独启动的语言服务，跟这份工具表一起释放。
         if (!cacheWorkspaceResources && lsp != null) {
             registry.onClose(() -> resources.releaseTransientLspManager(lsp));
         }
@@ -101,6 +102,7 @@ class WorkspaceToolAssembler {
         registry.register(resources.searchTool());
         registry.register(resources.fetchTool());
         CoreWorkspaceTools.registerWriteTools(registry, validator, snapshots, reads, inlineDiagnostics);
+        // 有了存放记忆的目录才提供读写记忆的工具。
         if (dataDir != null) {
             MemoryStore memoryStore = new MemoryStore(dataDir.file("memory"));
             registry.register(new RememberTool(memoryStore, root));
@@ -120,6 +122,7 @@ class WorkspaceToolAssembler {
             resources.codeIndexFor(validator.root(), cacheWorkspaceResources), reads, lsp);
         registry.register(new LspTool(validator, lsp));
         CoreWorkspaceTools.registerGitTools(registry, validator);
+        // 只有能把问题送到用户那边，才允许模型停下来提问。
         if (questions != null) {
             registry.register(new AskUserTool(questions, sessionId));
         }
@@ -137,6 +140,7 @@ class WorkspaceToolAssembler {
             validator = validator.withWriteGuard(writeGuard);
         }
 
+        // 隔离工作树的改动不要写进主工作区的撤销记录。
         SnapshotSink writeSnapshots = isolatedSnapshots ? SnapshotSink.none() : snapshots;
         ToolRegistry registry = new ToolRegistry();
         ReadTracker reads = new ReadTracker();
@@ -164,11 +168,13 @@ class WorkspaceToolAssembler {
             registerScopedWriteTools(registry, validator, view, writeSnapshots, reads, code, isolatedSnapshots);
         }
 
+        // 已登记的编辑工具里还有等用户启用的，不能在这一步全部打开。
         registry.enable(registry.tools().stream().map(Tool::name)
             .filter(name -> !CoreToolExposure.isEditTool(name) || !registry.isDeferred(name)).toList());
         return registry;
     }
 
+    /** 逐项核对允许使用的工具，能列目录不代表也能读 Git 历史或上网。 */
     private void registerScopedReadTools(ToolRegistry registry, PathValidator validator, AgentScope view,
         boolean cacheWorkspaceResources) {
         if (view.allowsTool(ToolNames.LIST_DIR)) {
@@ -180,6 +186,7 @@ class WorkspaceToolAssembler {
         if (view.allowsTool(ToolNames.SEARCH_TEXT)) {
             registry.register(new SearchTool(validator));
         }
+        // 只借用已经启动的语言服务，临时工作树不借用主目录的进程。
         LspManager scopedLsp =
             (view.allowsTool(CodeSymbolTool.NAME) || view.allowsTool(ImpactRadiusTool.NAME)) && cacheWorkspaceResources
                 ? resources.existingLspManagerFor(validator.root()) : null;
@@ -190,6 +197,7 @@ class WorkspaceToolAssembler {
             registry.register(new ImpactRadiusTool(validator,
                 resources.codeIndexFor(validator.root(), cacheWorkspaceResources), scopedLsp));
         }
+        // Git 可以读到文件历史，所以除了看工具名，还要把允许的范围交给它。
         if (view.allowsTool(GitStatusTool.NAME)) {
             registry.register(new GitStatusTool(validator, view));
         }
@@ -207,6 +215,7 @@ class WorkspaceToolAssembler {
         }
     }
 
+    /** 在允许写入的前提下，进一步选择这个角色能用的编辑方式。 */
     private void registerScopedWriteTools(ToolRegistry registry, PathValidator validator, AgentScope view,
         SnapshotSink writeSnapshots, ReadTracker reads, LocalCodeChecker code, boolean isolatedSnapshots) {
         // 独立临时 worktree 绝不污染工厂级缓存；共享工作区子代理仅复用已有热 LSP，不新建空实例
@@ -227,6 +236,7 @@ class WorkspaceToolAssembler {
             if (!view.allowsTool(tool.name())) {
                 continue;
             }
+            // 角色明确点名要用的工具可以直接启用，其余沿用会话的延迟启用规则。
             if (CoreToolExposure.isSessionDeferred(tool.name(), editMode)
                 && !view.allowTools().contains(tool.name())) {
                 registry.registerDeferred(tool);

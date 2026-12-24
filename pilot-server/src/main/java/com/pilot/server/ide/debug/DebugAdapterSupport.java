@@ -48,6 +48,7 @@ final class DebugAdapterSupport {
         return dir;
     }
 
+    /** 类路径可能包含多个目录，按本机分隔符拆开后逐项核对工作区范围。 */
     static String resolveValidatedClasspath(PathValidator validator, String rawClasspath) {
         if (rawClasspath == null || rawClasspath.isBlank()) {
             return validator.root().toString();
@@ -62,6 +63,7 @@ final class DebugAdapterSupport {
         return entries.isEmpty() ? validator.root().toString() : String.join(File.pathSeparator, entries);
     }
 
+    /** 启动进程前一次查完所有断点路径，同时保留调试器和编辑器各自需要的写法。 */
     static Map<Path, String> validateBreakpointPaths(PathValidator validator,
         Map<String, List<BreakpointSpec>> initialBreakpoints) {
         if (initialBreakpoints == null || initialBreakpoints.isEmpty()) {
@@ -75,6 +77,7 @@ final class DebugAdapterSupport {
         return map;
     }
 
+    /** 按文件归拢断点，调试器设置断点时会整组替换这个文件的记录。 */
     static Map<String, List<BreakpointSpec>> groupAndValidateBreakpoints(PathValidator validator,
         List<BreakpointSpec> raw) {
         if (raw == null || raw.isEmpty()) {
@@ -85,6 +88,7 @@ final class DebugAdapterSupport {
             if (spec == null || !spec.hasPath()) {
                 continue;
             }
+            // 先解析路径再分组，避免同一文件的几种写法把断点分成多组。
             Path resolved = validator.resolve(spec.path().strip());
             String rel = validator.display(resolved);
             grouped.computeIfAbsent(rel, k -> new ArrayList<>()).add(spec);
@@ -92,6 +96,7 @@ final class DebugAdapterSupport {
         return grouped;
     }
 
+    /** 首选已经分开的可执行文件和参数，收到整行命令时才交给系统命令行。 */
     static List<String> resolveDapCommand(LaunchDebugRequest req) {
         List<String> explicit = cleanCommandTokens(req.dapCommand());
         if (!explicit.isEmpty()) return explicit;
@@ -114,6 +119,7 @@ final class DebugAdapterSupport {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < template.length(); i++) {
             char ch = template.charAt(i);
+            // 转义过的大括号只显示原字符，不把里面的文字当表达式。
             if (isEscapedBrace(template, i)) {
                 out.append(template.charAt(++i));
                 continue;
@@ -123,6 +129,7 @@ final class DebugAdapterSupport {
                 out.append(ch);
                 continue;
             }
+            // 单个表达式算不出来就在原位显示原因，后面的日志仍然可以用。
             EvaluateResult res = evaluator.apply(template.substring(i + 1, end).strip());
             out.append(res.ok() ? unquoteText(res.value()) : "<error: " + res.error() + ">");
             i = end;
@@ -136,10 +143,12 @@ final class DebugAdapterSupport {
         return next == '{' || next == '}';
     }
 
+    /** 找日志表达式的右括号，字符串里的右括号不能提前结束表达式。 */
     private static int findClosingBrace(String text, int start) {
         char quote = 0;
         for (int i = start; i < text.length(); i++) {
             char ch = text.charAt(i);
+            // 跳过被转义的字符，防止把转义引号当成字符串结尾。
             if (quote != 0 && ch == '\\') {
                 i++;
                 continue;
@@ -158,6 +167,7 @@ final class DebugAdapterSupport {
         return -1;
     }
 
+    /** 求值返回的字符串可能自带双引号，嵌到日志里时去掉外面这一对。 */
     private static String unquoteText(String value) {
         if (value != null && value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
             return value.substring(1, value.length() - 1);
@@ -176,6 +186,7 @@ final class DebugAdapterSupport {
             this.capacity = Math.max(MIN_CONSOLE_CAPACITY, capacity);
         }
 
+        /** 每条输出都带递增序号，超过容量后只留最近一段。 */
         synchronized ConsoleEntry append(String stream, String text) {
             ConsoleEntry entry = new ConsoleEntry(sequence.incrementAndGet(), System.currentTimeMillis(),
                 stream == null ? "stdout" : stream, text == null ? "" : text);
@@ -215,6 +226,7 @@ final class DebugAdapterSupport {
             }
         }
 
+        /** 同一个事件只分配一次序号，某个订阅者出错不影响其他订阅者。 */
         DebugEvent emit(String type, String reason, String threadId, StackFrameInfo location,
             Map<String, Object> payload) {
             DebugEvent event = new DebugEvent(sequence.incrementAndGet(), type, System.currentTimeMillis(), debugId,

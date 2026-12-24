@@ -71,6 +71,7 @@ public class RunConfigurationService {
     public DeleteResult delete(String sessionId, String configId, boolean hide) {
         Path workspace = requireWorkspace(sessionId);
         String trimmedId = Checks.isNotBlank(configId, () -> badRequest("configId 不能为空"));
+        // 手写配置可能覆盖了自动发现的同名项，先重扫才知道删除后是否要恢复它。
         List<RunConfiguration> detected = detector.detect(workspace);
         RunConfigurationStore.DeleteAction action;
         try {
@@ -92,10 +93,12 @@ public class RunConfigurationService {
         PathValidator validator = new PathValidator(workspace);
         String mode = RunLaunchPlanner.normalizeMode(request == null ? null : request.mode());
         Integer requestedPort = RunLaunchPlanner.validateOptionalPort(request == null ? null : request.debugPort());
+        // 按界面上合并后的列表找配置，不能绕过用户保存的覆盖项。
         Map<String, RunConfiguration> byId = indexById(loadMergedConfigs(workspace));
         RunConfiguration target = Checks.isNotNull(byId.get(Copies.trimmed(configId)),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到运行配置：" + configId));
 
+        // 单个任务可以直接启动，组合里的多个任务要先一起检查。
         if (!target.isCompound()) {
             RunLaunchPlanner.PreparedLaunch prepared =
                 planner.prepare(target, mode, requestedPort, validator, null, tracker::activeDebugPorts);
@@ -126,6 +129,7 @@ public class RunConfigurationService {
         RunLaunchPlanner.prepareEnvironment(environment, customEnv);
     }
 
+    /** 启动组合时先检查每个子项，再按声明顺序启动。中途失败就停掉已经起来的任务。 */
     private StartRunResult startCompound(String sessionId, RunConfiguration compound, String mode,
         Integer requestedPort, PathValidator validator, Map<String, RunConfiguration> byId) {
         // 1. 展开全部叶子子项并校验调试端口分配约束
@@ -145,6 +149,7 @@ public class RunConfigurationService {
         // 2. 启动前先把全部子项的工作目录与命令解析完毕，避免拉起部分进程后才报配置错误
         List<RunLaunchPlanner.PreparedLaunch> preparedList = new ArrayList<>(leaves.size());
         for (RunConfiguration leaf : leaves) {
+            // 组合中不能调试的服务照常启动，把调试端口留给能连接的服务。
             boolean debugChild = MODE_DEBUG.equals(mode) && RunLaunchPlanner.canRunInDebugMode(leaf);
             String childMode = debugChild ? MODE_DEBUG : MODE_RUN;
             Integer childPort = debugChild ? requestedPort : null;
@@ -165,6 +170,7 @@ public class RunConfigurationService {
         return new StartRunResult(compound.id(), mode, List.copyOf(runs));
     }
 
+    /** 把表单里的运行配置检查一遍，保存时就报出缺命令、目录越界等问题。 */
     private RunConfiguration buildValidatedConfig(SaveRequest request, PathValidator validator,
         List<RunConfiguration> existing) {
         String name = Checks.isNotBlank(request.name(), "运行配置名称不能为空");
@@ -177,6 +183,7 @@ public class RunConfigurationService {
         Map<String, String> env = RunConfiguration.validateEnvMap(request.env());
         String beforeLaunch =
             RunConfiguration.validateCommandText(request.beforeLaunchCommand(), "beforeLaunchCommand", true);
+        // 组合配置靠引用启动子项，只有独立配置必须填命令。
         boolean isCompound = RunConfiguration.KIND_COMPOUND.equals(kind);
         String command = RunConfiguration.validateCommandText(request.command(), "command", isCompound);
         String debugCommand = RunConfiguration.validateCommandText(request.debugCommand(), "debugCommand", true);
@@ -184,11 +191,13 @@ public class RunConfigurationService {
 
         List<String> compoundIds = List.of();
         if (isCompound) {
+            // 先确认引用都存在且没有绕回自己，组合本身不执行任何命令。
             compoundIds = RunConfiguration.validateCompoundIds(id, request.compoundIds(), indexById(existing));
             command = "";
             debugCommand = "";
             debugKind = RunConfiguration.DEBUG_NONE;
         } else {
+            // 两条命令分开都合法，拼成一整行仍可能过长。
             Checks.isTrue(
                 RunConfiguration.chainBeforeLaunch(beforeLaunch, command)
                     .length() <= RunConfiguration.MAX_COMBINED_COMMAND_LENGTH,
@@ -201,6 +210,7 @@ public class RunConfigurationService {
             .debugKind(debugKind).beforeLaunchCommand(beforeLaunch).build();
     }
 
+    /** 从会话拿到工作区后再查一次目录，用户可能已在外面移动了项目。 */
     private Path requireWorkspace(String sessionId) {
         Session session = SessionLookup.require(sessions, sessionId);
         String raw = Checks.isNotBlank(session.workspace(), () -> badRequest("该会话未绑定工作区，请先选择工作区"));
@@ -221,6 +231,7 @@ public class RunConfigurationService {
         return byId;
     }
 
+    /** 保存相对路径，项目目录挪了位置也能继续用这份配置。 */
     private static String validateWorkdirOnSave(PathValidator validator, String rawWorkdir) {
         String trimmed = Copies.trimmed(rawWorkdir);
         if (trimmed.isEmpty() || ".".equals(trimmed)) {

@@ -69,6 +69,7 @@ final class StackTraceFrameParser {
         return new ParsedTrace(List.copyOf(acc.causes), finalizeRootCauseFlags(acc));
     }
 
+    /** 一行只按一种格式解析，认出来就停止尝试后面的规则。 */
     private static void parseLine(List<String> lines, int index, ParseAccumulator acc) {
         String raw = lines.get(index);
         String trimmed = raw.strip();
@@ -76,6 +77,7 @@ final class StackTraceFrameParser {
             return;
         }
         if (trimmed.startsWith("Caused by:")) {
+            // 记住异常链走到了第几层，等整份堆栈读完才能判断哪段更接近根因。
             acc.causeSection++;
             acc.causes.add(trimmed);
             return;
@@ -92,11 +94,13 @@ final class StackTraceFrameParser {
         if (tryMatchPythonAndGo(lines, index, raw, trimmed, acc)) {
             return;
         }
+        // 跳转位置都没匹配到时，这行仍可能是异常说明。
         if (EXCEPTION_HEADER.matcher(trimmed).matches()) {
             acc.causes.add(trimmed);
         }
     }
 
+    /** 编译错误通常在同一行给出位置和原因，两个地方都要记录。 */
     private static boolean tryMatchCompilerLine(String raw, String trimmed, ParseAccumulator acc) {
         Matcher maven = MAVEN_ERROR.matcher(trimmed);
         if (maven.matches()) {
@@ -108,6 +112,7 @@ final class StackTraceFrameParser {
             acc.causes.add("Maven 编译错误: " + msg);
             return true;
         }
+        // TypeScript 的诊断编号也保留下来，方便按 TS 错误码检索。
         Matcher tsc = matchTscLine(trimmed);
         if (tsc == null) return false;
         String rawPath = tsc.group(1).strip();
@@ -120,6 +125,7 @@ final class StackTraceFrameParser {
         return true;
     }
 
+    /** 兼容 TypeScript 把行列放在括号里或用冒号分开的两种输出。 */
     private static Matcher matchTscLine(String trimmed) {
         Matcher paren = TSC_PAREN.matcher(trimmed);
         if (paren.matches()) return paren;
@@ -127,6 +133,7 @@ final class StackTraceFrameParser {
         return colon.matches() ? colon : null;
     }
 
+    /** Rust 的 panic、回溯和编译错误都能提供可跳转的位置。 */
     private static boolean tryMatchRustLine(List<String> lines, int index, String raw, String trimmed,
         ParseAccumulator acc) {
         Matcher panicNew = RUST_PANIC_NEW.matcher(trimmed);
@@ -136,6 +143,7 @@ final class StackTraceFrameParser {
                 parseIntOrZero(panicNew.group(3)));
             return true;
         }
+        // 旧格式把异常正文写在位置前面，路径和行列对应的分组会后移。
         Matcher panicOld = RUST_PANIC_OLD.matcher(trimmed);
         if (panicOld.matches()) {
             acc.causes.add(trimmed);
@@ -145,12 +153,14 @@ final class StackTraceFrameParser {
         }
         Matcher btAt = RUST_BACKTRACE_AT.matcher(raw);
         if (btAt.matches()) {
+            // 回溯常把符号和位置分成两行，所以还要往上看一行。
             String symbol = lookBehindRustSymbol(lines, index);
             acc.addFileFrame(raw, "rust", symbol, btAt.group(1), parseIntOrZero(btAt.group(2)),
                 parseIntOrZero(btAt.group(3)));
             return true;
         }
         Matcher arrow = RUST_ARROW_LOC.matcher(raw);
+        // 编译器箭头指向的那一行只有位置，没有函数名。
         if (arrow.matches()) {
             acc.addFileFrame(raw, "rust", "", arrow.group(1), parseIntOrZero(arrow.group(2)),
                 parseIntOrZero(arrow.group(3)));
@@ -159,8 +169,10 @@ final class StackTraceFrameParser {
         return false;
     }
 
+    /** 两边的栈帧都可能以 at 开头，要先区分 Node 的路径和 Java 的类名。 */
     private static boolean tryMatchNodeAndJava(String raw, String trimmed, ParseAccumulator acc) {
         if (tryMatchNodeParen(raw, acc)) return true;
+        // 匿名调用有时省略函数名和括号，只剩路径、行和列。
         Matcher nodeBare = NODE_BARE_FRAME.matcher(raw);
         if (nodeBare.matches()) {
             String location = nodeBare.group(1);
@@ -174,12 +186,14 @@ final class StackTraceFrameParser {
         String symbol = java.group(1);
         String fileName = java.group(2).strip();
         int line = parseIntOrZero(java.group(3));
+        // Java 通常只给文件名，得结合包名才能从多个模块里找对文件。
         ResolvedPath resolved = acc.resolver.resolveJavaFrame(symbol, fileName);
         acc.frames.add(new RawFrame(new StackFrame(trimmed, "java", symbol, fileName, resolved.getPath(), line, 1,
             resolved.isInProject(), false), acc.causeSection));
         return true;
     }
 
+    /** 有括号不一定是 Node 调用，再检查位置部分是否像脚本路径。 */
     private static boolean tryMatchNodeParen(String raw, ParseAccumulator acc) {
         Matcher nodeParen = NODE_PAREN_FRAME.matcher(raw);
         if (!nodeParen.matches()) return false;
@@ -191,6 +205,7 @@ final class StackTraceFrameParser {
         return true;
     }
 
+    /** Python 的函数名常在本行，Go 的运行时堆栈则会把函数名放在上一行。 */
     private static boolean tryMatchPythonAndGo(List<String> lines, int index, String raw, String trimmed,
         ParseAccumulator acc) {
         Matcher py = PYTHON_FRAME.matcher(raw);
@@ -201,10 +216,12 @@ final class StackTraceFrameParser {
         }
         Matcher goLoc = GO_LOCATION_FRAME.matcher(raw);
         if (goLoc.matches()) {
+            // 文件名和行号在这里，函数名要从前一行取。
             String symbol = lookBehindGoSymbol(lines, index);
             acc.addFileFrame(raw, "go", symbol, goLoc.group(1), parseIntOrZero(goLoc.group(2)), 1);
             return true;
         }
+        // 编译失败的 Go 消息还带着列号和错误正文。
         Matcher goCompile = GO_COMPILER_LINE.matcher(trimmed);
         if (!goCompile.matches()) return false;
         acc.addFileFrame(raw, "go", goCompile.group(4).strip(), goCompile.group(1),
@@ -213,6 +230,7 @@ final class StackTraceFrameParser {
         return true;
     }
 
+    /** 优先标出异常链里最靠里、又包含项目源码的那一段。 */
     private static List<StackFrame> finalizeRootCauseFlags(ParseAccumulator acc) {
         if (acc.frames.isEmpty()) {
             return List.of();
@@ -223,10 +241,12 @@ final class StackTraceFrameParser {
                 deepestProjectSection = rf.getCauseSection();
             }
         }
+        // 整条链都没有项目帧时才取最后一段。
         int rootSection = deepestProjectSection >= 0 ? deepestProjectSection : acc.causeSection;
         List<StackFrame> result = new ArrayList<>(acc.frames.size());
         for (RawFrame rf : acc.frames) {
             StackFrame f = rf.getFrame();
+            // 普通堆栈没有 Caused by 分段，不把所有行都标成根因。
             boolean isRoot = rf.getCauseSection() == rootSection && acc.causeSection > 0;
             result.add(new StackFrame(f.raw(), f.language(), f.symbol(), f.fileName(), f.path(), f.line(), f.column(),
                 f.inProject(), isRoot));
@@ -239,6 +259,7 @@ final class StackTraceFrameParser {
             || location.startsWith("http://") || location.startsWith("https://") || location.startsWith("node:");
     }
 
+    /** 判断后缀前先去掉开发服务器附在脚本地址上的查询参数。 */
     private static String inferJsOrTsLang(String location) {
         String cleaned = StackTracePathResolver.cleanRawLocation(location).toLowerCase(Locale.ROOT);
         if (cleaned.endsWith(".ts") || cleaned.endsWith(".tsx") || cleaned.endsWith(".mts")
@@ -248,6 +269,7 @@ final class StackTraceFrameParser {
         return "javascript";
     }
 
+    /** 上一行通常把实参也打出来了，取左括号前的函数名就够了。 */
     private static String lookBehindGoSymbol(List<String> lines, int index) {
         if (index <= 0) {
             return "";
@@ -265,6 +287,7 @@ final class StackTraceFrameParser {
         return matcher.matches() ? matcher.group(1).strip() : "";
     }
 
+    /** 错误日志可能来自另一种系统，两种分隔符都要认。 */
     private static String extractFileName(String path) {
         if (path == null || path.isEmpty()) {
             return "";
@@ -274,6 +297,7 @@ final class StackTraceFrameParser {
         return idx >= 0 ? slash.substring(idx + 1) : slash;
     }
 
+    /** 过长的行列数字不直接转成整数，缺失或无效用 0 表示。 */
     private static int parseIntOrZero(String digits) {
         if (digits == null || digits.isBlank() || digits.length() > 9) {
             return 0;
@@ -302,6 +326,7 @@ final class StackTraceFrameParser {
             this.resolver = resolver;
         }
 
+        /** 找不到项目内的实际文件也保留原始位置，方便用户自己查看日志。 */
         void addFileFrame(String raw, String lang, String symbol, String rawLocation, int line, int col) {
             ResolvedPath resolved = resolver.resolveFileLocation(rawLocation);
             String cleaned = StackTracePathResolver.cleanRawLocation(rawLocation);

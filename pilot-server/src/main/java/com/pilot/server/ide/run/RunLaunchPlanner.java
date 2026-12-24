@@ -50,6 +50,7 @@ class RunLaunchPlanner {
         String rawCommand;
         Integer debugPort = null;
         String debugKind = RunConfiguration.DEBUG_NONE;
+        // 普通启动沿用原命令，只有调试模式才需要选调试器和端口。
         if (RunConfigurationService.MODE_DEBUG.equals(mode)) {
             ResolvedDebug debug = resolveDebugLaunch(config, requestedPort, activePortsSupplier);
             rawCommand = debug.getCommand();
@@ -58,6 +59,7 @@ class RunLaunchPlanner {
         } else {
             rawCommand = Checks.isNotBlank(config.command(), () -> badRequest("运行配置缺少 command：" + config.id()));
         }
+        // 调试参数替换完成后再把预执行命令接上，最终长度按整行算。
         String finalCommand = RunConfiguration.chainBeforeLaunch(config.beforeLaunchCommand(), rawCommand);
         Checks.isTrue(finalCommand.length() <= RunConfiguration.MAX_COMBINED_COMMAND_LENGTH,
             () -> badRequest("拼接 Before Launch 后命令长度超过上限 " + RunConfiguration.MAX_COMBINED_COMMAND_LENGTH));
@@ -108,6 +110,7 @@ class RunLaunchPlanner {
         EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
         environment.keySet().removeIf(key -> !sanitizer.allowed(key));
 
+        // 优先找到应用随附的工具，原来的搜索目录仍然保留在后面。
         String bundledBin = RuntimeEnvironment.bundledBinPath().strip();
         if (!bundledBin.isBlank()) {
             String pathKey = ExecutablePath.key(environment);
@@ -121,6 +124,7 @@ class RunLaunchPlanner {
         if (customEnv == null || customEnv.isEmpty()) {
             return;
         }
+        // 用户设置最后生效。Windows 上要沿用原 Path 键的大小写，别再加一份 PATH。
         for (Map.Entry<String, String> entry : customEnv.entrySet()) {
             String key = RunConfiguration.validateEnvEntry(entry.getKey(), entry.getValue());
             String targetKey = "PATH".equalsIgnoreCase(key) ? ExecutablePath.key(environment) : key;
@@ -128,11 +132,13 @@ class RunLaunchPlanner {
         }
     }
 
+    /** 没配调试命令时只改写能认出的启动方式，拿不准就让用户自己指定。 */
     static String inferAutoDebugCommand(RunConfiguration config) {
         String command = config.command();
         if (command.isBlank()) {
             return "";
         }
+        // 通过构建工具跑应用时，调试参数要传给应用的 JVM。
         if (RunConfiguration.KIND_SPRING_BOOT.equals(config.kind())
             && (command.contains("spring-boot:run") || command.contains("bootRun"))) {
             return command + " \"-Dspring-boot.run.jvmArguments=" + RunConfiguration.JDWP_ARG + "\"";
@@ -144,22 +150,26 @@ class RunLaunchPlanner {
         Matcher nodeMatcher = NODE_EXEC_PREFIX.matcher(command);
         if (nodeMatcher.matches()) {
             String args = nodeMatcher.group(1).strip();
+            // 脚本已经指定了监听参数时，不能再拼第二个端口。
             return args.contains("--inspect") ? command : "node " + RunConfiguration.NODE_INSPECT_ARG + " " + args;
         }
         return "";
     }
 
+    /** 把调试命令、实际端口和要用的调试器一次确定下来。 */
     private ResolvedDebug resolveDebugLaunch(RunConfiguration config, Integer requestedPort,
         Supplier<Set<Integer>> activePortsSupplier) {
         String template = config.debugCommand().isBlank() ? inferAutoDebugCommand(config) : config.debugCommand();
         Checks.isTrue(!template.isBlank(), () -> badRequest("运行配置 '" + config.name() + "' 不支持调试模式，请先配置 debugCommand"));
         String debugKind = resolveEffectiveDebugKind(config, template);
+        // 用户点名的端口已被其他任务占用时要明确报错，不能偷偷换到别的端口。
         if (requestedPort != null && activePortsSupplier.get().contains(requestedPort)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "调试端口 " + requestedPort + " 已被当前活跃调试任务占用，请先停止对应任务或留空 debugPort 自动分配");
         }
         Integer port = requestedPort;
         String resolved = template;
+        // 模板里留了端口位置才替换，写死的命令原样交给启动器。
         if (template.contains(RunConfiguration.DEBUG_PORT_PLACEHOLDER)) {
             port = requestedPort != null ? requestedPort : allocateFreePort(activePortsSupplier.get());
             resolved = template.replace(RunConfiguration.DEBUG_PORT_PLACEHOLDER, String.valueOf(port));
@@ -167,6 +177,7 @@ class RunLaunchPlanner {
         return new ResolvedDebug(resolved, port, debugKind);
     }
 
+    /** 没标调试器类型时，看最终命令里有没有 Java 或 Node 的调试参数。 */
     private static String resolveEffectiveDebugKind(RunConfiguration config, String debugCommand) {
         if (!RunConfiguration.DEBUG_NONE.equals(config.debugKind())) {
             return config.debugKind();
@@ -177,6 +188,7 @@ class RunLaunchPlanner {
         return debugCommand.contains("--inspect") ? RunConfiguration.DEBUG_NODE_INSPECTOR : RunConfiguration.DEBUG_NONE;
     }
 
+    /** 组合里的进程还没真正启动时，靠短期预留减少同时拿到同一个端口的机会。 */
     private int allocateFreePort(Set<Integer> busyPorts) {
         long now = System.currentTimeMillis();
         reservedDebugPorts.entrySet().removeIf(entry -> entry.getValue() < now);
@@ -189,9 +201,11 @@ class RunLaunchPlanner {
                 return candidate;
             }
         }
+        // 多次探测都没能预留时，最后一个候选端口仍可能被占用。
         return lastCandidate;
     }
 
+    /** 让系统在本机回环地址上分配端口，离开这里时就释放探测用的套接字。 */
     private static int probeLoopbackPort() {
         try (ServerSocket socket = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
             socket.setReuseAddress(true);
@@ -201,6 +215,7 @@ class RunLaunchPlanner {
         }
     }
 
+    /** 保存后目录也可能被删掉，启动前必须再次确认它还在工作区里。 */
     private static Path resolveExistingWorkdir(PathValidator validator, String relWorkdir) {
         try {
             Path target = relWorkdir == null || relWorkdir.isBlank() ? validator.root() : validator.resolve(relWorkdir);

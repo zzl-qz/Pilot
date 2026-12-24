@@ -66,11 +66,13 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
     public static class NegotiationGuard {
         private final ConcurrentMap<String, Deque<Instant>> history = new ConcurrentHashMap<>(); // 会话对 -> 窗口内协商时刻
 
+        /** 两个会话共用同一份次数，轮流发消息也会触发上限。 */
         public boolean tryAcquire(String firstSessionId, String secondSessionId) {
             String key = pairKey(firstSessionId, secondSessionId);
             Instant now = Instant.now();
             Instant cutoff = now.minus(NEGOTIATION_WINDOW);
             Deque<Instant> bucket = history.computeIfAbsent(key, ignored -> new ArrayDeque<>());
+            // 先剔除过期记录，再检查并占用一次机会，避免两边同时抢到最后一次。
             synchronized (bucket) {
                 while (!bucket.isEmpty() && bucket.peekFirst().isBefore(cutoff)) {
                     bucket.pollFirst();
@@ -83,6 +85,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
             }
         }
 
+        /** 同一个会话在不同组合里可能排在前面，也可能排在后面，两侧都得查。 */
         public void resetForSession(String sessionId) {
             if (sessionId == null || sessionId.isBlank()) {
                 return;
@@ -126,6 +129,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         return executeResult(args).text();
     }
 
+    /** 把协作结果直接回给模型，遇到路径占用时告诉它该找谁协商。 */
     @Override
     public ToolResult executeResult(Args args) {
         String action = args == null || args.action() == null ? "" : args.action().strip().toLowerCase(Locale.ROOT);
@@ -133,6 +137,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
             return ToolResult.text("ERROR: action 不能为空（可选：overview / claim / release / notify / respond）");
         }
         try {
+            // 只查看概览时不用传路径或请求编号，具体参数留给各操作检查。
             return switch (action) {
                 case "overview" -> ToolResult.text(renderOverview());
                 case "claim" -> ToolResult.text(handleClaim(args));
@@ -149,6 +154,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         }
     }
 
+    /** 把其他会话、各自的分支和正在等回复的请求放在一起，便于动手前避开冲突。 */
     private String renderOverview() {
         CoordinationSnapshot snap = coordination.snapshot(sessionId);
         StringBuilder out = new StringBuilder("同工作区并发会话协同态势：\n");
@@ -160,6 +166,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
     }
 
     private void appendPeersSection(StringBuilder out, List<CoordinationSessionView> allSessions) {
+        // 快照里也有自己，这一栏只需要列出其他会话。
         List<CoordinationSessionView> peers =
             allSessions.stream().filter(s -> !sessionId.equals(s.sessionId())).toList();
         if (peers.isEmpty()) {
@@ -176,6 +183,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
     }
 
     private void appendWorktreesSection(StringBuilder out) {
+        // 独立工作树只是补充信息，查不到也要继续显示占用和请求。
         if (overview == null) return;
         try {
             WorkspaceOverviewService.Overview ov = overview.overview(workspaceRoot.toString());
@@ -191,6 +199,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         }
     }
 
+    /** 连同占用编号一起列出，释放自己的路径时可以直接传编号。 */
     private void appendClaimsSection(StringBuilder out, List<CoordinationClaim> claims) {
         if (claims.isEmpty()) {
             out.append("- 当前路径占用：无\n");
@@ -204,6 +213,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         }
     }
 
+    /** 双方都能看见同一条请求，标清方向才能分辨这次该谁回复。 */
     private void appendOpenRequestsSection(StringBuilder out, List<CoordinationRequest> requests) {
         List<CoordinationRequest> openRequests = requests.stream().filter(r -> r.status().open()).toList();
         if (openRequests.isEmpty()) return;
@@ -216,6 +226,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         }
     }
 
+    /** 目录还没创建时也能先认领，路径末尾的斜杠或显式指定的类型都算数。 */
     private String handleClaim(Args args) {
         String rawPath = args == null || args.path() == null ? "" : args.path().strip();
         if (rawPath.isEmpty()) {
@@ -230,6 +241,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
             + "，运行结束后自动释放）。";
     }
 
+    /** 指定编号就只释放这一项，其次按路径找，两项都没传才释放本会话的全部占用。 */
     private String handleRelease(Args args) {
         String claimId = args == null || args.claim_id() == null ? "" : args.claim_id().strip();
         String rawPath = args == null || args.path() == null ? "" : args.path().strip();
@@ -242,6 +254,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
             String target = resolved.toString();
             String normalizedRaw = rawPath.replace('\\', '/');
             CoordinationSnapshot snap = coordination.snapshot(sessionId);
+            // 可直接传概览里的相对路径，但只在自己的占用记录中查找。
             CoordinationClaim match = snap.claims().stream()
                 .filter(c -> c.ownedBy(sessionId)
                     && (c.path().equals(target) || displayPath(c.path()).equals(normalizedRaw)))
@@ -257,11 +270,13 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         if (released.isEmpty()) {
             return "本会话当前没有需要释放的路径占用。";
         }
+        // 确认有路径腾出来以后，再告诉等待的会话可以继续了。
         String display = released.stream().map(this::displayPath).reduce((a, b) -> a + "、" + b).orElse("");
         notifyWaitingRequesters("会话「" + sessionTitle(sessionId) + "」已释放路径占用（" + display + "），你现在可以继续相关修改。");
         return "已释放路径占用：" + display + "（并已提醒等待中的并发会话）。";
     }
 
+    /** 先把协作请求记下来，再尝试实时提醒，对方空闲时也能在看板上找到。 */
     private String handleNotify(Args args) {
         String targetId = args == null || args.target_session_id() == null ? "" : args.target_session_id().strip();
         String message = args == null || args.message() == null ? "" : args.message().strip();
@@ -291,6 +306,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
             + (deliveredLive ? "对方正在运行，已实时注入其下一步上下文" : "对方当前空闲，已写入共享协作看板") + "）。请继续推进无冲突的工作，不要阻塞死等。";
     }
 
+    /** 回复只表明是否同意配合，实际让出路径还得另行释放。 */
     private String handleRespond(Args args) {
         String requestId = args == null || args.request_id() == null ? "" : args.request_id().strip();
         String decision = args == null || args.decision() == null ? "" : args.decision().strip().toLowerCase(Locale.ROOT);
@@ -298,6 +314,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         if (requestId.isEmpty() || (!"accept".equals(decision) && !"decline".equals(decision))) {
             return "ERROR: respond 必须提供 request_id 与 decision（accept 或 decline）";
         }
+        // 先记下决定，从更新后的请求取出发起人，避免把回复发错会话。
         CoordinationRequest updated = "accept".equals(decision) ? coordination.acceptRequest(sessionId, requestId)
             : coordination.declineRequest(sessionId, requestId);
         String verb = "accept".equals(decision) ? "同意配合" : "暂不让出";
@@ -307,6 +324,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         return "已回应请求 " + requestId + "（" + verb + "），" + (delivered ? "已实时通知发起会话。" : "已记录到协作状态。");
     }
 
+    /** 同一会话可能发来好几条未处理的请求，释放路径后提醒一次就够了。 */
     private void notifyWaitingRequesters(String message) {
         try {
             CoordinationSnapshot snap = coordination.snapshot(sessionId);
@@ -318,6 +336,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         }
     }
 
+    /** 相对路径从本工作区算起，先消去路径里的 .. 再判断是否越界。 */
     private Path resolveTargetPath(String rawPath) {
         Path p = Path.of(rawPath.strip());
         Path resolved = (p.isAbsolute() ? p : workspaceRoot.resolve(p)).toAbsolutePath().normalize();
@@ -327,6 +346,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         return resolved;
     }
 
+    /** 展示时用相对路径，工作区本身写成点号，便于把结果直接用于后续操作。 */
     private String displayPath(String absPath) {
         try {
             Path p = Path.of(absPath).toAbsolutePath().normalize();
@@ -340,6 +360,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         return absPath;
     }
 
+    /** 被其他会话占用时一并给出对方的编号，方便下一步直接发请求。 */
     private String formatRefusal(CoordinationRefusedException e) {
         if (CoordinationRefusedException.CLAIMED.equals(e.code())) {
             return "CLAIMED_BY_PEER: 路径 " + displayPath(e.resource()) + " 正被并发会话 " + sessionLabel(e.ownerSessionId())

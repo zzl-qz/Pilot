@@ -64,6 +64,7 @@ class SubagentServiceSettlement {
         this.swarmBoardProvider = Checks.isNotNull(swarmBoardProvider, "swarmBoardProvider 不能为空");
     }
 
+    /** 把实际改动和模型结论分开核对，即使中途停下，也要交代已经做了什么。 */
     void settleLoopResult(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
         BooleanSupplier childCancelled, AgentLoop.Result result) {
         // 先回收后代与受管本地服务，再收口 Worktree，防止仍在运行的子进程阻塞目录清理
@@ -79,6 +80,7 @@ class SubagentServiceSettlement {
         String manifest = resultManifest(plan, ctx.nesting().depth() + 1, state.getFinalChanged(),
             state.getFinalChecks(), state.getCompletion().get());
         String closing = SubagentSupport.truncateSummary(result == null ? "" : result.finalText());
+        // 模型返回到这里之前父任务仍可能取消，不能只凭返回文本判断是否完成。
         boolean cancelled = childCancelled.getAsBoolean() || Thread.currentThread().isInterrupted();
         if (cancelled || (result != null && result.failed())) {
             String code = cancelled ? RunFailureCode.CANCELLED.name()
@@ -91,6 +93,7 @@ class SubagentServiceSettlement {
             new SettlementContext("COMPLETED", closing, manifest, wtFinal.getNote(), parentChanged, isolatedWorktree));
     }
 
+    /** 还在等名额就被取消或执行被打断时，没有正常的模型结果，也要通知父任务。 */
     void handleCancelledExecution(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
         String stopReason, String summary) {
         state.setFinalStatus("stopped");
@@ -101,6 +104,7 @@ class SubagentServiceSettlement {
         state.setToolResult(ToolResult.text(report));
     }
 
+    /** 出错时保留已经改过的文件和最近进度，父任务可以据此接着排查。 */
     void handleRuntimeFailure(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
         RuntimeException e) {
         log.warn("子代理 {} 执行异常", plan.agentId(), e);
@@ -108,9 +112,11 @@ class SubagentServiceSettlement {
         state.setFinalStopReason("RUNTIME_ERROR");
         String reason = "子代理异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         state.setFinalSummary(reason);
+        // 异常可能发生在工具写入之后，先收集已知结果，再去核实工作树。
         state.setFinalChanged(state.getArtifacts().changedPaths());
         state.setFinalChecks(state.getArtifacts().checks());
         String worktreeNote = finalizeWorktreeOnFailure(ctx, runSession, plan, state);
+        // 独立目录的改动只写进报告，失败前的检查也不能作为父任务的验收结果。
         boolean isolatedWorktree = plan.worktreePath() != null;
         List<String> parentChanged = isolatedWorktree ? List.of() : state.getFinalChanged();
         String report = "ERROR: " + reason
@@ -121,6 +127,7 @@ class SubagentServiceSettlement {
         state.setToolResult(new ToolResult(report, parentChanged, List.of()));
     }
 
+    /** 结束时归还名额、保存结果，再通知等着接手的父任务。 */
     void cleanupExecution(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live,
         ExecutionState state, Semaphore depthSlots) {
         // 首位强制回收该子代理拉起的全部受管本地服务，避免泄漏端口与子进程
@@ -130,6 +137,7 @@ class SubagentServiceSettlement {
         if (state.getChildTools() != null) {
             state.getChildTools().close();
         }
+        // 排队时也可能取消，只归还确实拿到的名额和写入占用。
         if (state.isSlotHeld()) {
             depthSlots.release();
         }
@@ -137,6 +145,7 @@ class SubagentServiceSettlement {
         if (plan.sharedWriterAcquired()) {
             registry.releaseSharedWriter(rootSessionId, plan.agentId());
         }
+        // 没做完就退出时，把认领的任务放回看板，方便其他成员接手。
         SwarmBoardService swarmBoard = swarmBoardProvider.get();
         if (swarmBoard != null && ("failed".equals(state.getFinalStatus()) || "stopped".equals(state.getFinalStatus())
             || "partial".equals(state.getFinalStatus()))) {
@@ -145,6 +154,7 @@ class SubagentServiceSettlement {
         }
         live.clearPendingApprovals("子代理已结束");
         live.currentStep = "";
+        // 等结果的人醒来就可能再次派活，先保存这轮记录并执行停止钩子。
         SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
         store.save(current.withFinished(state.getFinalStatus(), state.getFinalStopReason(), state.getFinalSummary(),
             state.getFinalChanged(), state.getFinalChecks(), state.getFinalWorkspace(), state.getFinalWorktreePath(),
@@ -152,6 +162,7 @@ class SubagentServiceSettlement {
         hooks.fireStopHook(ctx, runSession, plan, live, state.toStopHookSummary());
         live.completion.complete(state.toOutcome());
         registry.removeLive(plan.agentId(), live);
+        // 前台会直接拿到返回值，只有后台任务需要额外发一条完成提醒。
         if (!plan.background() || ctx.nesting().parentNotifier() == null) return;
         try {
             ctx.nesting().parentNotifier()
@@ -163,6 +174,7 @@ class SubagentServiceSettlement {
         }
     }
 
+    /** 运行报错后仍尝试核对独立工作树，清理失败时保留原来的报错原因。 */
     private String finalizeWorktreeOnFailure(RunContext ctx, RunSession runSession, ExecutionPlan plan,
         ExecutionState state) {
         if (plan.worktreePath() == null) return "";
@@ -178,6 +190,7 @@ class SubagentServiceSettlement {
         }
     }
 
+    /** 对工具开始事件计次，只保留最近几步的说明，便于恢复时快速接上。 */
     static void recordToolStep(List<String> recentSteps, AtomicInteger counter, SessionEvent event) {
         if (!(event instanceof ToolStarted started)) {
             return;
@@ -193,6 +206,7 @@ class SubagentServiceSettlement {
         recentSteps.add(step);
     }
 
+    /** 用工具调用次数和最近几步交代进度，没记下步骤时仍可从文件和检查结果判断。 */
     static String formatCompletedProgress(List<String> recentSteps, int totalSteps, List<String> changedFiles,
         List<String> checks) {
         int changedCount = changedFiles == null ? 0 : changedFiles.size();
@@ -207,12 +221,14 @@ class SubagentServiceSettlement {
             }
             return out.toString();
         }
+        // 从历史记录恢复时往往只剩文件和检查列表，不能因此说任务还没开始。
         if (changedCount > 0 || checkCount > 0) {
             return "已产生 " + changedCount + " 个文件改动、" + checkCount + " 项检查";
         }
         return "尚无已完成工具步骤，可沿用上下文直接续跑";
     }
 
+    /** 把续跑编号、停止原因和已有进度放在一起，父任务可以直接据此追加指令。 */
     static String recoveryBlock(RecoveryInfo info, String worktreeBranch, String nextAction) {
         StringBuilder out = new StringBuilder("\n\n<subagent_recovery>\n");
         out.append("resumeAgentId: ").append(info.agentId()).append('\n');
@@ -222,6 +238,7 @@ class SubagentServiceSettlement {
             .append('\n');
         out.append("checks: ").append(info.checks() == null ? List.of() : info.checks()).append('\n');
         out.append("completed_progress: ").append(info.completedProgress()).append('\n');
+        // 改动还在独立目录时标出分支，方便接手的人找到代码。
         if (worktreeBranch != null && !worktreeBranch.isBlank()) {
             out.append("worktree_branch: ").append(worktreeBranch).append('\n');
         }
@@ -234,10 +251,12 @@ class SubagentServiceSettlement {
             + agentId + "\", message=\"...\") 断点续跑，无需从头重来。";
     }
 
+    /** 分清主动中止、有阶段结论和完全失败，避免把中断前的检查算作本轮验收通过。 */
     private void settleFailedOrCancelled(RunContext ctx, RunSession runSession, ExecutionPlan plan,
         ExecutionState state, SettlementContext settlement) {
         String code = settlement.getCode();
         state.setFinalStopReason(code);
+        // 主动取消时先提醒父任务重新检查遗留改动。
         if (RunFailureCode.CANCELLED.is(code)) {
             state.setFinalStatus("stopped");
             state.setFinalSummary(settlement.isFlag() || settlement.getClosing().isBlank()
@@ -248,6 +267,7 @@ class SubagentServiceSettlement {
             state.setToolResult(new ToolResult(text, settlement.getParentChanged(), List.of()));
             return;
         }
+        // 模型在耗尽步数前可能已经给出有用的判断，保留原文并标记为部分完成。
         if (SubagentSupport.hasAuthoredConclusion(settlement.getClosing(), code)) {
             state.setFinalStatus("partial");
             String header = "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]";
@@ -258,6 +278,7 @@ class SubagentServiceSettlement {
             state.setToolResult(new ToolResult(report, settlement.getParentChanged(), List.of()));
             return;
         }
+        // 只有系统报错时，列出已有产物和续跑办法，别把报错当成模型结论。
         state.setFinalStatus("failed");
         state.setFinalSummary("子代理未完成：" + code);
         String report = "ERROR: " + state.getFinalSummary() + settlement.getManifest() + buildRecovery(plan, state, code)
@@ -266,6 +287,7 @@ class SubagentServiceSettlement {
         state.setToolResult(new ToolResult(report, settlement.getParentChanged(), List.of()));
     }
 
+    /** 子任务顺利结束也可能一行都没改，独立工作树为空时提醒父任务核实交付内容。 */
     private void settleCompleted(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
         SettlementContext settlement) {
         state.setFinalStatus("done");
@@ -280,6 +302,7 @@ class SubagentServiceSettlement {
             settlement.getParentChanged(), settlement.isFlag() ? List.of() : state.getFinalChecks()));
     }
 
+    /** 已经发过结束事件就不再补发，避免控制台把同一次任务显示两遍。 */
     private void emitFinishedOnce(RunContext ctx, RunSession runSession, ExecutionPlan plan, ExecutionState state,
         FinishedReport report) {
         if (state.isFinishedSent()) {
@@ -337,6 +360,7 @@ class SubagentServiceSettlement {
             this.finalWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
         }
 
+        /** 工作树如果已自动清理，子会话要重新指回父工作区。 */
         void applyWorktree(RunContext ctx, WorktreeFinalization wtFinal) {
             this.finalWorktreePath = wtFinal.getWorktreePath();
             this.finalWorktreeBranch = wtFinal.getWorktreeBranch();
@@ -344,6 +368,7 @@ class SubagentServiceSettlement {
             this.finalChanged = wtFinal.getChangedFiles();
         }
 
+        /** 记录所有工具调用的次数，最近几步只保留有文字说明的部分。 */
         synchronized void recordToolStep(String step) {
             completedToolSteps.incrementAndGet();
             if (step == null || step.isBlank()) {

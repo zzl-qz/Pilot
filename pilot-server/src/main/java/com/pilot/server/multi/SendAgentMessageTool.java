@@ -30,6 +30,7 @@ public class SendAgentMessageTool extends BoundTool<SendAgentMessageTool.Args> {
         this.context = Checks.isNotNull(context, "context 不能为空");
     }
 
+    /** 一条消息就可能让子代理继续改文件，所以要按接收方的模式判断写权限。 */
     @Override
     public boolean readOnly(Map<String, Object> args) {
         String agentId = args == null ? "" : SubagentSupport.text(args.get("agent_id"));
@@ -45,6 +46,7 @@ public class SendAgentMessageTool extends BoundTool<SendAgentMessageTool.Args> {
         return executeResult(args).text();
     }
 
+    /** 默认让正在忙的子代理接着跑，发给空闲子代理时则等这轮回复。 */
     @Override
     protected ToolResult executeResult(Args args) {
         boolean running =

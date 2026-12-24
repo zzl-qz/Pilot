@@ -30,6 +30,7 @@ class NodeBreakpointRegistry {
     List<BreakpointResult> replaceBreakpoints(NodeCdpTransport transport, Path resolvedFile, String relativePath,
         List<BreakpointSpec> specs) {
         String normRel = relativePath.replace('\\', '/');
+        // 按文件整组替换，传空列表时也得先把上次的断点删掉。
         clearPreviousBreakpoints(transport, normRel);
 
         List<NodeBp> created = new ArrayList<>();
@@ -41,6 +42,7 @@ class NodeBreakpointRegistry {
                     spec.line() < 1 ? "无效行号" : "已禁用"));
                 continue;
             }
+            // 界面第一行传 1，Node 调试协议里第一行传 0。
             Map<String, Object> params =
                 new LinkedHashMap<>(Map.of("lineNumber", spec.line() - 1, "urlRegex", urlRegex));
             if (spec.hasCondition()) {
@@ -48,11 +50,13 @@ class NodeBreakpointRegistry {
             }
             JsonNode res = transport.send("Debugger.setBreakpointByUrl", params);
             String cdpBpId = res.path("breakpointId").asString("");
+            // 有了断点编号也未必已经找到脚本，收到实际位置才显示已验证。
             JsonNode locs = res.path("locations");
             boolean verified = locs.isArray() && !locs.isEmpty();
             int line = verified ? locs.get(0).path("lineNumber").asInt(spec.line() - 1) + 1 : spec.line();
             NodeBp bp = new NodeBp(cdpBpId, normRel, spec, new AtomicInteger(line), new AtomicBoolean(verified));
             created.add(bp);
+            // 脚本晚些加载时，靠这个编号把新位置补回原断点。
             if (!cdpBpId.isEmpty()) {
                 breakpointsByCdpId.put(cdpBpId, bp);
             }
@@ -80,6 +84,7 @@ class NodeBreakpointRegistry {
             Map.of("id", bp.getCdpId(), "path", bp.getRelativePath(), "line", resolvedLine, "verified", true));
     }
 
+    /** 删掉旧断点时还要清除反查记录，防止迟到的事件更新过期位置。 */
     private void clearPreviousBreakpoints(NodeCdpTransport transport, String normRel) {
         List<NodeBp> prev = breakpointsByPath.remove(normRel);
         if (prev == null) return;

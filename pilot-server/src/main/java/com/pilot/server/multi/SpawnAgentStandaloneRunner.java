@@ -74,6 +74,7 @@ class SpawnAgentStandaloneRunner {
     private Supplier<String> childRoute = () -> ""; // 默认子代理模型路由名提供器
     private Function<String, ModelClient> routedModels = name -> null; // 按路由名创建模型客户端
 
+    /** 没接入会话服务时，子代理沿用父任务的模型和审批，但单独限制能用的工具和步数。 */
     SpawnAgentStandaloneRunner(ModelClient client, ToolRegistry tools, PermissionGate permissionGate,
         ApprovalBroker approvals, AgentLoop.Config config, Supplier<List<Message>> history,
         Consumer<SessionEvent> events, BooleanSupplier cancelled, SpawnAgentTool.UsageSink usageSink,
@@ -84,6 +85,7 @@ class SpawnAgentStandaloneRunner {
         this.approvals = Checks.isNotNull(approvals, "approvals 不能为空");
         this.budget = budget == null ? SpawnAgentTool.Budget.DEFAULT : budget;
         this.parentConfig = Checks.isNotNull(config, "config 不能为空");
+        // 先备好普通只读任务的配置，有角色限制或需要写文件时再重建。
         this.defaultConfig = SubagentSupport.subagentConfig(this.parentConfig, this.budget.maxSteps(),
             ISOLATION_PROMPT);
         this.history = Checks.isNotNull(history, "history 不能为空");
@@ -116,6 +118,7 @@ class SpawnAgentStandaloneRunner {
         this.checkouts = checkouts;
     }
 
+    /** 新任务可以带上父会话历史，续跑则必须能找到原子代理的对话。 */
     ToolResult execute(SpawnAgentTool.Args args, String mode, String isolation) {
         String task = args == null ? "" : Copies.trimmed(args.task());
         if (task.isEmpty()) {
@@ -147,6 +150,7 @@ class SpawnAgentStandaloneRunner {
 
         String displayName = Copies.trimmed(args.name()).isEmpty() ? agentName : Copies.trimmed(args.name());
         try {
+            // 只给新派出的任务计次，追问已有结论不占派发次数。
             if (resumeId.isEmpty() && runSpawns.incrementAndGet() > budget.maxSpawnsPerRun()) {
                 return ToolResult.text("ERROR: 本轮子代理派生次数已达到 " + budget.maxSpawnsPerRun()
                     + " 次；请先合并已有结果，由父代理继续执行或阶段交付。");
@@ -154,12 +158,14 @@ class SpawnAgentStandaloneRunner {
             return runChildLoop(task, mode, inherit, resumeId, prior, profile, chosen, displayName, checkoutPath,
                 checkoutNote);
         } finally {
+            // 即使因为超出次数提前返回，也得归还刚申请的检出名额。
             if (checkoutPath != null) {
                 checkouts.release(checkoutPath);
             }
         }
     }
 
+    /** 独立运行一轮子任务，把过程事件和最终留下的文件、检查结果交还父任务。 */
     private ToolResult runChildLoop(String task, String mode, boolean inherit, String resumeId, List<Message> prior,
         AgentProfile profile, ModelClient chosen, String displayName, Path checkoutPath, String initialCheckoutNote) {
         String agentId = resumeId.isEmpty() ? "agent_" + UUID.randomUUID().toString().substring(0, 8) : resumeId;
@@ -168,6 +174,7 @@ class SpawnAgentStandaloneRunner {
         AtomicReference<RunCompleted> completion = new AtomicReference<>();
         AtomicInteger toolSteps = new AtomicInteger();
         List<String> recentSteps = new ArrayList<>();
+        // 读写任务各自排队，等写权限的任务不用占着只读名额。
         boolean writable = "write".equals(mode);
         Semaphore slotPool = writable ? writeSlots : readSlots;
         boolean slotHeld = false;
@@ -177,6 +184,7 @@ class SpawnAgentStandaloneRunner {
         try {
             slotPool.acquire();
             slotHeld = true;
+            // 按本次读写模式收紧角色权限，再用同一范围准备工具和审批检查。
             AgentScope effectiveScope = profile == null ? (writable ? AgentScope.readWrite(List.of(), List.of())
                 : AgentScope.readOnly(List.of(), List.of())) : profile.scope().withWritable(writable);
             effectiveTools = buildChildTools(checkoutPath, profile, effectiveScope);
@@ -190,17 +198,20 @@ class SpawnAgentStandaloneRunner {
                 effectiveConfig, cancelled::getAsBoolean).withExecutionPolicy(artifacts);
             SubagentService.wireContextShrinkListener(loop, effectiveTools);
 
+            // 续跑优先接上子代理自己的对话，避免重新读一轮父会话历史。
             List<Message> context = resumeId.isEmpty() ? (inherit ? history.get() : List.of()) : prior;
             String prompt = buildStandalonePrompt(task, resumeId, profile, writable, checkoutPath);
             AgentLoop.Result result = loop.run(prompt, context, event -> {
                 SubagentService.recordToolStep(recentSteps, toolSteps, event);
                 SubagentSupport.forwardChildEvent(events, event, agentId, completion, true);
             });
+            // 失败也可能已经拿到有用的结论，先记住对话供后面追问。
             remember(agentId, result);
             String manifest = resultManifest(artifacts, completion.get());
             String closing = SubagentSupport.truncateSummary(result.finalText());
             if (result.failed()) {
                 String code = result.failureCode() == null ? "UNKNOWN" : result.failureCode();
+                // 区分模型自己写的阶段结论和系统生成的报错，只有前者算部分完成。
                 boolean authored = SubagentSupport.hasAuthoredConclusion(closing, code);
                 String recovery = standaloneRecovery(agentId, authored ? "partial" : "failed", code, artifacts,
                     recentSteps, toolSteps.get(), writable);
@@ -214,6 +225,7 @@ class SpawnAgentStandaloneRunner {
             }
             String summary = closing + manifest;
             String report = closing.isBlank() ? "子代理完成，但没有返回文本结论。" + manifest : summary;
+            // 成功后再把独立目录里的交接信息附到工具结果，方便父任务接手。
             checkoutNote = appendCheckoutHandoff(checkoutPath, checkoutNote);
             events.accept(new SubagentFinished(agentId, summary, true, "COMPLETED", false));
             finishedSent = true;
@@ -238,6 +250,7 @@ class SpawnAgentStandaloneRunner {
             }
             return new ToolResult(report, artifacts.changedPaths(), artifacts.checks());
         } finally {
+            // 只关本轮临时组装的工具，直接借用的那份后面还要用。
             if (effectiveTools != null && effectiveTools != this.tools) {
                 effectiveTools.close();
             }
@@ -247,6 +260,7 @@ class SpawnAgentStandaloneRunner {
         }
     }
 
+    /** 点名的角色必须存在，指定写模式也不能把只读角色改成可写。 */
     private AgentProfile resolveProfile(String agentName, String mode) {
         if (agentName.isEmpty()) return null;
         AgentProfile profile = profiles.find(agentName).orElse(null);
@@ -261,6 +275,7 @@ class SpawnAgentStandaloneRunner {
         return profile;
     }
 
+    /** 要求隔离写入却拿不到目录就停止，避免误改父工作区。 */
     private SubagentCheckouts.Opened acquireWriteCheckout(String isolation, String mode) {
         if (!"worktree".equals(isolation) || !"write".equals(mode)) return null;
         if (checkouts == null || checkoutWorkspace == null) {
@@ -277,12 +292,14 @@ class SpawnAgentStandaloneRunner {
         return handed == null || handed.isBlank() ? checkoutNote : checkoutNote + "\n" + handed;
     }
 
+    /** 先看这次点名的模型，再看角色默认值，两边都没指定才走子任务的默认选择。 */
     private ModelClient resolveModelClient(SpawnAgentTool.Args args, AgentProfile profile) {
         String argModel = Copies.trimmed(args.model());
         String desiredModel = !argModel.isEmpty() ? argModel : (profile == null ? "" : profile.model());
         if (desiredModel.isEmpty()) {
             return SubagentSupport.resolveRoutedClient(client, childRoute.get(), routedModels);
         }
+        // 指定了名字就必须找到对应的模型，不能悄悄改用父模型。
         ModelClient found = alternateModels.get(desiredModel);
         if (found == null) {
             found = routedModels.apply(desiredModel);
@@ -295,6 +312,7 @@ class SpawnAgentStandaloneRunner {
         return found;
     }
 
+    /** 新任务说明读写边界，续跑时直接给出新问题，提醒它沿用已有结论。 */
     private String buildStandalonePrompt(String task, String resumeId, AgentProfile profile, boolean writable,
         Path checkoutPath) {
         String goal = profile == null ? task : profile.prefixGoal(task);
@@ -307,6 +325,7 @@ class SpawnAgentStandaloneRunner {
         return prompt;
     }
 
+    /** 只读角色如果获准运行检查命令，也要换用允许验证的提示词。 */
     private AgentLoop.Config buildStandaloneConfig(AgentProfile profile, boolean writable, AgentScope scope) {
         int stepLimit = profile != null && profile.maxSteps() >= 2 ? profile.maxSteps() : budget.maxSteps();
         String addition = writable ? SubagentService.WRITE_ISOLATION_PROMPT
@@ -317,6 +336,7 @@ class SpawnAgentStandaloneRunner {
         return SubagentSupport.subagentConfig(this.parentConfig, stepLimit, addition);
     }
 
+    /** 按子代理编号保留对话副本，后续追问可以接着这轮继续。 */
     private void remember(String agentId, AgentLoop.Result result) {
         if (result == null || result.conversation() == null || result.conversation().isEmpty()) {
             return;
@@ -324,6 +344,7 @@ class SpawnAgentStandaloneRunner {
         transcripts.put(agentId, List.copyOf(result.conversation()));
     }
 
+    /** 单个子代理的请求次数和父任务下所有子代理的总次数都要限制。 */
     private ModelClient boundedClient(ModelClient delegate, int maxSteps) {
         int maxRequests = maxSteps + 1;
         return SubagentSupport.boundedClient(delegate, maxRequests,
@@ -331,6 +352,7 @@ class SpawnAgentStandaloneRunner {
             "本轮所有子代理累计模型请求已达到 " + budget.maxRequestsPerRun() + "，请由父代理合并已有证据并收尾。", usageSink);
     }
 
+    /** 优先用指向独立目录的工具，没有独立目录时再按角色范围组装。 */
     private ToolRegistry buildChildTools(Path checkoutPath, AgentProfile profile, AgentScope scope) {
         if (checkoutPath != null) {
             ToolRegistry rooted = rootedTools.apply(checkoutPath);
@@ -350,6 +372,7 @@ class SpawnAgentStandaloneRunner {
         return isolated;
     }
 
+    /** 只读任务可以带编号续跑，写任务把已改文件和检查进度交给父任务接着做。 */
     private static String standaloneRecovery(String agentId, String status, String code,
         SubagentSupport.ArtifactCollector artifacts, List<String> recentSteps, int totalSteps, boolean writable) {
         String progress = SubagentService.formatCompletedProgress(recentSteps, totalSteps, artifacts.changedPaths(),

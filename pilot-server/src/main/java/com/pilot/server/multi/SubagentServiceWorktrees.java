@@ -70,6 +70,7 @@ class SubagentServiceWorktrees {
         return createSpawnWorktree(ctx, mode, agentId, ownedPaths, base);
     }
 
+    /** 新工作树带上父目录未提交的改动，让子代理从当前代码开始。 */
     private WorkspaceAllocation createSpawnWorktree(RunContext ctx, String mode, String agentId,
         List<String> ownedPaths, Path base) {
         try {
@@ -78,6 +79,7 @@ class SubagentServiceWorktrees {
                 created.worktreeBranch(), "");
         } catch (RuntimeException failure) {
             String reason = failure.getMessage() == null ? "无法创建独立 Worktree" : failure.getMessage();
+            // 只对仓库尚未初始化等已知情况改用主目录，其他创建失败直接报错。
             if (!isRecoverableNonWorktreeError(reason)) return WorkspaceAllocation.error(reason + "。未修改父工作区。");
             return finishWriteAllocation(ctx, mode, "none", agentId, ownedPaths, null, "",
                 "当前仓库暂无法创建 Worktree（" + reason + "），已自动降级为主工作区安全写入模式。");
@@ -90,10 +92,12 @@ class SubagentServiceWorktrees {
             return finishWriteAllocation(ctx, existing.mode(), existing.isolation(), agentId, existing.ownedPaths(),
                 null, existing.worktreeBranch(), "");
         }
+        // 原目录里可能还有没合入的改动，能接着用就别新建。
         if (!existing.worktreePath().isEmpty() && Files.isDirectory(Path.of(existing.worktreePath()))) {
             return finishWriteAllocation(ctx, existing.mode(), existing.isolation(), agentId, existing.ownedPaths(),
                 Path.of(existing.worktreePath()), existing.worktreeBranch(), "");
         }
+        // 旧目录已被清理，重新看父工作区是否还能创建工作树。
         Path base = toolFactory.resolve(ctx.workspace());
         if (worktrees == null || !worktrees.isGitRepository(base)) {
             return finishWriteAllocation(ctx, existing.mode(), "none", agentId, existing.ownedPaths(), null, "",
@@ -102,6 +106,7 @@ class SubagentServiceWorktrees {
         return recreateResumeWorktree(ctx, existing, agentId, base);
     }
 
+    /** 重建目录后一起更新子会话的工作路径，避免后续消息仍指向已删除的目录。 */
     private WorkspaceAllocation recreateResumeWorktree(RunContext ctx, SubagentRecord existing, String agentId,
         Path base) {
         try {
@@ -117,6 +122,7 @@ class SubagentServiceWorktrees {
         }
     }
 
+    /** 预览读不到时返回空值，让调用方区分无法核实和确实没有改动。 */
     GitWorktrees.Preview loadPreview(SubagentRecord record, String agentId) {
         if (worktrees == null || record.worktreePath().isEmpty()
             || !Files.isDirectory(Path.of(record.worktreePath()))) {
@@ -133,6 +139,7 @@ class SubagentServiceWorktrees {
     /** 子代理执行结束后的 Worktree 收口：无改动自动回收分支，有改动保留分支并生成审阅差异报告。 */
     WorktreeFinalization finalizeAfterRun(RunContext ctx, RunSession runSession, ExecutionPlan plan,
         List<String> toolChanged) {
+        // 直接在主工作区写入的任务沿用工具报告的文件列表。
         if (plan.worktreePath() == null || worktrees == null) {
             String note = plan.downgradeNote().isEmpty() ? "" : "\n\n[说明] " + plan.downgradeNote();
             return new WorktreeFinalization("", "", toolChanged, note);
@@ -142,11 +149,13 @@ class SubagentServiceWorktrees {
             return new WorktreeFinalization("", "", toolChanged, "");
         }
         try {
+            // 命令也可能改文件，独立目录以 Git 当前看到的差异为准。
             GitWorktrees.Preview preview = worktrees.preview(wt);
             if (preview.files().isEmpty()) return cleanupEmptyWorktree(ctx, plan, wt);
             return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), preview.files(),
                 worktreeReport(runSession, plan.initialRecord(), preview));
         } catch (RuntimeException e) {
+            // 看不清实际差异时先保留目录，不能把检查失败当成没有改动。
             log.warn("检查子代理 Worktree {} 变更失败：{}", wt, e.getMessage());
             return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), toolChanged,
                 "\n\n[Worktree] 无法核实当前差异，文件清单仅来自工具记录。独立检出保留在 " + wt + "。");
@@ -157,6 +166,7 @@ class SubagentServiceWorktrees {
         // Worktree 无任何文件改动时自动回收目录与临时分支，避免残留空分支
         try {
             worktrees.remove(wt, true);
+            // 清理后把子会话指回父目录，以便后续还能继续派发任务。
             if (sessions != null && !plan.childSessionId().isEmpty()) {
                 sessions.moveToWorkspace(plan.childSessionId(), ctx.workspace());
             }
@@ -169,6 +179,7 @@ class SubagentServiceWorktrees {
         }
     }
 
+    /** 给父任务看差异的同时记住这次版本，合入前还会核对文件是否变过。 */
     static String worktreeReport(RunSession runSession, SubagentRecord record, GitWorktrees.Preview preview) {
         runSession.reviewedRevisions.put(record.agentId(), preview.revision());
         StringBuilder note = new StringBuilder("\n\n<worktree>\n");
@@ -179,6 +190,7 @@ class SubagentServiceWorktrees {
         note.append("changed_files: ").append(preview.files()).append('\n');
         note.append(
             "status: preserved_for_review（独立工作区改动尚未合入。审阅后调用 merge_agent_worktree 并传入 expected_revision，合入后在主工作区重新验证。）\n");
+        // 过长的差异只截正文，前面的版本号和文件清单要完整保留。
         if (preview.diff() == null || preview.diff().isBlank()) return note.append("</worktree>").toString();
         String diff = preview.diff().strip();
         if (diff.length() > MAX_WORKTREE_PREVIEW_CHARS) {
@@ -193,6 +205,7 @@ class SubagentServiceWorktrees {
             return "";
         }
         Path wt = Path.of(record.worktreePath());
+        // 只有明确要求丢弃时才跳过差异检查，单纯停任务不能删掉未合入的改动。
         if (discardWorktree) {
             return removeAndClear(record, wt, "已丢弃 Worktree 分支 " + record.worktreeBranch());
         }
@@ -200,6 +213,7 @@ class SubagentServiceWorktrees {
             return "";
         }
         try {
+            // 没要求丢弃就先确认没有改动，预览失败也保留现场。
             GitWorktrees.Preview preview = worktrees.preview(wt);
             if (preview.files().isEmpty()) {
                 return removeAndClear(record, wt, "Worktree 无改动已自动清理");
@@ -211,6 +225,7 @@ class SubagentServiceWorktrees {
         }
     }
 
+    /** 启动钩子拦住新任务时，清掉还没用过的工作树，并恢复子会话的工作目录。 */
     void cleanupVetoedWorktree(ExecutionPlan plan, RunContext ctx) {
         if (plan.worktreePath() == null || worktrees == null) {
             return;
@@ -231,6 +246,7 @@ class SubagentServiceWorktrees {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
             .orElseThrow(
                 () -> new NoSuchElementException("没有找到子代理：" + agentId + registry.availableAgentsHint(parentSessionId)));
+        // 运行中的任务还可能继续写文件，已中止的任务则要先由用户审阅或恢复核实。
         LiveAgent live = registry.findLive(agentId);
         Checks.isTrue(live == null || live.completion.isDone(),
             () -> new IllegalStateException("子代理仍在运行，请先等待完成或中止后再合入"));
@@ -241,8 +257,10 @@ class SubagentServiceWorktrees {
         Path wt = Path.of(record.worktreePath());
         Checks.isTrue(Files.isDirectory(wt),
             () -> new IllegalStateException("子代理 Worktree 目录已不存在：" + record.worktreePath()));
+        // 预览后分支和文件都可能变化，合入时再读一次。
         GitWorktrees.Preview preview = worktrees.preview(wt);
         String reviewed = expectedRevision;
+        // 工具没直接传版本号，就查这轮父任务上次看到的版本。
         if (ctx != null && reviewed == null) {
             reviewed = registry.sessionFor(parentRunId).reviewedRevisions.get(agentId);
             Checks.isTrue(reviewed != null, () -> new IllegalStateException("本轮未收到该子代理的差异，请先用 wait_agents 重新预览"));
@@ -250,6 +268,7 @@ class SubagentServiceWorktrees {
         Checks.isTrue(reviewed == null || reviewed.equals(preview.revision()),
             () -> new IllegalStateException("预览后目标分支或文件已变化，请重新预览再合入"));
         Checks.isTrue(!preview.files().isEmpty(), () -> new IllegalStateException("独立工作区没有可合入的实际改动"));
+        // 先检查每个目标文件，再确认父任务没有取消，最后才把改动交给 Git 合入。
         checkMergeTargets(record, preview, ctx);
         Checks.isTrue(ctx == null || (!ctx.parentCancelled().getAsBoolean() && !Thread.currentThread().isInterrupted()),
             () -> new IllegalStateException("父任务已取消，未合入子代理改动"));
@@ -260,6 +279,7 @@ class SubagentServiceWorktrees {
             handed.conflictedFiles(), handed.worktreeBranch(), handed.cleaned(), preview.files());
     }
 
+    /** 工作树还留着时可能有冲突待解决，确认清理成功才清空子会话的分支信息。 */
     private void recordMergedWorktree(SubagentRecord record, GitWorktrees.Handoff handed) {
         if (!handed.cleaned()) return;
         if (sessions != null && !record.childSessionId().isEmpty()) {
@@ -283,6 +303,7 @@ class SubagentServiceWorktrees {
         return store.find(agentId).orElse(record);
     }
 
+    /** 直接写主工作区时，要和同一个根会话下的其他写任务核对负责路径。 */
     private WorkspaceAllocation finishWriteAllocation(RunContext ctx, String mode, String isolation, String agentId,
         List<String> ownedPaths, Path worktreePath, String worktreeBranch, String downgradeNote) {
         if (!"write".equals(mode) || !"none".equals(isolation)) {
@@ -294,6 +315,7 @@ class SubagentServiceWorktrees {
         return new WorkspaceAllocation(isolation, worktreePath, worktreeBranch, downgradeNote, true, null);
     }
 
+    /** 整批改动都通过范围检查才能合入，避免先写了一部分才发现越界文件。 */
     private void checkMergeTargets(SubagentRecord record, GitWorktrees.Preview preview, RunContext ctx) {
         String workspace = sessions == null ? preview.base() : sessions.find(record.parentSessionId())
             .map(Session::workspace).orElseThrow(() -> new IllegalStateException("父会话已失效，未合入改动"));
@@ -301,9 +323,11 @@ class SubagentServiceWorktrees {
             ctx == null || record.role().isEmpty() ? null : ctx.profiles().find(record.role()).orElse(null);
         AgentScope scope = buildScope(record.mode(), profile, record.ownedPaths());
         try {
+            // 父会话可能切换过目录，按真实路径确认它仍在原仓库下。
             Path base = Path.of(preview.base()).toRealPath();
             Path parent = Path.of(workspace).toRealPath();
             Checks.isTrue(parent.startsWith(base), () -> new IllegalStateException("父会话工作区已变化，未合入改动"));
+            // 父工作区可能只是仓库的子目录，文件还得同时落在子代理负责的范围内。
             for (String file : preview.files()) {
                 Path target = base.resolve(file).normalize();
                 Checks.isTrue(target.startsWith(parent) && scope.allowsWritePath(file),
@@ -315,6 +339,7 @@ class SubagentServiceWorktrees {
         }
     }
 
+    /** 合入也会改主工作区，逐个文件执行父任务平时写文件时的检查。 */
     private static void verifyWriteGuard(RunContext ctx, Path base, List<String> files) {
         if (ctx == null || ctx.writeGuard() == null) return;
         for (String file : files) {
@@ -322,6 +347,7 @@ class SubagentServiceWorktrees {
         }
     }
 
+    /** 先查清原工作区再删独立目录，清理失败时保留记录以便重试。 */
     private String removeAndClear(SubagentRecord record, Path wt, String note) {
         String targetWorkspace = record.workspace();
         try {
@@ -329,12 +355,14 @@ class SubagentServiceWorktrees {
             if (meta.isPresent()) {
                 targetWorkspace = meta.get().base();
             }
+            // 目录可能已被手动删除，这时仍需清掉 Git 中残留的登记。
             if (Files.exists(wt) || meta.isPresent()) {
                 worktrees.remove(wt, true);
             }
         } catch (RuntimeException e) {
             throw new IllegalStateException("清理 Worktree 失败：" + e.getMessage(), e);
         }
+        // 确认清理完成后再改会话路径和任务记录。
         if (sessions != null && !record.childSessionId().isEmpty()) {
             sessions.moveToWorkspace(record.childSessionId(), targetWorkspace);
         }

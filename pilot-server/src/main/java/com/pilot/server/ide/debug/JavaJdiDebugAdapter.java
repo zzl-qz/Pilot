@@ -63,6 +63,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         this.breakpointRegistry = new JavaJdiBreakpointRegistry(this.workspaceRoot);
     }
 
+    /** 用单独的调试端口启动目标 JVM，等它监听后连上去。 */
     static JavaJdiDebugAdapter launch(String debugId, Path workspaceRoot, Path workdir, String classpath,
         LaunchRequest req, Map<Path, String> bpPaths) {
         String mainClass = Checks.isNotBlank(req.mainClass(), "Java Launch 模式必须提供 mainClass");
@@ -71,6 +72,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         StringBuilder stderr = new StringBuilder();
         ProcessContext proc = launchProcessContext(debugId, cmd, workdir, req.env(), stderr);
         try {
+            // 启动进程成功不等于虚拟机已经在监听，连接期间要留意进程有没有提前退出。
             VirtualMachine vm =
                 JavaJdiSupport.attachVm("127.0.0.1", port, req.effectiveTimeoutMs(), proc.getProcess(), stderr);
             AdapterTarget meta =
@@ -79,6 +81,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
             return startConnected(meta, proc, req.shouldStopOnEntry(), vm, req.initialBreakpoints(), bpPaths,
                 ExceptionBreakpointState.NONE);
         } catch (RuntimeException e) {
+            // 连接或设置初始断点失败时，会话还没交出去，自己收回刚启动的进程。
             destroyProcessTree(proc.getProcess());
             throw e;
         }
@@ -90,6 +93,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
             ExceptionBreakpointState.NONE);
     }
 
+    /** 同一段连接逻辑既能接管刚启动的子进程，也能连接用户自己启动的 JVM。 */
     static JavaJdiDebugAdapter attachManaged(String debugId, Path workspaceRoot, AttachRequest req, ProcessContext proc,
         StringBuilder stderr, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
         Checks.isTrue(req.port() != null && req.port() >= 1 && req.port() <= MAX_TCP_PORT,
@@ -105,6 +109,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
             req.initialBreakpoints(), bpPaths, initialExc);
     }
 
+    /** 在开始处理虚拟机事件前装好初始断点，避免入口一放行就错过断点。 */
     private static JavaJdiDebugAdapter startConnected(AdapterTarget meta, ProcessContext proc, boolean stopOnEntry,
         VirtualMachine vm, Map<String, List<BreakpointSpec>> initialBps, Map<Path, String> paths,
         ExceptionBreakpointState initialExc) {
@@ -131,6 +136,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, List.of());
     }
 
+    /** 虚拟机接受新设置之后，再更新界面看到的异常断点状态。 */
     @Override
     public ExceptionBreakpointState setExceptionBreakpoints(boolean caught, boolean uncaught) {
         ExceptionBreakpointState next = new ExceptionBreakpointState(caught, uncaught);
@@ -148,6 +154,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         return breakpointRegistry.allBreakpoints();
     }
 
+    /** 用户选的是继续运行，不能让上一次单步请求又把程序停住。 */
     @Override
     public void resume() {
         callJdi(() -> {
@@ -158,6 +165,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, null);
     }
 
+    /** 先给当前暂停线程装好这一次的单步请求，再让它继续执行。 */
     @Override
     protected void doStep(StepKind kind) {
         callJdi(() -> {
@@ -170,6 +178,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, null);
     }
 
+    /** 手动暂停没有对应的断点事件，要另外找出能展示调用栈的线程。 */
     @Override
     public void pause() {
         callJdi(() -> {
@@ -182,11 +191,13 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, null);
     }
 
+    /** 区分让目标 JVM 退出和仅断开调试连接，两条路径都要结束本地会话。 */
     @Override
     protected void doShutdown(boolean terminateTarget) {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        // 和单步、取变量共用一把锁，避免另一个线程查到一半断开连接。
         synchronized (jdiLock) {
             try {
                 if (terminateTarget) {
@@ -198,6 +209,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
                 log.debug("关闭 JDI VM 异常 debugId={}: {}", debugId, e.getMessage());
             }
         }
+        // 只有本次调试启动的进程才有这个句柄，外部进程没有。
         destroyProcessTree(launchedProcess);
         markJdiTerminated(terminateTarget ? "terminated" : "disconnected");
     }
@@ -208,6 +220,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
             : JavaJdiSupport.mapThreads(vm, pausedThread), List.of());
     }
 
+    /** 按线程查看调用栈，线程已经恢复运行时不能再读它的帧。 */
     @Override
     public List<StackFrameInfo> frames(String threadId) {
         return callJdi(() -> {
@@ -218,6 +231,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
             }
             List<StackFrame> raw = thread.frames();
             List<StackFrameInfo> out = new ArrayList<>(raw.size());
+            // 不同线程都有第 0 帧，帧 ID 要把线程号也带上。
             String tid = String.valueOf(thread.uniqueID());
             for (int i = 0; i < raw.size(); i++) {
                 out.add(breakpointRegistry.toFrameInfo(tid + ":" + i, raw.get(i).location()));
@@ -226,6 +240,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, List.of());
     }
 
+    /** 有对象引用就继续展开它，否则从选中的栈帧列出第一层变量。 */
     @Override
     public List<VariableInfo> variables(String frameId, String variablesReference) {
         return callJdi(() -> {
@@ -238,6 +253,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, List.of());
     }
 
+    /** 变量属于具体栈帧，同名变量可能在别的调用层里也存在。 */
     @Override
     public SetVariableResult setVariable(String frameId, String scope, String name, String value) {
         return callJdi(() -> {
@@ -247,6 +263,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, SetVariableResult.failure(name, "目标 JVM 已断开连接"));
     }
 
+    /** 把暂停方式一起交给求值器，手动暂停时能做的操作更少。 */
     @Override
     public EvaluateResult evaluate(String frameId, String expression) {
         return callJdi(() -> {
@@ -256,6 +273,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }, EvaluateResult.failure("目标 JVM 已断开连接"));
     }
 
+    /** 调试操作和事件处理共用一把锁，目标已断开时按各接口约定返回。 */
     private <T> T callJdi(JdiAction<T> action, T disconnectedFallback) {
         synchronized (jdiLock) {
             try {
@@ -269,6 +287,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 退出、断连和事件线程异常都会中止调试，异常时还要留下原因。 */
     private void runEventLoop() {
         try {
             drainEventQueue();
@@ -284,6 +303,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 等事件时不能占住调试锁，否则界面的暂停和继续请求也会跟着卡住。 */
     private void drainEventQueue() throws InterruptedException {
         while (!closed.get()) {
             EventSet set = vm.eventQueue().remove();
@@ -295,6 +315,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 虚拟机可能一批送来多条事件，整批看完再决定要不要继续跑。 */
     private boolean handleEventSetLocked(EventSet set) {
         boolean resume = true;
         for (Event event : set) {
@@ -302,10 +323,12 @@ class JavaJdiDebugAdapter extends DebugAdapter {
                 enterPausedLocked(set, start.thread(), "entry", true, Map.of());
                 resume = false;
             } else if (event instanceof ClassPrepareEvent p) {
+                // 类刚加载时只补装断点，不能覆盖同一批里其他事件要求的暂停。
                 breakpointRegistry.onClassPrepared(vm, p.referenceType(), events);
             } else if (event instanceof BreakpointEvent bp && !handleBreakpointEventLocked(set, bp)) {
                 resume = false;
             } else if (event instanceof ExceptionEvent exc) {
+                // 异常已经让程序停下，旧的单步请求要清掉，免得继续时立刻又停。
                 JavaJdiSupport.deleteStepRequests(vm);
                 String desc = JavaJdiSupport.describeException(exc);
                 appendOutput("stderr", "[异常中断] " + desc);
@@ -317,6 +340,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
                 enterPausedLocked(set, step.thread(), "step", true, Map.of());
                 resume = false;
             } else if (event instanceof VMDeathEvent || event instanceof VMDisconnectEvent) {
+                // 虚拟机退出后，事件集也不能再恢复。
                 markJdiTerminated("exited");
                 return false;
             }
@@ -324,6 +348,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         return resume;
     }
 
+    /** 条件不满足就继续，日志断点只输出内容，普通断点才真正停下来。 */
     private boolean handleBreakpointEventLocked(EventSet set, BreakpointEvent event) {
         ManagedBp bp = breakpointRegistry.resolveEventBreakpoint(event);
         if (!passesBreakpointCondition(bp, event)) return true;
@@ -337,6 +362,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         return false;
     }
 
+    /** 条件表达式算不出来时把文件和行号写到控制台，并跳过这个断点。 */
     private boolean passesBreakpointCondition(ManagedBp bp, BreakpointEvent event) {
         if (bp == null || !bp.getSpec().hasCondition()) return true;
         try {
@@ -348,6 +374,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         }
     }
 
+    /** 先记录是哪条线程因为什么停下，再把暂停的位置通知界面。 */
     private void enterPausedLocked(EventSet set, ThreadReference thread, String reason, boolean byEvent,
         Map<String, Object> extra) {
         pausedEventSet = set;
@@ -355,6 +382,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         pausedByEvent = byEvent;
         lastPauseReason = reason;
         lastPauseDescription = extra.get("description") instanceof String d ? d : null;
+        // 上一次停顿时展开过的对象不能带到新的现场。
         evaluator.clearReferences();
         currentLocation = null;
         try {
@@ -364,10 +392,12 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         } catch (IncompatibleThreadStateException e) {
             log.debug("读取栈顶位置失败: {}", e.getMessage());
         }
+        // 即使读不到栈顶位置，虚拟机仍是暂停的，用户得能点继续。
         state = DebugSessionState.PAUSED;
         events.emit("paused", reason, currentThreadId(), currentLocation, extra);
     }
 
+    /** 恢复前先清掉旧的变量引用和暂停位置。 */
     private void resumeLocked() {
         evaluator.clearReferences();
         String tid = currentThreadId();
@@ -378,6 +408,7 @@ class JavaJdiDebugAdapter extends DebugAdapter {
         lastPauseDescription = null;
         currentLocation = null;
         state = DebugSessionState.RUNNING;
+        // 被事件挂起就恢复那批事件，手动暂停则对应恢复整个虚拟机。
         if (set != null) {
             set.resume();
         } else {

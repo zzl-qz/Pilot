@@ -51,6 +51,7 @@ final class BuildModuleScanner {
     private BuildModuleScanner() {
     }
 
+    /** 根目录已经有 pom 时从它往下找模块，否则看看一级目录里有没有独立项目。 */
     static List<Path> findMavenRoots(Path root, Set<String> ignoredDirs) {
         if (isRegularNonLink(root.resolve("pom.xml"))) {
             return List.of(root);
@@ -58,6 +59,7 @@ final class BuildModuleScanner {
         return listDirectChildProjects(root, ignoredDirs, List.of("pom.xml"));
     }
 
+    /** Gradle 的多模块项目在根目录可能只有 settings 文件，也算一个入口。 */
     static List<Path> findGradleRoots(Path root, Set<String> ignoredDirs) {
         if (!firstExistingFile(root,
             List.of("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle")).isEmpty()) {
@@ -76,6 +78,7 @@ final class BuildModuleScanner {
         return List.copyOf(modules);
     }
 
+    /** 沿每一层 pom 声明的模块向下找，见过的目录不再进去。 */
     private static void collectMavenRecursive(Path projectDir, Path currentDir, int depth, PathValidator validator,
         Set<String> ignoredDirs, Set<Path> visited, LinkedHashSet<String> modules) {
         if (depth >= MAX_MAVEN_MODULE_DEPTH || modules.size() >= MAX_MODULES || !visited.add(currentDir)) {
@@ -100,6 +103,7 @@ final class BuildModuleScanner {
         }
     }
 
+    /** 模块名相对声明它的那份 pom 解析，保存时统一改成相对项目根目录的路径。 */
     private static void resolveMavenModule(Path projectDir, Path currentDir, String rawModule, PathValidator validator,
         LinkedHashSet<String> modules, List<Path> nextDirs) {
         String normalized = RunConfiguration.normalizeRelativePath(rawModule);
@@ -140,6 +144,7 @@ final class BuildModuleScanner {
         return List.copyOf(modules);
     }
 
+    /** Gradle 写的是 :app:api，落到目录里就是 app/api。 */
     private static void collectGradleIncludeArgs(Path projectDir, PathValidator validator, String args,
         LinkedHashSet<String> modules) {
         Matcher tokenMatcher = QUOTED_TOKEN.matcher(args);
@@ -149,6 +154,7 @@ final class BuildModuleScanner {
         }
     }
 
+    /** 只接受项目内实际存在的子目录，链接指向的目录不参与扫描。 */
     private static void resolveGradleSubproject(Path projectDir, PathValidator validator, String raw,
         LinkedHashSet<String> modules) {
         String normalized = RunConfiguration.normalizeRelativePath(raw);
@@ -164,6 +170,7 @@ final class BuildModuleScanner {
         }
     }
 
+    /** 尽量从 XML 结构里找模块，正在编辑的 pom 即使暂时不完整也可以试着读。 */
     static List<String> parseMavenModules(Path pomFile) {
         String content = readBoundedUtf8(pomFile, MAX_CONFIG_FILE_BYTES);
         if (content.isBlank()) return List.of();
@@ -172,6 +179,7 @@ final class BuildModuleScanner {
             collectXmlModuleNodes(parseXmlSafely(content), modules);
         } catch (ParserConfigurationException | SAXException | IOException error) {
             log.warn("安全解析 pom.xml 失败，回退正则提取子模块（{}）：{}", pomFile.getFileName(), error.getMessage());
+            // 这里只提取模块名，后面还要逐个检查路径能不能用。
             Matcher matcher = XML_MODULE_FALLBACK.matcher(content);
             while (matcher.find() && modules.size() < MAX_MODULES) {
                 modules.add(matcher.group(1).strip());
@@ -180,6 +188,7 @@ final class BuildModuleScanner {
         return modules;
     }
 
+    /** 只看 modules 直接包含的 module，避免把其他同名标签当成项目。 */
     private static void collectXmlModuleNodes(Document doc, List<String> modules) {
         NodeList nodes = doc.getElementsByTagName("module");
         for (int i = 0; i < nodes.getLength() && modules.size() < MAX_MODULES; i++) {
@@ -191,6 +200,7 @@ final class BuildModuleScanner {
         }
     }
 
+    /** 扫描陌生项目的 pom 时，不能让 XML 解析器额外读本地文件或访问网络。 */
     static Document parseXmlSafely(String content) throws ParserConfigurationException, SAXException, IOException {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
@@ -205,6 +215,7 @@ final class BuildModuleScanner {
         return factory.newDocumentBuilder().parse(new InputSource(new StringReader(content)));
     }
 
+    /** 根目录没有构建文件时只往下找一级，避免把整棵依赖目录都扫一遍。 */
     private static List<Path> listDirectChildProjects(Path root, Set<String> ignoredDirs, List<String> markerFiles) {
         List<Path> subProjects = new ArrayList<>();
         try (Stream<Path> children = Files.list(root)) {
@@ -229,6 +240,7 @@ final class BuildModuleScanner {
         return path != null && Files.isRegularFile(path) && !Files.isSymbolicLink(path);
     }
 
+    /** 太大的配置文件直接跳过，检查大小后文件还可能继续增长，所以读取也要限量。 */
     static String readBoundedUtf8(Path file, int maxBytes) {
         try (InputStream input =
             Files.size(file) > maxBytes ? InputStream.nullInputStream() : Files.newInputStream(file)) {

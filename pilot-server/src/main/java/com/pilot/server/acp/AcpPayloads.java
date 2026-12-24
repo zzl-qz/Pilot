@@ -23,10 +23,12 @@ final class AcpPayloads {
     private AcpPayloads() {
     }
 
+    /** 握手时告诉编辑器能开哪些功能，避免它发来处理不了的内容。 */
     static Map<String, Object> initializeResult(int negotiatedVersion, String serverName, String version) {
         Map<String, Object> serverInfo = Map.of("name", serverName, "version", version);
         Map<String, Object> agentInfo = Map.of("name", serverName, "title", "Pilot", "version", version);
         Map<String, Object> fsCaps = Map.of("readTextFile", true, "writeTextFile", true, "listDirectory", true);
+        // 可以把文件里的文字随问题传过来，图片和音频还不支持。
         Map<String, Object> promptCaps = Map.of("image", false, "audio", false, "embeddedContext", true);
         Map<String, Object> agentCaps = new LinkedHashMap<>();
         agentCaps.put("loadSession", true);
@@ -48,6 +50,7 @@ final class AcpPayloads {
         return update;
     }
 
+    /** 第一次报告工具调用时附上标题和输入，后续按同一个 ID 更新。 */
     static Map<String, Object> toolCallUpdate(String toolCallId, String title, String kind, String status,
         Map<String, Object> rawInput) {
         Map<String, Object> update = new LinkedHashMap<>();
@@ -62,6 +65,7 @@ final class AcpPayloads {
         return update;
     }
 
+    /** 工具可以只有结束状态，没有文本输出时就省略内容。 */
     static Map<String, Object> toolCallResultUpdate(String toolCallId, String status, String textOutput) {
         Map<String, Object> update = new LinkedHashMap<>();
         update.put("sessionUpdate", "tool_call_update");
@@ -74,6 +78,7 @@ final class AcpPayloads {
         return update;
     }
 
+    /** 让用户看得出是哪次工具调用在等确认，以及这次有哪些选择。 */
     static Map<String, Object> permissionRequestParams(String sessionId, PermissionRequest request) {
         Map<String, Object> toolCall = new LinkedHashMap<>();
         toolCall.put("toolCallId", request.toolCallId());
@@ -81,6 +86,7 @@ final class AcpPayloads {
         toolCall.put("kind", request.kind() == null ? "execute" : request.kind());
         toolCall.put("status", "pending");
 
+        // 调用方没给选项时只询问这一次，不额外提供长期授权。
         List<PermissionOption> rawOptions = (request.options() == null || request.options().isEmpty())
             ? List.of(new PermissionOption("allow_once", "Allow once", "allow_once"),
                 new PermissionOption("reject_once", "Reject", "reject_once"))
@@ -97,6 +103,7 @@ final class AcpPayloads {
         return params;
     }
 
+    /** 不同客户端回传的确认格式不一样，没明确同意就不放行。 */
     static PermissionDecision parsePermissionResponse(JsonNode response) {
         if (response == null || response.has("error")) {
             return new PermissionDecision(false, "rejected", false);
@@ -105,10 +112,12 @@ final class AcpPayloads {
         if (result == null || !result.isObject()) {
             return new PermissionDecision(false, "rejected", false);
         }
+        // 只回一个布尔值的客户端，最多当作允许一次。
         if (result.has("approved") && result.get("approved").isBoolean()) {
             boolean ok = result.get("approved").asBoolean();
             return new PermissionDecision(ok, ok ? "allow_once" : "reject_once", false);
         }
+        // 有的客户端把选项包在 outcome 里，也有的直接返回选项 ID。
         JsonNode outcome = result.get("outcome");
         String optionId = "";
         if (outcome != null && outcome.isObject()) {
@@ -122,6 +131,7 @@ final class AcpPayloads {
             optionId = result.get("optionId").asText();
         }
         String lower = optionId.strip().toLowerCase(Locale.ROOT);
+        // 取消会结束整轮，拒绝某个工具只影响本次调用。
         if ("cancelled".equals(lower)) {
             return new PermissionDecision(false, "cancelled", true);
         }
@@ -129,6 +139,7 @@ final class AcpPayloads {
         return new PermissionDecision(approved, optionId.isBlank() ? "rejected" : optionId, false);
     }
 
+    /** 终端还在跑时就可以取输出，此时没有退出码。 */
     static Map<String, Object> terminalOutputResult(TerminalOutput output) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("output", output.output());
@@ -144,6 +155,7 @@ final class AcpPayloads {
         return result;
     }
 
+    /** 提问可以是整段字符串，也可以把问题和选中的文件内容分成几块传来。 */
     static String extractPromptText(JsonNode promptNode) {
         Checks.isNotNull(promptNode,
             () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS, "Missing required parameter: prompt"));
@@ -152,6 +164,7 @@ final class AcpPayloads {
         }
         Checks.isTrue(promptNode.isArray(), () -> new AcpProtocol.RpcException(AcpProtocol.ERR_INVALID_PARAMS,
             "Parameter prompt must be a content block array or string"));
+        // 按原顺序取文字，同一块已有正文就不再读里面的资源。
         List<String> parts = new ArrayList<>();
         for (JsonNode block : promptNode) {
             if (!block.isObject()) continue;
@@ -167,6 +180,7 @@ final class AcpPayloads {
         return String.join("\n", parts);
     }
 
+    /** 参数要逐个保留，不能拼成一条命令再按空格拆开。 */
     static List<String> parseStringList(JsonNode node) {
         if (node == null || node.isNull()) {
             return List.of();
@@ -182,6 +196,7 @@ final class AcpPayloads {
         return List.copyOf(result);
     }
 
+    /** 兼容键值对象和一组 name、value 条目两种写法。 */
     static Map<String, String> parseEnvMap(JsonNode node) {
         if (node == null || node.isNull()) return Map.of();
         if (node.isArray()) return parseEnvArray(node);

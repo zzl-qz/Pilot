@@ -60,6 +60,7 @@ public class AgentManagerService {
         this.questions = Checks.isNotNull(questions, "questions 不能为空");
         this.aggregator =
             new AgentManagerOverviewAggregator(this.sessions, validProjects, this.runs, this.approvals, this.questions);
+        // 有人答了问题或处理了审批，已经打开的各个管理面板也要跟着刷新。
         if (approvals instanceof InMemoryApprovalBroker memory) {
             memory.addListener(brokerListener);
         }
@@ -89,6 +90,7 @@ public class AgentManagerService {
         changeListeners.remove(listener);
     }
 
+    /** 关服务时解除订阅，别让旧实例继续接收用户操作。 */
     @PreDestroy
     public void shutdown() {
         if (approvals instanceof InMemoryApprovalBroker memory) {
@@ -113,6 +115,7 @@ public class AgentManagerService {
         PendingApproval brokerItem = approvals.find(cleanCallId).orElse(null);
         SubagentTarget subTarget = findSubagentTarget(cleanCallId, brokerItem);
         PermissionTier tier = resolveTierForItem(brokerItem, subTarget);
+        // 管理面板也要守住逐次确认的限制，不能把不可逆操作夹在批量同意里。
         Checks.isTrue(!(autoAllow && approved && tier == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE),
             "安全等级 OUT_OF_SANDBOX_IRREVERSIBLE 禁止自动放行或批量绕过，必须逐次人工确认");
 
@@ -122,6 +125,7 @@ public class AgentManagerService {
         }
         String agentId = subTarget != null ? subTarget.getAgentId()
             : AgentManagerOverviewAggregator.extractAgentId(cleanCallId, brokerItem == null ? null : brokerItem.args());
+        // 只有这次确实处理了请求才广播，超时或重复点击不再通知。
         boolean resolved = delegateApprovalResolution(cleanCallId, subTarget, approved, reason);
         if (resolved) {
             notifyChanged();
@@ -145,6 +149,7 @@ public class AgentManagerService {
         String cleanSessionId = Checks.isNotBlank(sessionId, "sessionId 不能为空");
         RunStarter starter = this.runStarter;
         Optional<String> active = runs.activeRun(cleanSessionId);
+        // 运行记录里没查到时，再向实际启动任务的服务确认一次。
         if (active.isEmpty() && starter != null) {
             active = starter.activeRun(cleanSessionId);
         }
@@ -154,6 +159,7 @@ public class AgentManagerService {
 
         String runId = active.get();
         boolean cancelled;
+        // 能找到启动服务就让它停止任务，否则这里只能移除登记的运行记录。
         if (starter != null) {
             cancelled = starter.cancel(runId);
         } else {
@@ -170,6 +176,7 @@ public class AgentManagerService {
         changeListeners.broadcast(Runnable::run);
     }
 
+    /** 子代理自己可能还在等确认，先交给它处理，无法接收时再找公共审批列表。 */
     private boolean delegateApprovalResolution(String callId, SubagentTarget target, boolean approved, String reason) {
         SubagentService service = this.subagents;
         if (service == null || target == null) return approvals.resolve(callId, approved, reason);
@@ -184,6 +191,7 @@ public class AgentManagerService {
         return approvals.resolve(callId, approved, reason);
     }
 
+    /** 用调用编号找出正在等待的子代理，不能仅凭会话 ID 决定交给谁。 */
     private SubagentTarget findSubagentTarget(String callId, PendingApproval brokerItem) {
         SubagentService service = this.subagents;
         if (service == null) return null;
@@ -209,6 +217,7 @@ public class AgentManagerService {
         return null;
     }
 
+    /** 两处都记下了这次审批时，先用公共记录里更完整的参数判断风险。 */
     private static PermissionTier resolveTierForItem(PendingApproval brokerItem, SubagentTarget target) {
         if (brokerItem != null) {
             return AgentManagerOverviewAggregator.resolveTier(

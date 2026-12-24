@@ -42,6 +42,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
         this.ansiEnabled = ansiEnabled;
     }
 
+    /** 多个工具同时请求审批时，终端一次只能问一个。 */
     @Override
     public CompletableFuture<Boolean> register(String callId, String toolName, String argsSummary,
         Map<String, Object> args) {
@@ -51,6 +52,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
         boolean irreversible = PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE.name().equalsIgnoreCase(tierRaw);
         String key = approvalKey(safeTool);
 
+        // 不可撤销的操作每次都要问，不能复用本会话先前的放行记录。
         if (!irreversible && sessionAllowedKeys.contains(key)) {
             out.println(style(ANSI_DIM, "  ↳ [自动放行] 工具 " + safeTool + "（本会话已同类授权）"));
             out.flush();
@@ -58,6 +60,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
         }
 
         synchronized (promptLock) {
+            // 等锁时用户可能刚给同名工具选了“一直允许”，拿到锁后再看一次。
             if (!irreversible && sessionAllowedKeys.contains(key)) {
                 out.println(style(ANSI_DIM, "  ↳ [自动放行] 工具 " + safeTool + "（本会话已同类授权）"));
                 out.flush();
@@ -69,6 +72,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
         }
     }
 
+    /** 拒绝原因按这次调用取走，同一个工具下次执行不能沿用上次的原因。 */
     @Override
     public String takeRejectionReason(String callId) {
         if (callId == null || callId.isBlank()) {
@@ -93,6 +97,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
         out.flush();
     }
 
+    /** 只有明确回答同意才执行，没输入、读失败和直接回车都拒绝。 */
     private boolean readDecision(String callId, String key, boolean irreversible) {
         if (input == null) {
             recordRejection(callId, "非交互输入，已自动拒绝");
@@ -109,6 +114,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
             out.flush();
             return false;
         }
+        // 输入流关闭不会抛异常，读到空引用也要结束审批。
         if (line == null) {
             recordRejection(callId, "输入已结束（EOF），自动拒绝");
             out.println("（输入已结束，自动拒绝）");
@@ -120,6 +126,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
             return true;
         }
         if ("a".equals(choice) || "always".equals(choice)) {
+            // 不可逆操作即使输入 always 也只允许本次。
             if (!irreversible) {
                 sessionAllowedKeys.add(key);
             } else {
@@ -142,6 +149,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
         return toolName.toLowerCase(Locale.ROOT);
     }
 
+    /** 有摘要先展示摘要，否则尽量让用户看到要执行的命令或要改的文件。 */
     private static String resolveSummary(String argsSummary, Map<String, Object> args) {
         if (argsSummary != null && !argsSummary.isBlank()) {
             return argsSummary.strip();
@@ -157,6 +165,7 @@ public class InteractiveCliApprovalBroker implements ApprovalBroker {
         return "（无参数摘要）";
     }
 
+    /** 风险等级只能说明大类，有具体撤销说明时一起显示给用户。 */
     private static String formatTier(String tierRaw, String note) {
         String label = switch (tierRaw.toUpperCase(Locale.ROOT)) {
             case "OUT_OF_SANDBOX_IRREVERSIBLE" -> "高风险·不可逆 (" + tierRaw + ")";

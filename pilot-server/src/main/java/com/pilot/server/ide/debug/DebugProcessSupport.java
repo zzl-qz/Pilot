@@ -56,6 +56,7 @@ final class DebugProcessSupport {
             throw new IllegalStateException("启动调试子进程失败: " + e.getMessage(), e);
         }
 
+        // 分别读两个输出通道，控制台能区分来源，连接失败时也能带上错误输出。
         startOutputPump("pilot-dbg-" + debugId + "-out", process.getInputStream(),
             line -> emitConsole(console, events, "stdout", line));
         startOutputPump("pilot-dbg-" + debugId + "-err", process.getErrorStream(), line -> {
@@ -65,6 +66,7 @@ final class DebugProcessSupport {
         return new ProcessContext(process, console, events);
     }
 
+    /** 只留有限的启动错误供连接失败时查看，不能让后台进程一直往这里追加。 */
     private static void appendStderrTail(StringBuilder stderrTail, String line) {
         if (stderrTail == null) return;
         synchronized (stderrTail) {
@@ -121,12 +123,14 @@ final class DebugProcessSupport {
         long delayMs = INITIAL_RETRY_DELAY_MS;
         Exception[] lastError = new Exception[1];
         while (System.currentTimeMillis() < deadline) {
+            // 进程已经退出就不必再等端口，直接报告退出码和启动错误。
             ensureProcessAlive(label, proc, stderr);
             T result = attemptProbe(probe, lastError);
             if (result != null) return result;
             sleepQuietly(Math.min(delayMs, Math.max(20L, deadline - System.currentTimeMillis())));
             delayMs = Math.min(delayMs + RETRY_DELAY_STEP_MS, MAX_RETRY_DELAY_MS);
         }
+        // 超时时把最近一次连接失败的原因也带上，方便分清是拒绝连接还是别的问题。
         Exception last = lastError[0];
         String detail = "timeout";
         if (last != null) {
@@ -135,6 +139,7 @@ final class DebugProcessSupport {
         throw new IllegalStateException(label + " 连接超时（" + timeoutMs + "ms）: " + detail, last);
     }
 
+    /** 只有自己启动的进程才能检查退出状态，连接外部进程时没有进程对象。 */
     private static void ensureProcessAlive(String label, Process proc, StringBuilder stderr) {
         if (proc == null || proc.isAlive()) return;
         String tail = stderr == null ? "" : stderr.toString().strip();
@@ -142,6 +147,7 @@ final class DebugProcessSupport {
             label + " 调试进程提前退出（exit=" + proc.exitValue() + "）" + (tail.isEmpty() ? "" : ": " + tail));
     }
 
+    /** 调试端口可能还没就绪，暂存这次错误，下一轮仍可重试。 */
     private static <T> T attemptProbe(RetryProbe<T> probe, Exception[] lastError) {
         try {
             return probe.attempt();

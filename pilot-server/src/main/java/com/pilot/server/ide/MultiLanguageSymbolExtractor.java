@@ -63,6 +63,7 @@ class MultiLanguageSymbolExtractor {
     /** 将文件扩展名映射为前端与诊断共用的标准语言标识 */
     static String languageForExtension(String ext) {
         String lower = ext == null ? "" : ext.toLowerCase(Locale.ROOT);
+        // 文件后缀不同也可能用同一套解析规则，比如 tsx 和 ts。
         return switch (lower) {
             case "java" -> "java";
             case "ts", "tsx", "mts", "cts" -> "typescript";
@@ -119,6 +120,7 @@ class MultiLanguageSymbolExtractor {
         return Texts.oneLine(text, MAX_SIGNATURE_CHARS);
     }
 
+    /** 在已有的类型和方法清单上补 Java 常量和没有方法体的声明。 */
     private List<ExtractedSymbol> extractJava(String path, List<String> lines) {
         List<ExtractedSymbol> symbols = new ArrayList<>(fromCoreEntries(javaExtractor.extractSymbols(path, lines)));
         Set<Integer> existingLines = new HashSet<>();
@@ -130,6 +132,7 @@ class MultiLanguageSymbolExtractor {
                 types.add(sym);
             }
         }
+        // 先遮掉注释和字符串，核心解析器已经认出的行就不再添加。
         List<String> masked = SourceLexHelper.maskCStyle(lines);
         for (int i = 0; i < lines.size(); i++) {
             int lineNo = i + 1;
@@ -147,6 +150,7 @@ class MultiLanguageSymbolExtractor {
                     container));
                 continue;
             }
+            // 声明和普通调用都可能以括号加分号结尾，赋值、构造对象等语句得排除。
             Matcher abstractMethod = JAVA_ABSTRACT_METHOD.matcher(maskedLine);
             if (abstractMethod.find() && !CONTROL_KEYWORDS.contains(abstractMethod.group(1))
                 && !maskedLine.contains("=") && !maskedLine.contains("->") && !isJavaStatementLine(maskedLine)) {
@@ -158,6 +162,7 @@ class MultiLanguageSymbolExtractor {
         return List.copyOf(symbols);
     }
 
+    /** 在脚本大纲里补上导出的常量和类型中的成员方法。 */
     private List<ExtractedSymbol> extractTypeScriptAndJs(String path, List<String> lines) {
         List<ExtractedSymbol> symbols = new ArrayList<>(fromCoreEntries(tsExtractor.extractSymbols(path, lines)));
         Set<Integer> existingLines = new HashSet<>();
@@ -176,6 +181,7 @@ class MultiLanguageSymbolExtractor {
             }
             String raw = lines.get(i);
             String maskedLine = masked.get(i);
+            // 常量可以在文件顶层声明，不必先找到所属的类。
             Matcher exportConst = TS_EXPORT_CONST.matcher(maskedLine);
             if (exportConst.find()) {
                 int endLine = SourceLexHelper.findBraceEndLine(masked, i);
@@ -185,6 +191,7 @@ class MultiLanguageSymbolExtractor {
             }
             Matcher method = TS_CLASS_METHOD.matcher(maskedLine);
             if (!method.find() || CONTROL_KEYWORDS.contains(method.group(1))) continue;
+            // 形似方法的调用到处都有，只有落在类型内部才收为成员。
             String container = enclosingContainer(types, lineNo);
             if (container.isEmpty()) continue;
             int endLine = SourceLexHelper.findBraceEndLine(masked, i);
@@ -194,6 +201,7 @@ class MultiLanguageSymbolExtractor {
         return List.copyOf(symbols);
     }
 
+    /** 排除创建对象和以语句关键字开头的行，少把调用认成新方法。 */
     private static boolean isJavaStatementLine(String maskedLine) {
         String trimmed = maskedLine.stripLeading();
         if (trimmed.contains(" new ") || trimmed.startsWith("new ")) {
@@ -204,6 +212,7 @@ class MultiLanguageSymbolExtractor {
         return JAVA_STATEMENT_KEYWORDS.contains(firstWord);
     }
 
+    /** 把原生解析器给出的类型名换成编辑器大纲里用的名字。 */
     private static String mapNativeKind(String raw) {
         if (raw == null) {
             return "function";
@@ -224,10 +233,12 @@ class MultiLanguageSymbolExtractor {
             case "SELECTOR" -> "selector";
             case "KEY" -> "key";
             case "TEST" -> "test";
+            // 未识别的种类仍保留名称和位置，先按普通函数展示。
             default -> "function";
         };
     }
 
+    /** 保留索引提供的文件和起止行，只把签名缩短到适合列表预览的长度。 */
     private static List<ExtractedSymbol> fromCoreEntries(List<SymbolEntry> entries) {
         if (entries == null || entries.isEmpty()) {
             return List.of();
@@ -255,6 +266,7 @@ class MultiLanguageSymbolExtractor {
         };
     }
 
+    /** 内部类和外部类都覆盖这一行时，跨度最小的才是最近的所属类型。 */
     private static String enclosingContainer(List<ExtractedSymbol> types, int lineNo) {
         String best = "";
         int bestSpan = Integer.MAX_VALUE;

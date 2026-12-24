@@ -58,6 +58,7 @@ class NodeCdpTransport {
         }
         int id = cdpId.incrementAndGet();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        // 先让接收端能找到这次请求，再把命令发到连接上。
         pending.put(id, future);
         ws.sendText(Jsons.toJson(Map.of("id", id, "method", method, "params", params == null ? Map.of() : params)),
             true).whenComplete((ignored, err) -> {
@@ -67,6 +68,7 @@ class NodeCdpTransport {
                 }
             });
         try {
+            // 发出消息只代表写入成功，实际命令结果还得等同一 ID 的回包。
             return future.get(CDP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (Exception e) {
             pending.remove(id);
@@ -86,6 +88,7 @@ class NodeCdpTransport {
         failPending(error);
     }
 
+    /** 正常关闭要等对方回应，超时后直接断开，不能卡住调试器退出。 */
     private static void closeSocketQuietly(WebSocket ws) {
         if (ws == null) return;
         try {
@@ -96,6 +99,7 @@ class NodeCdpTransport {
         }
     }
 
+    /** 调试连接断开后，所有尚未收到回复的命令都要结束等待。 */
     void failPending(Throwable error) {
         pending.forEach((id, future) -> {
             pending.remove(id);
@@ -103,6 +107,7 @@ class NodeCdpTransport {
         });
     }
 
+    /** 一条连接同时接收命令回包和 Node 主动发来的事件。 */
     private void onMessage(String rawJson) {
         JsonNode msg;
         try {
@@ -111,6 +116,7 @@ class NodeCdpTransport {
             log.debug("忽略无法解析的 CDP 消息: {}", e.getMessage());
             return;
         }
+        // 带 ID 的消息只交给对应的请求，即使它已超时也不能把回包当事件发出去。
         if (msg.has("id")) {
             CompletableFuture<JsonNode> future = pending.remove(msg.path("id").asInt());
             if (future != null && msg.has("error")) {
@@ -128,6 +134,7 @@ class NodeCdpTransport {
 
         private final StringBuilder buffer = new StringBuilder(); // 分片文本帧重组缓冲
 
+        /** 一条消息可能拆成几段送达，收到最后一段再尝试解析 JSON。 */
         @Override
         public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
             buffer.append(data);
@@ -140,6 +147,7 @@ class NodeCdpTransport {
             return null;
         }
 
+        /** 先唤醒还在等命令结果的线程，再通知调试会话目标已退出。 */
         @Override
         public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
             closed.set(true);

@@ -62,6 +62,7 @@ public class AgentManagerController {
     private final Runnable changeListener = () -> broadcastOverview(true); // 总览变更即时广播回调
     private volatile String lastFingerprint = ""; // 最近一次广播快照的去重指纹
 
+    /** 变化时主动通知页面，同时定期检查没有触发通知的状态变化。 */
     @Autowired
     public AgentManagerController(AgentManagerService manager, ObjectMapper objectMapper) {
         this.manager = Checks.isNotNull(manager, "manager 不能为空");
@@ -80,6 +81,7 @@ public class AgentManagerController {
         return manager.overview();
     }
 
+    /** 每个管理面板建立一条连接，关闭窗口后停止向它推送。 */
     @GetMapping(value = "/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter events(HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
@@ -102,11 +104,13 @@ public class AgentManagerController {
         emitter.onCompletion(() -> subscribers.remove(emitter));
         emitter.onTimeout(() -> removeAndComplete(emitter));
         emitter.onError(error -> removeAndComplete(emitter));
+        // 刚打开时先发当前状态，不能等到下一次审批或任务变化才有画面。
         sendAsync(emitter, SseEmitter.event().id(Long.toString(eventIds.incrementAndGet())).name("overview")
             .data(objectMapper.writeValueAsString(manager.overview())));
         return emitter;
     }
 
+    /** 必须明确给出同意或拒绝，不能把少传字段当作用户点了拒绝。 */
     @PostMapping("/approvals/{callId}")
     public AgentManagerService.ApprovalResolution resolveApproval(@PathVariable String callId,
         @RequestBody(required = false) ApprovalRequest request) {
@@ -119,6 +123,7 @@ public class AgentManagerController {
         return result;
     }
 
+    /** 问题可能已在其他窗口回答，只有还在等待时才能接收答案。 */
     @PostMapping("/questions/{callId}")
     public AgentManagerService.QuestionAnswerResult answerQuestion(@PathVariable String callId,
         @RequestBody(required = false) QuestionRequest request) {
@@ -131,6 +136,7 @@ public class AgentManagerController {
         return result;
     }
 
+    /** 只取消指定会话正在跑的任务，没有运行中任务就明确告诉用户。 */
     @PostMapping("/sessions/{sessionId}/cancel")
     public AgentManagerService.CancelRunResult cancelRun(@PathVariable String sessionId) {
         AgentManagerService.CancelRunResult result = runValidated(() -> manager.cancelRun(sessionId));
@@ -139,6 +145,7 @@ public class AgentManagerController {
         return result;
     }
 
+    /** 先停掉产生通知的两条来源，再关闭已有连接和发送线程。 */
     @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdown() {
@@ -159,6 +166,7 @@ public class AgentManagerController {
         }
     }
 
+    /** 没人订阅就不用汇总，数据没变化时仍要定期发心跳。 */
     private void pollTick() {
         if (closed.get() || subscribers.isEmpty()) {
             return;
@@ -169,18 +177,21 @@ public class AgentManagerController {
         }
     }
 
+    /** 比较总览内容，只有变化了或明确要求刷新才推送。 */
     private void broadcastOverview(boolean force) {
         if (closed.get() || subscribers.isEmpty()) {
             return;
         }
         try {
             AgentManagerService.Overview current = manager.overview();
+            // 每次生成的时间都不同，比较时固定住它，否则每轮都会被判成有变化。
             String fp = objectMapper.writeValueAsString(new AgentManagerService.Overview(current.summary(),
                 current.workspaces(), current.allPendingApprovals(), current.allPendingQuestions(), Instant.EPOCH));
             if (!force && fp.equals(lastFingerprint)) {
                 return;
             }
             lastFingerprint = fp;
+            // 真正发给页面时带上原来的生成时间，同一轮订阅者共用一个事件号。
             String payload = objectMapper.writeValueAsString(current);
             String id = Long.toString(eventIds.incrementAndGet());
             for (SseEmitter emitter : List.copyOf(subscribers.keySet())) {
@@ -191,12 +202,14 @@ public class AgentManagerController {
         }
     }
 
+    /** 发送可能被慢连接拖住，放到后台，别占着总览刷新线程。 */
     private void sendAsync(SseEmitter emitter, SseEmitter.SseEventBuilder event) {
         if (closed.get() || !subscribers.containsKey(emitter)) {
             return;
         }
         try {
             delivery.execute(() -> {
+                // 同一条连接不能同时写两条消息。等轮到它时还得确认用户没有关窗口。
                 synchronized (emitter) {
                     if (closed.get() || !subscribers.containsKey(emitter)) {
                         return;
@@ -211,10 +224,12 @@ public class AgentManagerController {
             });
         } catch (RuntimeException rejected) {
             log.debug("SSE 写任务提交失败，关闭订阅：{}", rejected.getMessage());
+            // 发送任务没排进去时也要通知客户端断开，方便重新订阅。
             removeAndComplete(emitter);
         }
     }
 
+    /** 多个关闭回调可能接连触发，只有实际移除连接的那次负责收尾。 */
     private void removeAndComplete(SseEmitter emitter) {
         if (subscribers.remove(emitter) != null) {
             completeQuietly(emitter);

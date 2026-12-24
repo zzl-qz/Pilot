@@ -70,6 +70,7 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         public static final Budget GOAL = new Budget(28, 12, 180);
         public static final Budget SWARM = new Budget(24, 12, 180);
 
+        /** 子代理步数、每轮派发次数和总请求数分别限额，避免总额度连一轮任务都不够用。 */
         public Budget {
             maxSteps = maxSteps < 2 ? DEFAULT_MAX_SUBAGENT_STEPS : Math.min(maxSteps, 60);
             maxSpawnsPerRun = maxSpawnsPerRun < 1 ? DEFAULT_MAX_SPAWNS_PER_RUN : Math.min(maxSpawnsPerRun, 16);
@@ -171,6 +172,7 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return Map.of("agent", "角色名（内置或 .pilot/agents/<name>.md）" + (names.isEmpty() ? "" : "；可用：" + names));
     }
 
+    /** 续跑可能只传了编号，还得查原子代理是否有写权限。 */
     @Override
     public boolean readOnly(Map<String, Object> args) {
         Args bound = bindPolicy(args);
@@ -183,6 +185,7 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return !"write".equals(resolveMode(bound));
     }
 
+    /** 前台任务直接写主工作区时，只有声明了负责的路径才允许并行派发。 */
     @Override
     public boolean parallelSafe(Map<String, Object> args) {
         Args bound = bindPolicy(args);
@@ -201,6 +204,7 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return executeResult(args).text();
     }
 
+    /** 有父会话就交给会话服务管理，独立运行时只给写任务安排隔离目录。 */
     @Override
     public ToolResult executeResult(Args args) {
         if (runtime != null && runtimeContext != null) {
@@ -234,6 +238,7 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return value == null ? "" : value.strip().toLowerCase(Locale.ROOT);
     }
 
+    /** 本次明确指定的模式优先，没指定才按角色判断，未知角色默认只读。 */
     private String resolveMode(Args args) {
         if (args == null) {
             return "read";
@@ -246,6 +251,7 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return profile != null && profile.writable() ? "write" : "read";
     }
 
+    /** 显式传入 none 可以关闭角色默认要求的独立工作树。 */
     private String resolveIsolation(Args args) {
         if (args == null) {
             return "none";
@@ -271,6 +277,7 @@ public class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         }
     }
 
+    /** 工具执行前可能只拿到部分参数，先补上占位任务并兼容旧的参数名，供权限判断。 */
     private static Args bindPolicy(Map<String, Object> raw) {
         if (raw == null) {
             return null;

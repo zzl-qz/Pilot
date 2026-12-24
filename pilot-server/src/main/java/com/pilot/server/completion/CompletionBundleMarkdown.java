@@ -57,6 +57,7 @@ final class CompletionBundleMarkdown {
         return text.toString();
     }
 
+    /** 人工验收项单独列，记过证据的就紧跟在对应条目后面。 */
     private static void appendAcceptance(StringBuilder text, List<TaskControlService.Acceptance> acceptance) {
         text.append("## 验收\n\n");
         if (acceptance.isEmpty()) {
@@ -64,6 +65,7 @@ final class CompletionBundleMarkdown {
             return;
         }
         for (TaskControlService.Acceptance item : acceptance) {
+            // 只有明确勾选才画对号，旧记录里没填也算未勾选。
             text.append("- [").append(Boolean.TRUE.equals(item.checked()) ? "x" : " ").append("] ")
                 .append(item.text());
             if (item.evidence() != null && !item.evidence().isBlank()) {
@@ -74,6 +76,7 @@ final class CompletionBundleMarkdown {
         text.append('\n');
     }
 
+    /** 先给出当前结论，再把每条历史记录对应的运行和检查列出来。 */
     private static void appendEvidence(StringBuilder text, ValidationSnapshot verification,
         List<ValidationEvidence> evidence) {
         text.append("## 证据\n\n");
@@ -88,6 +91,7 @@ final class CompletionBundleMarkdown {
         }
         text.append("\n| 证据 | 状态 | 运行 | 文件 | 检查 |\n| --- | --- | --- | --- | --- |\n");
         for (ValidationEvidence item : evidence) {
+            // 多条检查放在同一个表格单元格里，直接换行会把行拆开。
             String checks = item.checks().isEmpty() ? "（无）" : item.checks().stream().map(check -> "`" + check + "`")
                 .reduce((left, right) -> left + "<br>" + right).orElse("");
             text.append("| `").append(item.id()).append("` | ").append(item.status()).append(" | `")
@@ -97,6 +101,7 @@ final class CompletionBundleMarkdown {
         text.append('\n');
     }
 
+    /** 没配置策略和配了但没通过，要让读凭证的人一眼分清。 */
     private static void appendPolicy(StringBuilder text, VerificationPolicyService.PolicyReport policy) {
         text.append("## 验证策略\n\n");
         if (!policy.configured()) {
@@ -109,6 +114,7 @@ final class CompletionBundleMarkdown {
         if (!policy.required().isEmpty()) {
             text.append("- 必跑：").append(String.join("、", policy.required())).append('\n');
         }
+        // 把还差哪些检查单列出来，免得拿着完整清单逐项比对。
         if (!policy.missing().isEmpty()) {
             text.append("- 缺失：").append(String.join("、", policy.missing())).append('\n');
         }
@@ -118,6 +124,7 @@ final class CompletionBundleMarkdown {
         text.append('\n');
     }
 
+    /** 先按文件列改动量，再附上能放得下的差异正文。 */
     private static void appendChanges(StringBuilder text, CompletionBundleService.CompletionBundle bundle) {
         text.append("## 改动\n\n");
         if (bundle.changes().isEmpty()) {
@@ -129,10 +136,12 @@ final class CompletionBundleMarkdown {
         bundle.changes().forEach(change -> text.append("| `").append(change.path()).append("` | ")
             .append(change.status()).append(" | ").append(lines(change, true)).append(" | ")
             .append(lines(change, false)).append(" |\n"));
+        // 有文件算不出行数时，不要把已知的部分误报成总量。
         boolean hasUnknown = bundle.changes().stream().anyMatch(change -> Boolean.FALSE.equals(change.countsKnown()));
         text.append("\n合计：").append(hasUnknown ? "部分文件行数未知" : "+" + bundle.added() + " / -" + bundle.removed())
             .append("\n\n");
 
+        // 只截短下面展示的差异，不影响前面统计的文件和行数。
         String diff = bundle.changes().stream().map(ChangeService.RunFileChange::diff).filter(Objects::nonNull)
             .reduce("", (left, right) -> left + right);
         if (!diff.isBlank()) {
@@ -141,6 +150,7 @@ final class CompletionBundleMarkdown {
         }
     }
 
+    /** 有实际浏览器操作记录才附加这一节。 */
     private static void appendBrowserEvidence(StringBuilder text, List<BrowserEvidenceRecord> records) {
         if (records.isEmpty()) {
             return;
@@ -149,6 +159,7 @@ final class CompletionBundleMarkdown {
         text.append("| 时间 | 动作 | 状态 | URL | 控制台错误 | 失败请求 | 摘要 |\n");
         text.append("| --- | --- | --- | --- | --- | --- | --- |\n");
         for (BrowserEvidenceRecord item : records) {
+            // 摘要里的换行和竖线会把表格拆成多行多列，写入时换掉。
             text.append("| ").append(item.timestamp()).append(" | `").append(item.action()).append("` | ")
                 .append(item.status()).append(" | `").append(item.url()).append("` | ").append(item.consoleErrors())
                 .append(" | ").append(item.failedRequests()).append(" | ")

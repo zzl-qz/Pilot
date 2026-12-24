@@ -24,6 +24,7 @@ final class BrowserSubagentRecording {
     private BrowserSubagentRecording() {
     }
 
+    /** 明确关闭录屏就尊重设置，没指定时再看任务要求和浏览器是否有窗口。 */
     static boolean shouldStart(BrowserBackend backend, BrowserSubagentTool.Invocation invocation) {
         if (!backend.supportsProcessRecording() || Boolean.FALSE.equals(invocation.getRecord())) {
             return false;
@@ -36,6 +37,7 @@ final class BrowserSubagentRecording {
         return runtime != null && !runtime.headless();
     }
 
+    /** 录屏是可选的，启动失败就继续执行浏览器任务，后面也不用停录。 */
     static boolean start(BrowserBackend backend, String browserSessionId) {
         if (!backend.supportsProcessRecording()) {
             return false;
@@ -48,6 +50,7 @@ final class BrowserSubagentRecording {
         }
     }
 
+    /** 停录和保存证据分开处理，没有可用操作记录时可以只做清理。 */
     static void stop(BrowserBackend backend, String sessionId, String runId, String browserSessionId, String agentId,
         BrowserEvidenceRecorder recorder, boolean saveEvidence) {
         try {
@@ -58,6 +61,7 @@ final class BrowserSubagentRecording {
                 Files.deleteIfExists(target);
                 return;
             }
+            // 以后端实际返回的路径为准，申请过文件名不代表录屏已经写好。
             Map<String, Object> meta = reply.metadata();
             String recPath = "";
             if (meta.get("recording") instanceof Map<?, ?> rec) {
