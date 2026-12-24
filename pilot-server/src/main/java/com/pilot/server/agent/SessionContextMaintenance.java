@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.ModelRequestCompleted;
@@ -34,55 +35,40 @@ import com.pilot.server.run.RunStarter.CompactionResult;
 import com.pilot.server.run.RunStarter.ContextStatus;
 import com.pilot.server.run.RunStarter.NextStepSuggestionResponse;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 会话上下文维护协作者：统一管理前缀缓存快照、上下文用量统计、手动压缩、节点摘要与空输入框下一步建议，
- * 让 {@link AgentRunService} 聚焦于运行生命周期与队列调度。
+ * 会话上下文维护协作者：统一管理前缀缓存快照、上下文用量统计、手动压缩、节点摘要与空输入框下一步建议。
  */
 @Slf4j
-final class SessionContextMaintenance {
-    private static final int MAX_SESSION_PREFIX_CACHE = 256;
+class SessionContextMaintenance {
 
-    @FunctionalInterface
-    interface EventPublisher {
-        void publish(String sessionId, String runId, SessionEvent event);
-    }
+    private static final int MAX_SESSION_PREFIX_CACHE = 256; // LRU 前缀快照缓存容量上限
+    private static final int MIN_COMPACT_MESSAGES = 3; // 允许手动压缩的最小历史消息数
+    private static final int MIN_COMPACT_TOKENS = 1_000; // 允许手动压缩的最小估算 Token 数
+    private static final int RECENT_SUGGESTION_TURNS = 6; // 下一步建议截取的最近消息条数
+    private static final int MAX_SUGGESTION_CHARS = 60; // 下一步建议最大保留字符数
+    private static final double LOCAL_BUDGET_RATIO = 0.80; // 本地字符预算折算系数
+    private static final Pattern LINE_BREAKS = Pattern.compile("[\\r\\n]+"); // 换行折叠为单空格
+    private static final Pattern SURROUNDING_QUOTES = Pattern.compile("^[\"“'`]+|[\"”'`]+$"); // 去除建议首尾引号
+    private static final CompactionCopy COMPACT_COPY = new CompactionCopy("任务运行中不能压缩，请先暂停或等待本轮结束",
+        "压缩期间会话已启动新任务，本次压缩结果未覆盖历史", "压缩期间会话历史已变更，请重试压缩", "没有足够的早期内容可安全折叠，模型记忆保持不变", "已压缩 ", " 条较早消息");
+    private static final CompactionCopy SUMMARIZE_COPY = new CompactionCopy("任务运行中不能摘要，请先暂停或等待本轮结束",
+        "摘要期间会话已启动新任务，本次结果未覆盖历史", "摘要期间会话历史已变更，请重试", "未能从该节点生成有效摘要，模型记忆保持不变", "已从该节点摘要折叠 ", " 条消息");
 
-    @FunctionalInterface
-    private interface CompactionRunner {
-        ContextCompactor.Outcome run(ContextCompactor compactor, List<Message> working, List<Message> history,
-            int tokensBefore);
-    }
-
-    record ContextDeps(SessionService sessions, ConversationRepository conversations, RunRegistry registry,
-        SessionQueue sessionQueue) {
-    }
-
-    record ModelDeps(ModelClient modelClient, AgentProperties properties, ModelSettings modelSettings) {
-    }
-
-    private record CompactionCopy(String activeRunError, String raceStartError, String raceHistoryError,
-        String unchangedMessage, String successPrefix, String successSuffix) {
-    }
-
-    private record CompactionSnapshot(List<Message> history, int tokensBefore, SessionPrefixSnapshot prefix,
-        CompactionResult shortCircuit) {
-    }
-
-    private final SessionService sessions;
-    private final ConversationRepository conversations;
-    private final ModelClient modelClient;
-    private final AgentProperties properties;
-    private final ModelSettings modelSettings;
-    private final RunRegistry registry;
-    private final SessionQueue sessionQueue;
-    private final AgentRunPreparation preparation;
-    private final DeferredToolRegistry deferredTools;
-    private final EventPublisher publisher;
-    private final CompactionStateCollector stateCollector;
-
-    /** 最近一次主运行冻结的系统提示与工具表快照，让手动压缩与自动压缩保持同一前缀缓存键；按 LRU 上限淘汰。 */
+    private final SessionService sessions; // 会话元数据服务
+    private final ConversationRepository conversations; // 对话历史仓储
+    private final ModelClient modelClient; // 模型请求客户端
+    private final AgentProperties properties; // 全局代理上下文配置
+    private final ModelSettings modelSettings; // 模型运行时配置
+    private final RunRegistry registry; // 在途运行注册表
+    private final SessionQueue sessionQueue; // 会话分段锁队列
+    private final AgentRunPreparation preparation; // 运行前准备门面
+    private final DeferredToolRegistry deferredTools; // 会话延迟工具快照注册表
+    private final EventPublisher publisher; // 会话事件发布器
+    private final CompactionStateCollector stateCollector; // 可选压缩运行态采集器
+    // 最近一次主运行冻结的系统提示与工具表快照，让手动/自动压缩共享同一前缀缓存键；按 LRU 上限淘汰
     private final Map<String, SessionPrefixSnapshot> sessionPrefixes =
         Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
             @Override
@@ -98,16 +84,18 @@ final class SessionContextMaintenance {
 
     SessionContextMaintenance(ContextDeps context, ModelDeps model, AgentRunPreparation preparation,
         DeferredToolRegistry deferredTools, EventPublisher publisher, CompactionStateCollector stateCollector) {
-        this.sessions = context.sessions();
-        this.conversations = context.conversations();
-        this.registry = context.registry();
-        this.sessionQueue = context.sessionQueue();
-        this.modelClient = model.modelClient();
-        this.properties = model.properties();
-        this.modelSettings = model.modelSettings();
-        this.preparation = preparation;
-        this.deferredTools = deferredTools;
-        this.publisher = publisher;
+        ContextDeps checkedContext = Checks.isNotNull(context, "context 不能为空");
+        ModelDeps checkedModel = Checks.isNotNull(model, "model 不能为空");
+        this.sessions = checkedContext.sessions();
+        this.conversations = checkedContext.conversations();
+        this.registry = checkedContext.registry();
+        this.sessionQueue = checkedContext.sessionQueue();
+        this.modelClient = checkedModel.modelClient();
+        this.properties = checkedModel.properties();
+        this.modelSettings = checkedModel.modelSettings();
+        this.preparation = Checks.isNotNull(preparation, "preparation 不能为空");
+        this.deferredTools = Checks.isNotNull(deferredTools, "deferredTools 不能为空");
+        this.publisher = Checks.isNotNull(publisher, "publisher 不能为空");
         this.stateCollector = stateCollector;
     }
 
@@ -115,36 +103,33 @@ final class SessionContextMaintenance {
         List<Message> history = conversations.load(sessionId);
         int historyTokens = ContextCompactor.estimateTokens(history);
         SessionPrefixSnapshot prefix = history.isEmpty() ? null : sessionPrefixes.get(sessionId);
-        int fixedTokens =
-            prefix == null ? 0
-                : (int)Math.min(Integer.MAX_VALUE, ContextComposition
-                    .estimate(List.of(Message.system(prefix.systemPrompt())), prefix.tools(), prefix.promptSources())
-                    .totalTokens());
+        int fixedTokens = prefix == null ? 0
+            : (int)Math.min(Integer.MAX_VALUE,
+                ContextComposition.estimate(List.of(Message.system(prefix.getSystemPrompt())), prefix.getTools(),
+                    prefix.getPromptSources()).totalTokens());
         int used = historyTokens + fixedTokens;
         long wire = activeInputBudget();
-        long local = (long)(properties.contextMaxChars() * 0.80);
+        long local = (long)(properties.contextMaxChars() * LOCAL_BUDGET_RATIO);
         int limit = (int)Math.max(1, Math.min(local, wire));
-        int fixedChars = prefix == null ? 0 : prefix.systemPrompt().length();
+        int fixedChars = prefix == null ? 0 : prefix.getSystemPrompt().length();
         return new ContextStatus(history.size(), used, limit, true,
-            registry.activeRun(sessionId).isEmpty() && history.size() > 3 && historyTokens >= 1_000,
+            registry.activeRun(sessionId).isEmpty() && history.size() > MIN_COMPACT_MESSAGES
+                && historyTokens >= MIN_COMPACT_TOKENS,
             Math.min(100, Math.round(used * 100f / limit)), segments(history, fixedChars));
     }
 
-    private static final CompactionCopy COMPACT_COPY = new CompactionCopy("任务运行中不能压缩，请先暂停或等待本轮结束",
-        "压缩期间会话已启动新任务，本次压缩结果未覆盖历史", "压缩期间会话历史已变更，请重试压缩", "没有足够的早期内容可安全折叠，模型记忆保持不变", "已压缩 ", " 条较早消息");
-    private static final CompactionCopy SUMMARIZE_COPY = new CompactionCopy("任务运行中不能摘要，请先暂停或等待本轮结束",
-        "摘要期间会话已启动新任务，本次结果未覆盖历史", "摘要期间会话历史已变更，请重试", "未能从该节点生成有效摘要，模型记忆保持不变", "已从该节点摘要折叠 ", " 条消息");
-
     CompactionResult compactContext(String sessionId, String focus) {
         return runManualCompaction(sessionId, COMPACT_COPY,
-            (history, tokensBefore) -> history.size() <= 3 || tokensBefore < 1_000
+            (history, tokensBefore) -> history.size() <= MIN_COMPACT_MESSAGES || tokensBefore < MIN_COMPACT_TOKENS
                 ? new CompactionResult(false, 0, tokensBefore, tokensBefore, "当前上下文还很轻，不需要压缩") : null,
             (compactor, working, history, tokensBefore) -> {
                 int historyChars = ContextCompactor.totalChars(history);
-                int targetChars =
-                    Math.max(1_000, Math.min(properties.contextMaxChars() / 2, Math.max(1_000, historyChars * 2 / 3)));
-                int budgetHalfTokens = (int)Math.max(1_000L, Math.min(Integer.MAX_VALUE, activeInputBudget() / 2L));
-                int targetTokens = Math.max(1_000, Math.min(budgetHalfTokens, Math.max(1_000, tokensBefore * 2 / 3)));
+                int targetChars = Math.max(MIN_COMPACT_TOKENS,
+                    Math.min(properties.contextMaxChars() / 2, Math.max(MIN_COMPACT_TOKENS, historyChars * 2 / 3)));
+                int budgetHalfTokens =
+                    (int)Math.max(MIN_COMPACT_TOKENS, Math.min(Integer.MAX_VALUE, activeInputBudget() / 2L));
+                int targetTokens = Math.max(MIN_COMPACT_TOKENS,
+                    Math.min(budgetHalfTokens, Math.max(MIN_COMPACT_TOKENS, tokensBefore * 2 / 3)));
                 return compactor.compact(working, targetChars, targetTokens, focus);
             }, true);
     }
@@ -167,8 +152,8 @@ final class SessionContextMaintenance {
             return new NextStepSuggestionResponse("", true, "empty_history");
         }
         List<Message> request = List.of(
-            Message
-                .system("你是编码助手，请基于最近对话提出一句不超过 28 个字的具体下一步输入建议（供空输入框 Tab 采纳）。仅输出这句建议本身，不要引号、序号或解释；若当前无需后续操作请只回复 NONE。"),
+            Message.system(
+                "你是编码助手，请基于最近对话提出一句不超过 28 个字的具体下一步输入建议（供空输入框 Tab 采纳）。仅输出这句建议本身，不要引号、序号或解释；若当前无需后续操作请只回复 NONE。"),
             Message.user(recentContext));
         try {
             var response =
@@ -181,6 +166,39 @@ final class SessionContextMaintenance {
             log.debug("跳过下一步输入建议（session={}）：{}", sessionId, failure.getMessage());
             return new NextStepSuggestionResponse("", true, "error");
         }
+    }
+
+    void recordPrefixSnapshot(String sessionId, AgentRunPreparation.PreparedRun prepared) {
+        sessionPrefixes.compute(sessionId, (ignored, prev) -> {
+            boolean warm = prev != null && Objects.equals(prev.getWorkspace(), prepared.workspace())
+                && Objects.equals(prev.getSystemPrompt(), prepared.systemPrompt()) && prev.isCacheWarm();
+            return new SessionPrefixSnapshot(prepared.workspace(), prepared.systemPrompt(), prepared.promptSources(),
+                prepared.tools().definitions(), warm);
+        });
+    }
+
+    void markPrefixWarm(String sessionId) {
+        sessionPrefixes.computeIfPresent(sessionId, (ignored, current) -> new SessionPrefixSnapshot(
+            current.getWorkspace(), current.getSystemPrompt(), current.getPromptSources(), current.getTools(), true));
+    }
+
+    void refreshPrefixTools(String sessionId, List<ToolDefinition> definitions) {
+        sessionPrefixes.computeIfPresent(sessionId,
+            (ignored, current) -> new SessionPrefixSnapshot(current.getWorkspace(), current.getSystemPrompt(),
+                current.getPromptSources(), List.copyOf(definitions), current.isCacheWarm()));
+    }
+
+    void removePrefix(String sessionId) {
+        sessionPrefixes.remove(sessionId);
+    }
+
+    static boolean isWarmCacheReport(RequestReport report) {
+        if (report == null || !"main".equals(report.purpose()) || report.usage() == null) {
+            return false;
+        }
+        ModelUsage usage = report.usage();
+        return (usage.cacheReadObserved() && usage.cachedInputTokens() > 0)
+            || (usage.cacheWriteObserved() && usage.cacheWriteTokens() > 0);
     }
 
     private NextStepSuggestionResponse checkSuggestionPreconditions(String sessionId, boolean force) {
@@ -201,7 +219,7 @@ final class SessionContextMaintenance {
         if (history == null || history.isEmpty()) {
             return "";
         }
-        int from = Math.max(0, history.size() - 6);
+        int from = Math.max(0, history.size() - RECENT_SUGGESTION_TURNS);
         StringBuilder context = new StringBuilder();
         for (int i = from; i < history.size(); i++) {
             Message msg = history.get(i);
@@ -217,59 +235,23 @@ final class SessionContextMaintenance {
         if (raw == null) {
             return new NextStepSuggestionResponse("", true, "none");
         }
-        String text = raw.replaceAll("[\\r\\n]+", " ").replaceAll("^[\"“'`]+|[\"”'`]+$", "").strip();
+        String folded = LINE_BREAKS.matcher(raw).replaceAll(" ");
+        String text = SURROUNDING_QUOTES.matcher(folded).replaceAll("").strip();
         if (text.isBlank() || "NONE".equalsIgnoreCase(text)) {
             return new NextStepSuggestionResponse("", true, "none");
         }
-        if (text.length() > 60) {
-            text = text.substring(0, 60).strip();
+        if (text.length() > MAX_SUGGESTION_CHARS) {
+            text = text.substring(0, MAX_SUGGESTION_CHARS).strip();
         }
         return new NextStepSuggestionResponse(text, false, "");
     }
 
-    void recordPrefixSnapshot(String sessionId, AgentRunPreparation.PreparedRun prepared) {
-        sessionPrefixes.compute(sessionId, (ignored, prev) -> {
-            boolean warm = prev != null && Objects.equals(prev.workspace(), prepared.workspace())
-                && Objects.equals(prev.systemPrompt(), prepared.systemPrompt()) && prev.cacheWarm();
-            return new SessionPrefixSnapshot(prepared.workspace(), prepared.systemPrompt(), prepared.promptSources(),
-                prepared.tools().definitions(), warm);
-        });
-    }
-
-    void markPrefixWarm(String sessionId) {
-        sessionPrefixes.computeIfPresent(sessionId, (ignored, current) -> new SessionPrefixSnapshot(current.workspace(),
-            current.systemPrompt(), current.promptSources(), current.tools(), true));
-    }
-
-    void refreshPrefixTools(String sessionId, List<ToolDefinition> definitions) {
-        sessionPrefixes.computeIfPresent(sessionId, (ignored, current) -> new SessionPrefixSnapshot(current.workspace(),
-            current.systemPrompt(), current.promptSources(), List.copyOf(definitions), current.cacheWarm()));
-    }
-
-    void removePrefix(String sessionId) {
-        sessionPrefixes.remove(sessionId);
-    }
-
-    static boolean isWarmCacheReport(RequestReport report) {
-        if (report == null || !"main".equals(report.purpose()) || report.usage() == null) {
-            return false;
-        }
-        ModelUsage usage = report.usage();
-        return (usage.cacheReadObserved() && usage.cachedInputTokens() > 0)
-            || (usage.cacheWriteObserved() && usage.cacheWriteTokens() > 0);
-    }
-
-    @FunctionalInterface
-    private interface ShortCircuitCheck {
-        CompactionResult check(List<Message> history, int tokensBefore);
-    }
-
     private CompactionResult runManualCompaction(String sessionId, CompactionCopy copy,
         ShortCircuitCheck shortCircuitCheck, CompactionRunner runner, boolean passCacheWarm) {
-        // 只在读取快照与最终落盘时持有分段锁，绝不持锁发起远程 LLM 压缩调用，避免冻结同桶其它会话。
+        // 只在读取快照与最终落盘时持有分段锁，绝不持锁发起远程 LLM 压缩调用，避免冻结同桶其它会话
         CompactionSnapshot snapshot = sessionQueue.withLock(sessionId, () -> {
             Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
-                () -> new IllegalStateException(copy.activeRunError()));
+                () -> new IllegalStateException(copy.getActiveRunError()));
             List<Message> history = conversations.load(sessionId);
             int tokensBefore = ContextCompactor.estimateTokens(history);
             CompactionResult skip = shortCircuitCheck.check(history, tokensBefore);
@@ -280,51 +262,54 @@ final class SessionContextMaintenance {
             SessionPrefixSnapshot prefix = resolveCompactionPrefix(sessionId, currentWorkspace, history);
             return new CompactionSnapshot(history, tokensBefore, prefix, null);
         });
-        if (snapshot.shortCircuit() != null) {
-            return snapshot.shortCircuit();
+        if (snapshot.getShortCircuit() != null) {
+            return snapshot.getShortCircuit();
         }
-        ArrayList<Message> working = new ArrayList<>(snapshot.history().size() + 1);
-        working.add(Message.system(snapshot.prefix().systemPrompt()));
-        working.addAll(snapshot.history());
+        SessionPrefixSnapshot prefix = snapshot.getPrefix();
+        ArrayList<Message> working = new ArrayList<>(snapshot.getHistory().size() + 1);
+        working.add(Message.system(prefix.getSystemPrompt()));
+        working.addAll(snapshot.getHistory());
         String compactRun = "compact_" + UUID.randomUUID();
         RunUsageAccumulator usage = new RunUsageAccumulator();
         ModelClient measured =
-            new MeteredModelClient(modelClient, sessionId, "compaction", snapshot.prefix().promptSources(), report -> {
+            new MeteredModelClient(modelClient, sessionId, "compaction", prefix.getPromptSources(), report -> {
                 publisher.publish(sessionId, compactRun, new ModelRequestCompleted(report));
                 publisher.publish(sessionId, compactRun, usage.request(report));
             }).withRunContext(sessionId, compactRun)
-                .withNativeToolPolicy(preparation.nativeToolPolicy(snapshot.prefix().workspace()));
-        ContextCompactor compactor = new ContextCompactor(measured).withTools(snapshot.prefix()::tools)
+                .withNativeToolPolicy(preparation.nativeToolPolicy(prefix.getWorkspace()));
+        ContextCompactor compactor = new ContextCompactor(measured).withTools(prefix::getTools)
             .withTokenLimit(this::manualCompactionAdmissionLimit).withCharLimit(properties::contextMaxChars)
             .withStateSnapshotSupplier(stateCollector == null ? CompactionStateSnapshot::empty
                 : () -> stateCollector.collect(sessionId, null));
         if (passCacheWarm) {
-            compactor.withObservedCacheHit(snapshot.prefix()::cacheWarm);
+            compactor.withObservedCacheHit(prefix::isCacheWarm);
         }
-        ContextCompactor.Outcome outcome = runner.run(compactor, working, snapshot.history(), snapshot.tokensBefore());
+        ContextCompactor.Outcome outcome =
+            runner.run(compactor, working, snapshot.getHistory(), snapshot.getTokensBefore());
         if (!outcome.compacted()) {
-            return new CompactionResult(false, 0, snapshot.tokensBefore(), snapshot.tokensBefore(),
-                copy.unchangedMessage());
+            return new CompactionResult(false, 0, snapshot.getTokensBefore(), snapshot.getTokensBefore(),
+                copy.getUnchangedMessage());
         }
         List<Message> compacted = List.copyOf(working.subList(1, working.size()));
         return sessionQueue.withLock(sessionId, () -> {
             Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
-                () -> new IllegalStateException(copy.raceStartError()));
+                () -> new IllegalStateException(copy.getRaceStartError()));
             List<Message> latest = conversations.load(sessionId);
-            Checks.isTrue(latest.equals(snapshot.history()), () -> new IllegalStateException(copy.raceHistoryError()));
+            Checks.isTrue(latest.equals(snapshot.getHistory()),
+                () -> new IllegalStateException(copy.getRaceHistoryError()));
             conversations.save(sessionId, compacted);
             int tokensAfter = ContextCompactor.estimateTokens(compacted);
             publisher.publish(sessionId, compactRun, new ContextCompacted(outcome.coveredMessages(),
                 outcome.charactersBefore(), outcome.charactersAfter(), outcome.summary()));
-            return new CompactionResult(true, outcome.coveredMessages(), snapshot.tokensBefore(), tokensAfter,
-                copy.successPrefix() + outcome.coveredMessages() + copy.successSuffix());
+            return new CompactionResult(true, outcome.coveredMessages(), snapshot.getTokensBefore(), tokensAfter,
+                copy.getSuccessPrefix() + outcome.coveredMessages() + copy.getSuccessSuffix());
         });
     }
 
     private SessionPrefixSnapshot resolveCompactionPrefix(String sessionId, String currentWorkspace,
         List<Message> history) {
         SessionPrefixSnapshot cached = sessionPrefixes.get(sessionId);
-        if (cached != null && Objects.equals(cached.workspace(), currentWorkspace)) {
+        if (cached != null && Objects.equals(cached.getWorkspace(), currentWorkspace)) {
             return cached;
         }
         AgentRunPreparation.PreparedRun prepared =
@@ -346,7 +331,7 @@ final class SessionContextMaintenance {
 
     private int manualCompactionAdmissionLimit() {
         long wire = activeInputBudget();
-        long local = (long)(properties.contextMaxChars() * 0.80);
+        long local = (long)(properties.contextMaxChars() * LOCAL_BUDGET_RATIO);
         return (int)Math.max(1, Math.min(Integer.MAX_VALUE, Math.min(local, wire)));
     }
 
@@ -373,5 +358,66 @@ final class SessionContextMaintenance {
         // 罕见的其他角色照实保留，不吞数据
         byRole.forEach((role, totals) -> segments.add(new ContextStatus.Segment(role, totals[0], totals[1])));
         return segments;
+    }
+
+    @FunctionalInterface
+    interface EventPublisher {
+        void publish(String sessionId, String runId, SessionEvent event);
+    }
+
+    @FunctionalInterface
+    private interface CompactionRunner {
+        ContextCompactor.Outcome run(ContextCompactor compactor, List<Message> working, List<Message> history,
+            int tokensBefore);
+    }
+
+    @FunctionalInterface
+    private interface ShortCircuitCheck {
+        CompactionResult check(List<Message> history, int tokensBefore);
+    }
+
+    record ContextDeps(SessionService sessions, ConversationRepository conversations, RunRegistry registry,
+        SessionQueue sessionQueue) {
+    }
+
+    record ModelDeps(ModelClient modelClient, AgentProperties properties, ModelSettings modelSettings) {
+    }
+
+    @Getter
+    private static class CompactionCopy {
+
+        private final String activeRunError; // 运行中禁止压缩/摘要错误文案
+        private final String raceStartError; // 并发启动新任务冲突文案
+        private final String raceHistoryError; // 并发历史变更冲突文案
+        private final String unchangedMessage; // 未发生折叠时的提示文案
+        private final String successPrefix; // 成功反馈前缀
+        private final String successSuffix; // 成功反馈后缀
+
+        private CompactionCopy(String activeRunError, String raceStartError, String raceHistoryError,
+            String unchangedMessage, String successPrefix, String successSuffix) {
+            this.activeRunError = activeRunError;
+            this.raceStartError = raceStartError;
+            this.raceHistoryError = raceHistoryError;
+            this.unchangedMessage = unchangedMessage;
+            this.successPrefix = successPrefix;
+            this.successSuffix = successSuffix;
+        }
+    }
+
+    @Getter
+    private static class CompactionSnapshot {
+
+        private final List<Message> history; // 压缩前读取的会话历史快照
+        private final int tokensBefore; // 压缩前估算 Token 数
+        private final SessionPrefixSnapshot prefix; // 压缩请求复用的前缀快照
+        private final CompactionResult shortCircuit; // 无需调用模型时的短路返回结果
+
+        private CompactionSnapshot(List<Message> history, int tokensBefore, SessionPrefixSnapshot prefix,
+            CompactionResult shortCircuit) {
+            this.history = history;
+            this.tokensBefore = tokensBefore;
+            this.prefix = prefix;
+            this.shortCircuit = shortCircuit;
+        }
     }
 }

@@ -19,19 +19,20 @@ import com.pilot.server.workspace.RunSnapshotService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 服务端上下文压缩运行态状态采集器：在自动或手动压缩时汇总当前会话的实时受管服务、
- * 任务契约目标与非目标、未完成计划步骤原文（最多 6 条）、计划路径及变更追踪已改文件，提供给 {@link CompactionStateSnapshot}。
+ * 服务端上下文压缩运行态状态采集器：汇总当前会话的实时受管服务、任务契约目标与非目标、未完成计划步骤原文与已改文件。
  */
 @Slf4j
-final class CompactionStateCollector {
-    static final int MAX_OPEN_PLAN_STEPS = 6;
-    private static final Pattern PLAN_PATH_PATTERN =
-        Pattern.compile("([A-Za-z0-9_./-]+(?:plan|spec|design|proposal)[A-Za-z0-9_./-]*\\.md)");
+class CompactionStateCollector {
 
-    private final Supplier<ServiceHarness> serviceHarnessSupplier;
-    private final TaskControlService taskControls;
-    private final PlanRepository plans;
-    private final RunSnapshotService snapshots;
+    static final int MAX_OPEN_PLAN_STEPS = 6; // 压缩状态保留的未完成计划步骤上限
+    private static final Pattern PLAN_PATH_PATTERN =
+        Pattern.compile("([A-Za-z0-9_./-]+(?:plan|spec|design|proposal)[A-Za-z0-9_./-]*\\.md)"); // 计划文档相对路径匹配
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+"); // 折叠步骤中的多空白字符
+
+    private final Supplier<ServiceHarness> serviceHarnessSupplier; // 受管服务引擎懒获取器
+    private final TaskControlService taskControls; // 可选任务契约服务
+    private final PlanRepository plans; // 可选会话计划仓储
+    private final RunSnapshotService snapshots; // 可选文件回滚快照服务
 
     CompactionStateCollector(Supplier<ServiceHarness> serviceHarnessSupplier, TaskControlService taskControls,
         PlanRepository plans, RunSnapshotService snapshots) {
@@ -67,7 +68,7 @@ final class CompactionStateCollector {
             activeServices, null);
     }
 
-    /** 提取当前未完成计划步骤原文（优先 {@code in_progress}，次之 {@code pending}，最多 6 条）。 */
+    /** 提取当前未完成计划步骤原文（优先 in_progress，次之 pending，最多 6 条）。 */
     static List<String> extractOpenPlanSteps(List<PlanItem> items) {
         if (items == null || items.isEmpty()) {
             return List.of();
@@ -78,7 +79,7 @@ final class CompactionStateCollector {
             if (item == null || item.step() == null || item.step().isBlank() || item.done()) {
                 continue;
             }
-            String step = item.step().strip().replaceAll("\\s+", " ");
+            String step = WHITESPACE.matcher(item.step().strip()).replaceAll(" ");
             if (PlanItem.IN_PROGRESS.equals(item.status())) {
                 inProgress.add("[plan/in_progress] " + step);
             } else {
@@ -181,7 +182,7 @@ final class CompactionStateCollector {
                 }
             }
         }
-        long completed = items.stream().filter(i -> i != null && "completed".equals(i.status())).count();
+        long completed = items.stream().filter(i -> i != null && PlanItem.COMPLETED.equals(i.status())).count();
         String base = "session-plan (" + completed + "/" + items.size() + " completed)";
         if (openSteps.isEmpty()) {
             return base;

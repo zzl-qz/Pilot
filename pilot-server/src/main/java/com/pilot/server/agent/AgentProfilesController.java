@@ -25,21 +25,24 @@ import com.pilot.core.session.SessionService;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 子代理角色清单查询与用户级角色增删改接口。
- *
- * <p>项目级（{@code <workspace>/.pilot/agents}）与内置角色只读展示；
- * 写操作仅限用户级目录（{@code <pilot.data.dir>/agents} 或 {@code PILOT_AGENTS_DIR}），
- * 且不允许覆盖符号链接或越界写入。
+ * 子代理角色清单查询与用户级角色增删改接口：项目级与内置角色只读展示，写操作仅限用户级目录且拒绝符号链接与越界写入。
  */
 @RestController
 @RequestMapping("/api/agents")
-@RequiredArgsConstructor
 public class AgentProfilesController {
-    private final AgentProfileService profiles;
-    private final SessionService sessions;
+
+    private static final String SOURCE_PROJECT = "project"; // 项目级角色来源标记
+    private static final String SOURCE_USER = "user"; // 用户级角色来源标记
+    private static final String SOURCE_BUILTIN = "builtin"; // 内置角色来源标记
+
+    private final AgentProfileService profiles; // 子代理角色目录装配服务
+    private final SessionService sessions; // 会话工作区查询服务
+
+    public AgentProfilesController(AgentProfileService profiles, SessionService sessions) {
+        this.profiles = Checks.isNotNull(profiles, "profiles 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+    }
 
     @GetMapping
     public ProfilesResponse list(@RequestParam(name = "sessionId", required = false) String sessionId) {
@@ -75,7 +78,7 @@ public class AgentProfilesController {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "保存用户级代理失败", e);
         }
-        return ProfilePayload.of(profile, "user", request.content(), true);
+        return ProfilePayload.of(profile, SOURCE_USER, request.content(), true);
     }
 
     @DeleteMapping("/{name}")
@@ -97,19 +100,19 @@ public class AgentProfilesController {
     private static String resolveSource(String name, AgentProfileCatalog project, AgentProfileCatalog user,
         boolean rootsOverlap) {
         if (!rootsOverlap && project.find(name).isPresent()) {
-            return "project";
+            return SOURCE_PROJECT;
         }
         if (user.find(name).isPresent()) {
-            return "user";
+            return SOURCE_USER;
         }
-        return "builtin";
+        return SOURCE_BUILTIN;
     }
 
     private static String readContent(String source, String name, Path projectRoot, Path userRoot) {
-        if ("project".equals(source)) {
+        if (SOURCE_PROJECT.equals(source)) {
             return readMarkdown(projectRoot, name);
         }
-        if ("user".equals(source)) {
+        if (SOURCE_USER.equals(source)) {
             return readMarkdown(userRoot, name);
         }
         return AgentProfileCatalog.readBuiltinContent(name);

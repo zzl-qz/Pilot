@@ -15,7 +15,7 @@ import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.server.run.TaskControlService;
 
 /**
- * 运行开始前的上下文：历史、执行任务、准备好的提示与工具、权限门、读守卫，以及运行期的用量与收尾回调。
+ * 运行开始前的上下文契约：承载历史、执行任务、准备好的提示与工具、权限门、读守卫，以及运行期用量与收尾回调。
  */
 record PreparedRunContext(List<Message> history, TaskControlService.TaskContract executionTask, boolean unattended,
     PlanSink planSink, AgentRunPreparation.PreparedRun prepared, PermissionGate sessionGate, ReadGuard readGuard,

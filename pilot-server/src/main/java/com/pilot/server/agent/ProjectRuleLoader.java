@@ -13,15 +13,17 @@ import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.server.workspace.ProjectRulesFile;
 
+import lombok.Getter;
+
 /**
- * 项目约定与独立记忆加载器：
- * 约定统一委托 {@link ProjectRulesFile} 按「用户全局 → 祖先 .git 根 → 工作区（AGENTS.override.md > AGENTS.md > CLAUDE.md + AGENTS.local.md）→ 递归 .pilot/rules」分级加载；
- * 记忆仍走独立通道与预算，不与约定互相挤占。
+ * 项目约定与独立记忆加载工具：约定委托 {@link ProjectRulesFile} 分级加载，记忆走独立通道与独立预算，不互相挤占。
  */
 final class ProjectRuleLoader {
-    /** 记忆与约定是两种内容：记忆是沉淀事实，预算独立，避免互相挤占。 */
-    private static final List<String> MEMORY_NAMES = List.of("MEMORY.md");
-    private static final int MAX_MEMORY_CHARS = 4_000;
+
+    private static final List<String> MEMORY_NAMES = List.of("MEMORY.md"); // 向下兼容的手写记忆文件名
+    private static final int MAX_MEMORY_CHARS = 4_000; // 记忆通道独立字符预算
+    private static final String MEMORY_TRUNCATED_NOTICE = "记忆文件过长，已截断"; // 记忆截断提示语
+    private static final String TRUNCATED_SUFFIX = "已截断）"; // 截断标记后缀
 
     private ProjectRuleLoader() {
     }
@@ -38,7 +40,6 @@ final class ProjectRuleLoader {
         return ProjectRulesFile.loadLayered(workspace, userPilotDir, prompts, extraRuleFiles);
     }
 
-    /** 有 globs 的规则及触及路径对应的 Monorepo 子目录约定只在本次碰到匹配路径时返回。无 globs 的规则由 {@link #load} 放入基础约定。 */
     static String scoped(Path workspace, List<String> touched, PromptLibrary prompts) {
         return ProjectRulesFile.scoped(workspace, touched, prompts, List.of());
     }
@@ -56,59 +57,55 @@ final class ProjectRuleLoader {
         return ProjectRulesFile.parseGlobs(content);
     }
 
-    /**
-     * 记忆注入：与约定分开的独立通道——优先加载数据目录下经过人工审阅的 {@link MemoryStore} 索引
-     * （同一 Git 仓库的 worktree 共享），再向下兼容加载手写 {@code MEMORY.md}；
-     * 候选区均不注入提示词。总预算独立（4,000 字符 / 200 行）。
-     */
     static String loadMemory(Path workspace, PromptLibrary prompts) {
         return loadMemory(workspace, null, prompts);
     }
 
+    /** 独立加载人工审阅后的 MemoryStore 索引与兼容手写 MEMORY.md（候选草稿不注入，独立 4,000 字符 / 200 行预算）。 */
     static String loadMemory(Path workspace, Path dataMemoryRoot, PromptLibrary prompts) {
         if (workspace == null) {
             return "";
         }
-        int[] remaining = {MAX_MEMORY_CHARS, MemoryStore.MAX_INDEX_LINES};
+        MemoryBudget budget = new MemoryBudget(MAX_MEMORY_CHARS, MemoryStore.MAX_INDEX_LINES);
         List<String> rendered = new ArrayList<>();
         MemoryStore store = dataMemoryRoot == null ? null : new MemoryStore(dataMemoryRoot);
 
         if (store != null) {
             MemoryStore.IndexView projectIndex = store.loadIndex(workspace, MemoryStore.SCOPE_PROJECT);
             appendBoundedMemory(rendered, store.projectDir(workspace).resolve(MemoryStore.INDEX_FILE),
-                projectIndex.text(), prompts, remaining);
+                projectIndex.text(), prompts, budget);
         }
-        if (remaining[0] > 0 && remaining[1] > 0) {
-            for (Rule rule : collectAncestors(workspace, MEMORY_NAMES, remaining[0], "记忆文件过长，已截断")) {
-                appendBoundedMemory(rendered, rule.path(), rule.content(), prompts, remaining);
+        if (budget.hasCapacity()) {
+            for (Rule rule : collectAncestors(workspace, MEMORY_NAMES, budget.remainingChars(),
+                MEMORY_TRUNCATED_NOTICE)) {
+                appendBoundedMemory(rendered, rule.getPath(), rule.getContent(), prompts, budget);
             }
         }
         if (store != null) {
             MemoryStore.IndexView userIndex = store.loadIndex(workspace, MemoryStore.SCOPE_USER);
             appendBoundedMemory(rendered, store.userDir().resolve(MemoryStore.INDEX_FILE), userIndex.text(), prompts,
-                remaining);
+                budget);
         }
-        if (remaining[0] > 0 && remaining[1] > 0) {
-            Rule user = firstRule(userHome(), MEMORY_NAMES, remaining[0], "记忆文件过长，已截断");
+        if (budget.hasCapacity()) {
+            Rule user = firstRule(userHome(), MEMORY_NAMES, budget.remainingChars(), MEMORY_TRUNCATED_NOTICE);
             if (user != null) {
-                appendBoundedMemory(rendered, user.path(), user.content(), prompts, remaining);
+                appendBoundedMemory(rendered, user.getPath(), user.getContent(), prompts, budget);
             }
         }
         return String.join("\n\n", rendered);
     }
 
     private static void appendBoundedMemory(List<String> rendered, Path source, String rawText, PromptLibrary prompts,
-        int[] remaining) {
-        if (remaining[0] <= 0 || remaining[1] <= 0 || rawText == null || rawText.isBlank()) {
+        MemoryBudget budget) {
+        if (!budget.hasCapacity() || rawText == null || rawText.isBlank()) {
             return;
         }
-        String bounded = fitMemoryBudget(rawText, remaining[0], remaining[1]);
+        String bounded = fitMemoryBudget(rawText, budget.remainingChars(), budget.remainingLines());
         if (bounded.isEmpty()) {
             return;
         }
         rendered.add(renderMemory(prompts, source.toString(), bounded));
-        remaining[0] -= bounded.length();
-        remaining[1] -= countLines(bounded);
+        budget.consume(bounded.length(), countLines(bounded));
     }
 
     private static List<Rule> collectAncestors(Path workspace, List<String> names, int totalLimit, String truncated) {
@@ -118,7 +115,7 @@ final class ProjectRuleLoader {
             Rule rule = firstRule(dir, names, remaining, truncated);
             if (rule != null) {
                 nearestFirst.add(rule);
-                remaining -= rule.content().length();
+                remaining -= rule.getContent().length();
             }
         }
         Collections.reverse(nearestFirst);
@@ -147,7 +144,7 @@ final class ProjectRuleLoader {
             text = out.toString();
             truncated = true;
         }
-        if (text.length() > maxChars && !text.endsWith("已截断）")) {
+        if (text.length() > maxChars && !text.endsWith(TRUNCATED_SUFFIX)) {
             int end = maxChars;
             if (Character.isHighSurrogate(text.charAt(end - 1))) {
                 end--;
@@ -155,8 +152,8 @@ final class ProjectRuleLoader {
             text = text.substring(0, end);
             truncated = true;
         }
-        if (truncated && !text.endsWith("已截断）")) {
-            text = text.stripTrailing() + "\n…（记忆文件过长，已截断）";
+        if (truncated && !text.endsWith(TRUNCATED_SUFFIX)) {
+            text = text.stripTrailing() + "\n…（" + MEMORY_TRUNCATED_NOTICE + "）";
         }
         return text;
     }
@@ -182,7 +179,7 @@ final class ProjectRuleLoader {
             try {
                 preview = ProjectRulesFile.read(file, limit);
             } catch (IOException ignored) {
-                // 一份文件不可读时继续尝试当前目录的下一个候选及上层目录。
+                // 一份文件不可读时继续尝试当前目录的下一个候选及上层目录
                 continue;
             }
             String content = preview.text().strip();
@@ -197,6 +194,43 @@ final class ProjectRuleLoader {
         return null;
     }
 
-    private record Rule(Path path, String content) {
+    private static class MemoryBudget {
+
+        private int remainingChars; // 剩余字符预算
+        private int remainingLines; // 剩余行数预算
+
+        private MemoryBudget(int remainingChars, int remainingLines) {
+            this.remainingChars = remainingChars;
+            this.remainingLines = remainingLines;
+        }
+
+        private boolean hasCapacity() {
+            return remainingChars > 0 && remainingLines > 0;
+        }
+
+        private int remainingChars() {
+            return remainingChars;
+        }
+
+        private int remainingLines() {
+            return remainingLines;
+        }
+
+        private void consume(int chars, int lines) {
+            remainingChars -= chars;
+            remainingLines -= lines;
+        }
+    }
+
+    @Getter
+    private static class Rule {
+
+        private final Path path; // 命中的记忆文件路径
+        private final String content; // 截断后的记忆正文
+
+        private Rule(Path path, String content) {
+            this.path = path;
+            this.content = content;
+        }
     }
 }

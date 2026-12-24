@@ -1,0 +1,222 @@
+package com.pilot.server.agent;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.coordination.SessionCoordinationService;
+import com.pilot.core.loop.AgentLoop;
+import com.pilot.core.multi.profile.AgentProfileCatalog;
+import com.pilot.core.multi.swarm.SwarmBoardService;
+import com.pilot.core.project.ProjectRepository;
+import com.pilot.core.session.SessionService;
+import com.pilot.core.session.repository.PlanRepository;
+import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.command.ServiceHarness;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.agent.AgentRunPreparation.PreparedRun;
+import com.pilot.server.attachment.AttachmentService;
+import com.pilot.server.browser.BrowserDomainTrustStore;
+import com.pilot.server.browser.BrowserEvidenceService;
+import com.pilot.server.browser.BrowserRuntime;
+import com.pilot.server.config.AgentProperties;
+import com.pilot.server.config.CompletionGateSettings;
+import com.pilot.server.coordination.CoordinationWatchdog;
+import com.pilot.server.coordination.SessionDelegationOrchestrator;
+import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.memory.MemoryService;
+import com.pilot.server.multi.SubagentService;
+import com.pilot.server.multi.WorkspaceOverviewService;
+import com.pilot.server.permission.EffectivePermissionResolver;
+import com.pilot.server.permission.PermissionSettings;
+import com.pilot.server.permission.SessionPermissionMemory;
+import com.pilot.server.pipeline.AgenticMapReduceRunner;
+import com.pilot.server.pipeline.DeterministicSelectorEngine;
+import com.pilot.server.pipeline.PipelineRunner;
+import com.pilot.server.pipeline.PipelineStore;
+import com.pilot.server.pipeline.SelectorStore;
+import com.pilot.server.run.RunRegistry;
+import com.pilot.server.run.TaskControlService;
+import com.pilot.server.session.library.MessageLibrary;
+import com.pilot.server.skill.SkillInstallService;
+import com.pilot.server.skill.SkillService;
+import com.pilot.server.store.PilotDataDir;
+import com.pilot.server.tool.WorkspaceToolFactory;
+import com.pilot.server.work.products.SkillDraftService;
+import com.pilot.server.work.products.WorkProductService;
+import com.pilot.server.workspace.RunSnapshotService;
+
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * {@link AgentRunPreparation} 的 Spring 可选依赖装配基类：集中承接扩展点 setter 注入并组装内部协作图，保持门面类精炼聚焦。
+ */
+public abstract class AgentRunPrepWiring {
+
+    protected final AgentProperties properties; // 全局代理运行配置
+    protected final PlanRepository plans; // 会话执行计划仓储
+    final AgentRunPrepModelRouter modelRouter; // 模型路由与计量协作者
+    final AgentRunPrepPermissions permissions; // 权限、沙箱与安全规则协作者
+    final AgentRunPrepCoordination coordination; // 多会话协作与工作区边界协作者
+    final AgentRunPrepPromptAssembler promptAssembler; // 系统提示词、任务上下文与记忆协作者
+    final AgentRunPrepSessionTools sessionTools; // 会话工具装配与模式解析协作者
+    final AgentRunPrepPreflight preflight; // 预定位与历史读守卫预热协作者
+    final AgentRunPrepExecutionTools executionTools; // 运行期子代理/E2E/浏览器工具装配协作者
+
+    protected AgentProfileService agentProfiles; // 可选自定义子代理角色目录服务
+    protected volatile CompletionGateSettings completionGateSettings; // 可选完工校验在线开关
+
+    AgentRunPrepWiring(SessionService sessions, WorkspaceToolFactory toolFactory, AgentProperties properties,
+        TaskControlService taskControls, CommandTaskManager commandTasks, RunSnapshotService snapshots,
+        PlanRepository plans, ObjectMapper objectMapper, SkillService skills) {
+        SessionService checkedSessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        WorkspaceToolFactory checkedToolFactory = Checks.isNotNull(toolFactory, "toolFactory 不能为空");
+        TaskControlService checkedTaskControls = Checks.isNotNull(taskControls, "taskControls 不能为空");
+        PlanRepository checkedPlans = Checks.isNotNull(plans, "plans 不能为空");
+        this.properties = properties;
+        this.plans = checkedPlans;
+        this.modelRouter = new AgentRunPrepModelRouter(properties);
+        this.permissions = new AgentRunPrepPermissions(checkedToolFactory, properties);
+        this.coordination = new AgentRunPrepCoordination(checkedSessions, checkedToolFactory);
+        this.promptAssembler = new AgentRunPrepPromptAssembler(checkedSessions, checkedToolFactory, checkedTaskControls,
+            checkedPlans, skills);
+        this.sessionTools = new AgentRunPrepSessionTools(checkedSessions, checkedToolFactory, properties, commandTasks,
+            snapshots, checkedPlans, objectMapper, skills, this.permissions, this.coordination, this.promptAssembler);
+        this.preflight = new AgentRunPrepPreflight(properties);
+        this.executionTools = new AgentRunPrepExecutionTools(this::loopConfig, this::profilesFor, checkedSessions,
+            checkedToolFactory, properties, checkedTaskControls, commandTasks, objectMapper, this.permissions,
+            this.coordination, this.sessionTools);
+    }
+
+    public abstract AgentLoop.Config loopConfig(PreparedRun prepared, String sessionId);
+
+    public abstract AgentProfileCatalog profilesFor(String workspace);
+
+    @Autowired
+    public void setSkillInstaller(SkillInstallService skillInstaller) {
+        sessionTools.setSkillInstaller(skillInstaller);
+    }
+
+    @Autowired(required = false)
+    public void setPermissionSettings(PermissionSettings permissionSettings) {
+        permissions.setPermissionSettings(permissionSettings);
+    }
+
+    @Autowired
+    public void setWorkProducts(WorkProductService workProducts, SkillDraftService skillDrafts) {
+        promptAssembler.setWorkProducts(workProducts);
+        sessionTools.setWorkProducts(workProducts, skillDrafts);
+    }
+
+    @Autowired(required = false)
+    public void setWorkspaceOverview(WorkspaceOverviewService workspaceOverview) {
+        coordination.setWorkspaceOverview(workspaceOverview);
+    }
+
+    @Autowired(required = false)
+    public void setAgentProfiles(AgentProfileService agentProfiles) {
+        this.agentProfiles = agentProfiles;
+    }
+
+    @Autowired(required = false)
+    public void setProjects(ProjectRepository projects) {
+        coordination.setProjects(projects);
+    }
+
+    @Autowired(required = false)
+    public void setDataDir(PilotDataDir dataDir) {
+        promptAssembler.setDataDir(dataDir);
+        sessionTools.setDataDir(dataDir);
+    }
+
+    @Autowired(required = false)
+    public void setAttachmentService(AttachmentService attachmentService) {
+        sessionTools.setAttachmentService(attachmentService);
+    }
+
+    @Autowired(required = false)
+    public void setWorktrees(GitWorktrees worktrees) {
+        coordination.setWorktrees(worktrees);
+    }
+
+    @Autowired(required = false)
+    public void setSubagents(SubagentService subagents) {
+        sessionTools.setSubagents(subagents);
+        executionTools.setSubagents(subagents);
+    }
+
+    @Autowired(required = false)
+    public void setSwarmBoard(SwarmBoardService swarmBoard) {
+        coordination.setSwarmBoard(swarmBoard);
+    }
+
+    @Autowired(required = false)
+    public void setPipelines(PipelineStore pipelineStore, PipelineRunner pipelineRunner) {
+        executionTools.setPipelines(pipelineStore, pipelineRunner);
+    }
+
+    @Autowired(required = false)
+    public void setMapReduce(SelectorStore selectorStore, DeterministicSelectorEngine selectorEngine,
+        AgenticMapReduceRunner mapReduceRunner) {
+        executionTools.setMapReduce(selectorStore, selectorEngine, mapReduceRunner);
+    }
+
+    @Autowired(required = false)
+    public void setHistorySearch(MessageLibrary messageLibrary, ContextMentionResolver contextMentions) {
+        sessionTools.setHistorySearch(messageLibrary, contextMentions);
+    }
+
+    @Autowired(required = false)
+    public void setMemoryService(MemoryService memoryService) {
+        promptAssembler.setMemoryService(memoryService);
+        sessionTools.setMemoryService(memoryService);
+    }
+
+    @Autowired(required = false)
+    public void setCoordination(SessionCoordinationService coordination) {
+        this.coordination.setCoordination(coordination);
+    }
+
+    @Autowired(required = false)
+    public void setDelegation(ObjectProvider<SessionDelegationOrchestrator> orchestrator,
+        ObjectProvider<CoordinationWatchdog> watchdog) {
+        coordination.setDelegation(orchestrator, watchdog);
+    }
+
+    public void setDelegationDirect(SessionDelegationOrchestrator orchestrator, CoordinationWatchdog watchdog) {
+        coordination.setDelegationDirect(orchestrator, watchdog);
+    }
+
+    @Autowired(required = false)
+    public void setRunRegistry(RunRegistry runRegistry) {
+        coordination.setRunRegistry(runRegistry);
+    }
+
+    @Autowired(required = false)
+    public void setServiceHarness(ServiceHarness serviceHarness) {
+        sessionTools.setServiceHarness(serviceHarness);
+    }
+
+    @Autowired(required = false)
+    public void setCompletionGateSettings(CompletionGateSettings completionGateSettings) {
+        this.completionGateSettings = completionGateSettings;
+    }
+
+    @Autowired(required = false)
+    public void setBrowserServices(BrowserRuntime browserRuntime, BrowserEvidenceService browserEvidence,
+        BrowserHandoffBroker browserHandoffs) {
+        sessionTools.setBrowserRuntime(browserRuntime);
+        executionTools.setBrowserServices(browserRuntime, browserEvidence, browserHandoffs);
+    }
+
+    @Autowired(required = false)
+    public void setBrowserDomainTrust(BrowserDomainTrustStore browserDomainTrust) {
+        permissions.setBrowserDomainTrust(browserDomainTrust);
+    }
+
+    @Autowired(required = false)
+    public void setPermissionExtensions(EffectivePermissionResolver effectivePermissions,
+        SessionPermissionMemory sessionPermissionMemory) {
+        permissions.setPermissionExtensions(effectivePermissions, sessionPermissionMemory);
+    }
+}

@@ -29,34 +29,40 @@ import com.pilot.server.workspace.ChangeService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 服务端统一 {@code @} 上下文引用解析器（Web / Desktop / CLI / 定时任务一致生效）。
- *
- * <p>支持：
- * <ul>
- *   <li>{@code @file:<path>} 或 {@code @<workspace-file>}：安全校验后附加有界带行号内容；</li>
- *   <li>{@code @folder:<dir>} 或 {@code @<dir>/}：附加目录结构与核心文件清单；</li>
- *   <li>{@code @rules}：显式加载当前工作区 {@code AGENTS.md} / {@code CLAUDE.md} / {@code .pilot/rules/*.md}；</li>
- *   <li>{@code @history} / {@code @history:<id-or-query>} / {@code @session:<id>}：按 ID 或标题/全文检索历史对话精炼摘要；</li>
- *   <li>{@code @diff}：若前端未展开，由服务端直接附加当前工作区 Git 改动摘要。</li>
- * </ul>
+ * 服务端统一 {@code @} 上下文引用解析器（Web / Desktop / CLI / 定时任务一致生效），
+ * 支持 {@code @file}、{@code @folder}、{@code @rules}、{@code @history}/{@code @session} 与 {@code @diff}。
  */
 @Service
 @Slf4j
 public class ContextMentionResolver {
-    /** 支持中文与 Unicode 路径/关键词（如 @history:登录、@文档/设计.md），同时排除邮箱地址（foo@bar.com）。 */
+
+    // 支持中文与 Unicode 路径/关键词（如 @history:登录、@文档/设计.md），同时排除邮箱地址（foo@bar.com）
     private static final Pattern MENTION_PATTERN =
         Pattern.compile("(?<![\\p{L}\\p{N}_./\\\\@-])@([^\\s,;，；。！？()\\[\\]{}\"'<>`]{1,160})");
+    private static final Pattern TRAILING_PUNCTUATION = Pattern.compile("[.,;:!?，。；：！？)]+$"); // 剔除引用尾部标点
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+"); // 折叠对话摘要连续空白
     private static final Set<String> SKIPPED_DIRS = Set.of(".git", "node_modules", "target", "dist", "build", ".idea");
-    private static final int MAX_MENTIONS_PER_TURN = 6;
-    private static final int MAX_FILE_LINES = 100;
-    private static final int MAX_SECTION_CHARS = 3_600;
-    private static final int MAX_TOTAL_CHARS = 12_000;
-    private static final int MAX_FOLDER_ENTRIES = 40;
+    private static final String FRONTEND_CONTEXT_MARKER = "[已附加实时上下文]"; // 前端已展开实时上下文的标记
+    private static final String SENSITIVE_FILE_NOTICE =
+        "（检测到疑似敏感凭据或密钥文件，已拒绝自动内联；如确需查看请改用 read_file 并人工确认）"; // 敏感文件内联拦截提示
+    private static final int MAX_MENTIONS_PER_TURN = 6; // 单轮最多解析引用条数
+    private static final int MAX_FILE_LINES = 100; // 单文件最多内联行数
+    private static final long MAX_FILE_BYTES = 512L * 1024; // 单文件最大内联字节数（512 KB）
+    private static final int BINARY_PROBE_BYTES = 4_096; // 二进制空字节探测前缀长度
+    private static final int MAX_SECTION_CHARS = 3_600; // 单条引用段落最大字符数
+    private static final int MAX_TOTAL_CHARS = 12_000; // 单轮全部引用总字符上限
+    private static final int MAX_FOLDER_ENTRIES = 40; // 目录树最大条目数
+    private static final int MAX_TREE_DEPTH = 3; // 目录扫描最大递归深度
+    private static final int MAX_RULE_FILE_CHARS = 1_500; // 单份规则文件截断上限
+    private static final int MAX_HISTORY_MATCHES = 3; // 历史会话最大匹配条数
+    private static final int MAX_DIALOG_TURNS = 4; // 单会话摘要最多保留最近对话轮数
+    private static final int MAX_DIALOG_SNIPPET_CHARS = 260; // 单轮对话摘要截断字符数
+    private static final int MAX_DIFF_FILES = 25; // Git 改动摘要最大展示文件数
 
-    private final SessionService sessions;
-    private final ConversationRepository conversations;
-    private MessageLibrary library;
-    private ChangeService changes;
+    private final SessionService sessions; // 会话元数据查询服务
+    private final ConversationRepository conversations; // 会话对话历史仓储
+    private MessageLibrary library; // 可选历史全文检索引擎
+    private ChangeService changes; // 可选 Git 改动摘要服务
 
     public ContextMentionResolver(SessionService sessions, ConversationRepository conversations) {
         this.sessions = sessions;
@@ -81,7 +87,7 @@ public class ContextMentionResolver {
         if (tokens.isEmpty()) {
             return rawInput;
         }
-        boolean hasFrontendContext = rawInput.contains("[已附加实时上下文]");
+        boolean hasFrontendContext = rawInput.contains(FRONTEND_CONTEXT_MARKER);
         List<String> blocks = new ArrayList<>();
         int totalChars = 0;
         for (String token : tokens) {
@@ -102,6 +108,29 @@ public class ContextMentionResolver {
         return rawInput + "\n\n[已解析 @ 引用上下文]\n" + String.join("\n\n", blocks);
     }
 
+    public String formatSessionSummary(Session session) {
+        StringBuilder out = new StringBuilder();
+        out.append("- 会话 `").append(session.id()).append("`《").append(session.title()).append("》");
+        if (session.workspace() != null && !session.workspace().isBlank()) {
+            out.append("（工作区：").append(session.workspace()).append("）");
+        }
+        out.append('\n');
+        if (conversations == null) {
+            return out.toString().strip();
+        }
+        List<Message> msgs = conversations.load(session.id());
+        List<Message> dialog = msgs.stream().filter(m -> ("user".equals(m.role()) || "assistant".equals(m.role()))
+            && m.content() != null && !m.content().isBlank()).toList();
+        int from = Math.max(0, dialog.size() - MAX_DIALOG_TURNS);
+        for (int i = from; i < dialog.size(); i++) {
+            Message m = dialog.get(i);
+            String snippet = WHITESPACE.matcher(m.content()).replaceAll(" ").strip();
+            out.append("  - ").append("user".equals(m.role()) ? "用户" : "助手").append("：")
+                .append(clip(snippet, MAX_DIALOG_SNIPPET_CHARS)).append('\n');
+        }
+        return out.toString().strip();
+    }
+
     private String resolveToken(String token, String currentSessionId, Path workspace, PathValidator validator,
         boolean hasFrontendContext) {
         String lower = token.toLowerCase(Locale.ROOT);
@@ -119,35 +148,35 @@ public class ContextMentionResolver {
             return hasFrontendContext ? null : resolveDiff(workspace);
         }
         if (lower.startsWith("folder:")) {
-            return resolveFolder(token.substring("folder:".length()), workspace, validator);
+            return resolveFolder(token.substring("folder:".length()), validator);
         }
         if (lower.startsWith("file:")) {
-            return resolveFile(token.substring("file:".length()), workspace, validator);
+            return resolveFile(token.substring("file:".length()), validator);
         }
         if (token.endsWith("/") || token.endsWith("\\")) {
-            return resolveFolder(token.substring(0, token.length() - 1), workspace, validator);
+            return resolveFolder(token.substring(0, token.length() - 1), validator);
         }
         if (validator != null && workspace != null) {
             Path candidate = safeResolve(validator, token);
             if (candidate != null) {
                 if (Files.isDirectory(candidate)) {
-                    return resolveFolder(token, workspace, validator);
+                    return resolveFolder(token, validator);
                 }
                 if (Files.isRegularFile(candidate)) {
-                    return resolveFile(token, workspace, validator);
+                    return resolveFile(token, validator);
                 }
             }
         }
         return null;
     }
 
-    private String resolveFile(String relPath, Path workspace, PathValidator validator) {
+    private String resolveFile(String relPath, PathValidator validator) {
         if (validator == null || relPath == null || relPath.isBlank()) {
             return null;
         }
         String trimmed = relPath.strip();
         if (SensitiveFileGuard.isSensitivePath(trimmed)) {
-            return "### @file:" + trimmed + "\n（检测到疑似敏感凭据或密钥文件，已拒绝自动内联；如确需查看请改用 read_file 并人工确认）";
+            return "### @file:" + trimmed + "\n" + SENSITIVE_FILE_NOTICE;
         }
         Path file = safeResolve(validator, trimmed);
         if (file == null || !Files.isRegularFile(file)) {
@@ -155,11 +184,15 @@ public class ContextMentionResolver {
         }
         String display = validator.display(file);
         if (SensitiveFileGuard.isSensitivePath(display)) {
-            return "### @file:" + display + "\n（检测到疑似敏感凭据或密钥文件，已拒绝自动内联；如确需查看请改用 read_file 并人工确认）";
+            return "### @file:" + display + "\n" + SENSITIVE_FILE_NOTICE;
         }
         try {
+            // 先查文件大小再读盘，防止超大二进制文件直接进入堆内存
+            if (Files.size(file) > MAX_FILE_BYTES) {
+                return "### @file:" + display + "\n（二进制或大文件，已跳过正文内联）";
+            }
             byte[] bytes = Files.readAllBytes(file);
-            if (bytes.length > 512 * 1024 || looksBinary(bytes)) {
+            if (bytes.length > MAX_FILE_BYTES || looksBinary(bytes)) {
                 return "### @file:" + display + "\n（二进制或大文件，已跳过正文内联）";
             }
             List<String> lines = new String(bytes, StandardCharsets.UTF_8).lines().toList();
@@ -177,7 +210,7 @@ public class ContextMentionResolver {
         }
     }
 
-    private String resolveFolder(String relPath, Path workspace, PathValidator validator) {
+    private String resolveFolder(String relPath, PathValidator validator) {
         if (validator == null || relPath == null || relPath.isBlank()) {
             return null;
         }
@@ -202,7 +235,7 @@ public class ContextMentionResolver {
     }
 
     private void collectTree(Path root, Path current, PathValidator validator, int depth, List<String> out) {
-        if (depth > 3 || out.size() >= MAX_FOLDER_ENTRIES) {
+        if (depth > MAX_TREE_DEPTH || out.size() >= MAX_FOLDER_ENTRIES) {
             return;
         }
         try (Stream<Path> stream = Files.list(current)) {
@@ -221,7 +254,7 @@ public class ContextMentionResolver {
                 String rel = root.relativize(child).toString().replace('\\', '/');
                 boolean isDir = Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS);
                 out.add(isDir ? rel + "/" : rel);
-                if (isDir && depth < 2) {
+                if (isDir && depth < MAX_TREE_DEPTH - 1) {
                     collectTree(root, child, validator, depth + 1, out);
                 }
             }
@@ -257,7 +290,7 @@ public class ContextMentionResolver {
             try {
                 String text = Files.readString(file, StandardCharsets.UTF_8).strip();
                 out.append("\n#### ").append(workspace.relativize(file).toString().replace('\\', '/')).append('\n')
-                    .append(clip(text, 1_500)).append('\n');
+                    .append(clip(text, MAX_RULE_FILE_CHARS)).append('\n');
             } catch (IOException e) {
                 log.debug("读取规则文件 {} 失败: {}", file, e.getMessage());
             }
@@ -276,36 +309,15 @@ public class ContextMentionResolver {
             }
         }
         List<Session> matches = library != null && queryOrId != null && !queryOrId.isBlank()
-            ? library.searchSessions(queryOrId, null, 3)
-            : sessions.list().stream().filter(s -> !s.isSide() && !s.id().equals(currentSessionId)).limit(3).toList();
+            ? library.searchSessions(queryOrId, null, MAX_HISTORY_MATCHES)
+            : sessions.list().stream().filter(s -> !s.isSide() && !s.id().equals(currentSessionId))
+                .limit(MAX_HISTORY_MATCHES).toList();
         if (matches.isEmpty()) {
             return "### @history\n（未找到匹配的历史对话：" + (queryOrId == null ? "" : queryOrId) + "）";
         }
         StringBuilder out = new StringBuilder("### @history（历史对话精炼摘要）\n");
         for (Session matched : matches) {
             out.append('\n').append(formatSessionSummary(matched)).append('\n');
-        }
-        return out.toString().strip();
-    }
-
-    public String formatSessionSummary(Session session) {
-        StringBuilder out = new StringBuilder();
-        out.append("- 会话 `").append(session.id()).append("`《").append(session.title()).append("》");
-        if (session.workspace() != null && !session.workspace().isBlank()) {
-            out.append("（工作区：").append(session.workspace()).append("）");
-        }
-        out.append('\n');
-        if (conversations == null) {
-            return out.toString().strip();
-        }
-        List<Message> msgs = conversations.load(session.id());
-        List<Message> dialog = msgs.stream().filter(m -> ("user".equals(m.role()) || "assistant".equals(m.role()))
-            && m.content() != null && !m.content().isBlank()).toList();
-        int from = Math.max(0, dialog.size() - 4);
-        for (int i = from; i < dialog.size(); i++) {
-            Message m = dialog.get(i);
-            out.append("  - ").append("user".equals(m.role()) ? "用户" : "助手").append("：")
-                .append(clip(m.content().replaceAll("\\s+", " ").strip(), 260)).append('\n');
         }
         return out.toString().strip();
     }
@@ -319,7 +331,7 @@ public class ContextMentionResolver {
             return "### @diff\n（当前工作区暂无未提交改动）";
         }
         StringBuilder out = new StringBuilder("### @diff（当前未提交改动）\n");
-        for (ChangeService.FileChange file : report.files().stream().limit(25).toList()) {
+        for (ChangeService.FileChange file : report.files().stream().limit(MAX_DIFF_FILES).toList()) {
             out.append("- ").append(file.status()).append(' ').append(file.path()).append(" (+").append(file.added())
                 .append(" -").append(file.removed()).append(")\n");
         }
@@ -330,7 +342,7 @@ public class ContextMentionResolver {
         Set<String> tokens = new LinkedHashSet<>();
         Matcher matcher = MENTION_PATTERN.matcher(raw);
         while (matcher.find()) {
-            String candidate = matcher.group(1).replaceAll("[.,;:!?，。；：！？)]+$", "");
+            String candidate = TRAILING_PUNCTUATION.matcher(matcher.group(1)).replaceAll("");
             if (!candidate.isEmpty()) {
                 tokens.add(candidate);
             }
@@ -347,7 +359,7 @@ public class ContextMentionResolver {
     }
 
     private static boolean looksBinary(byte[] bytes) {
-        int limit = Math.min(bytes.length, 4096);
+        int limit = Math.min(bytes.length, BINARY_PROBE_BYTES);
         for (int i = 0; i < limit; i++) {
             if (bytes[i] == 0) {
                 return true;
