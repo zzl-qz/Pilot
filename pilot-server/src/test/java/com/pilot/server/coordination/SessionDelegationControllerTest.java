@@ -248,6 +248,7 @@ class SessionDelegationControllerTest {
     @Test
     void mergeEndpointMatchesFrontendContractAndEnforcesGuards() throws Exception {
         git(repo, "init", "-b", "main");
+        git(repo, "config", "core.autocrlf", "false");
         git(repo, "config", "user.name", "Test");
         git(repo, "config", "user.email", "test@local");
         Files.writeString(repo.resolve("README.md"), "base\n", StandardCharsets.UTF_8);

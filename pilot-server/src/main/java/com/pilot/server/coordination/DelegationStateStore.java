@@ -9,23 +9,25 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.coordination.DelegationSnapshotStore;
 import com.pilot.core.util.FileTrees;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 多会话委派状态的原子落盘实现：整份快照写入 {@code coordination/delegations.json}，
- * 先写临时文件再原子替换，确保服务重启后完整恢复委派图、催办/重试计数与主会话已通知指纹。
+ * 多会话委派状态的原子落盘实现：整份快照写入 {@code coordination/delegations.json}。
+ *
+ * <p>采用临时文件加原子替换，确保服务重启后完整恢复委派关系、催办/重试计数与主会话已通知指纹。
  */
 @Component
 public class DelegationStateStore implements DelegationSnapshotStore {
 
-    private final ObjectMapper mapper;
-    private final PilotDataDir dataDir;
+    private final ObjectMapper mapper; // JSON 编解码器
+    private final PilotDataDir dataDir; // 服务端数据目录
 
     public DelegationStateStore(ObjectMapper mapper, PilotDataDir dataDir) {
-        this.mapper = mapper;
-        this.dataDir = dataDir;
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
+        this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
     }
 
     @Override

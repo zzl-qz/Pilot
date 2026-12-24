@@ -23,23 +23,27 @@ import com.pilot.server.coordination.SessionDelegationOrchestrator.DispatchReque
 import com.pilot.server.coordination.SessionDelegationOrchestrator.MergeResult;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
 
-import lombok.RequiredArgsConstructor;
-
 /**
  * 多会话主从委派与主动看门狗 REST 控制器。
  *
- * <p>严格对齐前端 {@code pilot-web/frontend/src/types/coordination.ts} 与
- * {@code lib/coordination/delegation.ts} 的 6 条路由与字段契约，并将
- * {@link CoordinationRefusedException} 统一映射为 403/404/409 结构化拒绝响应。
+ * <p>严格对齐前端委派与看门狗字段契约，并将 {@link CoordinationRefusedException}
+ * 统一映射为 403/404/409 结构化拒绝响应。
  */
 @RestController
-@RequiredArgsConstructor
 public class SessionDelegationController {
 
-    private final SessionDelegationOrchestrator orchestrator;
-    private final CoordinationWatchdog watchdog;
-    private final SessionRepository sessions;
-    private final SessionPresenceRegistry presence;
+    private final SessionDelegationOrchestrator orchestrator; // 多会话委派编排服务
+    private final CoordinationWatchdog watchdog; // 主动看门狗服务
+    private final SessionRepository sessions; // 会话仓储
+    private final SessionPresenceRegistry presence; // 可选会话在线登记表
+
+    public SessionDelegationController(SessionDelegationOrchestrator orchestrator, CoordinationWatchdog watchdog,
+        SessionRepository sessions, SessionPresenceRegistry presence) {
+        this.orchestrator = Checks.isNotNull(orchestrator, "orchestrator 不能为空");
+        this.watchdog = Checks.isNotNull(watchdog, "watchdog 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.presence = presence;
+    }
 
     /** GET /api/sessions/{sessionId}/delegations 响应结构。 */
     public record SessionDelegationsPayload(List<DelegationView> masterDelegations,
@@ -69,7 +73,7 @@ public class SessionDelegationController {
 
     @PostMapping("/api/sessions/{sessionId}/delegations")
     public DelegationView dispatch(@PathVariable String sessionId, @RequestBody DispatchCommand body) {
-        Checks.isNotNull(body, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(body, "请求体不能为空");
         touchPresence(sessionId);
         DispatchRequest request = DispatchRequest.of(sessionId, body.workerSessionId(), body.title(), body.objective())
             .withCriteria(body.acceptanceCriteria()).withOptions(Boolean.TRUE.equals(body.isolatedWorktree()),
@@ -80,7 +84,7 @@ public class SessionDelegationController {
     @PostMapping("/api/sessions/{sessionId}/delegations/{delegationId}/steer")
     public SteerResult steer(@PathVariable String sessionId, @PathVariable String delegationId,
         @RequestBody SteerCommand body) {
-        Checks.isNotNull(body, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(body, "请求体不能为空");
         touchPresence(sessionId);
         return orchestrator.steer(sessionId, delegationId, body.message());
     }

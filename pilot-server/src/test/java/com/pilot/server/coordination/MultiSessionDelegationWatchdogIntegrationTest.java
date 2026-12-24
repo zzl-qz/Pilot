@@ -526,6 +526,7 @@ class MultiSessionDelegationWatchdogIntegrationTest {
     void mergesRealWorktreeBranchCleanlyAbortsOnConflictAndRejectsUnauthorized(@TempDir Path root) throws Exception {
         TestHarness h = new TestHarness(root);
         git(h.repoDir, "init", "-b", "main");
+        git(h.repoDir, "config", "core.autocrlf", "false");
         git(h.repoDir, "config", "user.name", "Pilot Test");
         git(h.repoDir, "config", "user.email", "test@pilot.local");
         Files.writeString(h.repoDir.resolve("shared.txt"), "line-1\n", StandardCharsets.UTF_8);

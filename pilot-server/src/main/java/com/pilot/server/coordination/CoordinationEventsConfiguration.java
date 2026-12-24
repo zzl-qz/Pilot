@@ -12,9 +12,7 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.SessionRepository;
 
 /**
- * 工作区协调事件的装配：事件总线是显式注入的实例服务，进程内只有一个，随容器关闭释放订阅。
- *
- * <p>上限全部来自配置，默认值与其他事件流一样保守：历史、单条事件、订阅数与队列都有限。
+ * 工作区协调事件总线、范围解析器与事件中继的 Spring 装配。
  */
 @Configuration
 public class CoordinationEventsConfiguration {
@@ -36,9 +34,7 @@ public class CoordinationEventsConfiguration {
         return new CoordinationScopeResolver(projects);
     }
 
-    /**
-     * 会话开停与会话内事件的工作区投影；构造时直接注册到会话服务，保证「建会话 / 归档会话」也能被感知。
-     */
+    /** 构造事件中继并立即注册到会话服务，确保建会话与归档会话也能被实时感知。 */
     @Bean
     public CoordinationEventRelay coordinationEventRelay(WorkspaceCoordinationEventBus events, SessionService sessions,
         SessionRepository repository) {

@@ -3,7 +3,6 @@ package com.pilot.server.coordination;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 import com.pilot.core.coordination.CoordinationRefusedException;
@@ -14,12 +13,14 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.coordination.CoordinationWatchdog.WatchdogStatus;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.CollectResult;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DelegationReport;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DelegationView;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.DispatchRequest;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.MergeResult;
+import com.pilot.server.coordination.SessionDelegationOrchestrator.PatrolSummary;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
 
 /**
@@ -29,10 +30,10 @@ import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
  * {@code dispatch} / {@code steer} / {@code cancel} / {@code merge} 为写动作。
  */
 @ToolMeta(name = ToolNames.DELEGATE_SESSION, readOnly = false)
-public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
+public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
 
-    private static final Set<String> READ_ONLY_ACTIONS = Set.of("status", "collect", "patrol");
-    private static final PromptLibrary PROMPTS = PromptLibrary.standard();
+    private static final Set<String> READ_ONLY_ACTIONS = Set.of("status", "collect", "patrol"); // 只读动作集合
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 内置提示词模板库
 
     public record Args(
         @Param(
@@ -55,16 +56,16 @@ public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Arg
         @Param(desc = "cancel 时的取消原因说明", required = false) String reason){
     }
 
-    private final SessionDelegationOrchestrator orchestrator;
-    private final CoordinationWatchdog watchdog;
-    private final String masterSessionId;
+    private final SessionDelegationOrchestrator orchestrator; // 多会话委派编排器
+    private final CoordinationWatchdog watchdog; // 可选主动看门狗实例
+    private final String masterSessionId; // 绑定当前工具的主会话主键
 
     public DelegateSessionTool(SessionDelegationOrchestrator orchestrator, CoordinationWatchdog watchdog,
         String masterSessionId) {
         super(Args.class);
-        this.orchestrator = Objects.requireNonNull(orchestrator, "orchestrator must not be null");
+        this.orchestrator = Checks.isNotNull(orchestrator, "orchestrator 不能为空");
         this.watchdog = watchdog;
-        this.masterSessionId = Objects.requireNonNull(masterSessionId, "masterSessionId must not be null");
+        this.masterSessionId = Checks.isNotNull(masterSessionId, "masterSessionId 不能为空");
     }
 
     @Override
@@ -247,7 +248,8 @@ public final class DelegateSessionTool extends BoundTool<DelegateSessionTool.Arg
 
     private String handlePatrol() {
         if (watchdog == null) {
-            var summary = orchestrator.patrolDelegations(SessionDelegationOrchestrator.DEFAULT_STALL_TIMEOUT, true);
+            PatrolSummary summary =
+                orchestrator.patrolDelegations(SessionDelegationOrchestrator.DEFAULT_STALL_TIMEOUT, true);
             return "巡检完成：检查委派 " + summary.delegationsChecked() + " 项，催办 " + summary.nudgesSent() + " 次，重试 "
                 + summary.autoRetriesTriggered() + " 次，唤醒主会话 " + summary.masterWakeupsTriggered() + " 次。";
         }

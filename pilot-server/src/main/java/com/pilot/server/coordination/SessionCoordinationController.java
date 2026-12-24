@@ -27,27 +27,31 @@ import com.pilot.core.coordination.CoordinationSnapshot;
 import com.pilot.core.coordination.SessionCoordinationService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.multi.WorkspaceOverviewService;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 会话间显式协调的 HTTP 入口：会话标识放在路径里，所有动作都以它作为发起方。
- *
- * <p>接口只做参数与错误码转换，协议规则都在 {@link SessionCoordinationService} 里：
- * 越权代操作由服务拒绝（403），占用冲突返回占用方（409），未知对象返回 404。
+ * 会话间显式协调的 HTTP 入口：路径中的会话标识作为发起方，协议规则与权限判断统一由 {@link SessionCoordinationService} 执行。
  */
 @Slf4j
 @RestController
 @RequestMapping("/api/sessions/{sessionId}/coordination")
-@RequiredArgsConstructor
 public class SessionCoordinationController {
 
-    private final SessionCoordinationService coordination;
-    private final SessionRepository sessions;
-    private final WorkspaceOverviewService overview;
-    private final SessionPresenceRegistry presence;
+    private final SessionCoordinationService coordination; // 跨会话协调协议服务
+    private final SessionRepository sessions; // 会话仓储
+    private final WorkspaceOverviewService overview; // 工作区总览查询服务
+    private final SessionPresenceRegistry presence; // 会话运行时在线登记表
+
+    public SessionCoordinationController(SessionCoordinationService coordination, SessionRepository sessions,
+        WorkspaceOverviewService overview, SessionPresenceRegistry presence) {
+        this.coordination = Checks.isNotNull(coordination, "coordination 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.overview = Checks.isNotNull(overview, "overview 不能为空");
+        this.presence = Checks.isNotNull(presence, "presence 不能为空");
+    }
 
     /** 看板一次性拉齐：协调快照 + 现有工作区概览（沙箱、仲裁、占用者）。 */
     public record CoordinationBoard(CoordinationSnapshot snapshot, WorkspaceOverviewService.Overview overview) {
@@ -72,16 +76,16 @@ public class SessionCoordinationController {
         }
     }
 
+    /** 进入任一协调接口前刷新发起会话的在线时间戳。 */
+    @ModelAttribute
+    public void touch(@PathVariable String sessionId) {
+        presence.markOnline(sessionId);
+    }
+
     @GetMapping
     public CoordinationBoard board(@PathVariable String sessionId) {
         CoordinationSnapshot snapshot = coordination.snapshot(sessionId);
         return new CoordinationBoard(snapshot, overviewOf(sessionId));
-    }
-
-    /** 任何协调动作都说明这个会话还醒着；登记在进入处理器之前统一做。 */
-    @ModelAttribute
-    public void touch(@PathVariable String sessionId) {
-        presence.markOnline(sessionId);
     }
 
     @PostMapping("/requests")
@@ -89,7 +93,7 @@ public class SessionCoordinationController {
         return coordination.request(sessionId, body.toSessionId(), body.reason(), body.taskId());
     }
 
-    /** 协作请求的收尾动作：接受、拒绝只给目标会话，撤销只给发起会话，具体权限在服务里判。 */
+    /** 协作请求的收尾动作：接受、拒绝只给目标会话，撤销只给发起会话。 */
     @PostMapping("/requests/{requestId}/{action}")
     public CoordinationRequest resolveRequest(@PathVariable String sessionId, @PathVariable String requestId,
         @PathVariable String action) {
@@ -132,6 +136,12 @@ public class SessionCoordinationController {
         };
     }
 
+    /** 看板用的在线指标，便于确认在线判定是否依赖 TTL。 */
+    @GetMapping("/presence")
+    public Map<String, Object> presenceMetrics() {
+        return Map.of("metrics", presence.metrics(), "timestamp", Instant.now().toString());
+    }
+
     @ExceptionHandler(CoordinationRefusedException.class)
     public ResponseEntity<Refusal> refused(CoordinationRefusedException refused) {
         return ResponseEntity.status(statusOf(refused)).body(Refusal.of(refused));
@@ -153,7 +163,7 @@ public class SessionCoordinationController {
         try {
             return overview.overview(session.workspace());
         } catch (RuntimeException unavailable) {
-            // 主目录被删除或不可读时，看板仍要能显示协调状态，只是没有沙箱概览。
+            // 主目录不可读时看板仍展示协调状态，仅省略工作区概览
             log.debug("会话 {} 的工作区概览不可用：{}", sessionId, unavailable.getMessage());
             return null;
         }
@@ -170,14 +180,7 @@ public class SessionCoordinationController {
         }
     }
 
-    /** 界面传秒数；缺省或非正数时交给服务用默认租约。 */
     private static Duration ttl(Long seconds) {
         return seconds == null || seconds <= 0 ? null : Duration.ofSeconds(seconds);
-    }
-
-    /** 看板用的在线指标，便于确认在线判定是否依赖 TTL。 */
-    @GetMapping("/presence")
-    public Map<String, Object> presenceMetrics() {
-        return Map.of("metrics", presence.metrics(), "timestamp", Instant.now().toString());
     }
 }

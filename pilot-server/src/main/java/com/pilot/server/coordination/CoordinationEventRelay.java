@@ -1,5 +1,6 @@
 package com.pilot.server.coordination;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -15,22 +16,25 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.session.SessionActivityListener;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 把会话生命周期与会话内事件翻译成工作区协调事件。
+ * 会话生命周期与会话内事件到工作区协调事件的单向映射中继。
  *
- * <p>只做映射：会话状态仍由 {@link SessionRepository} 与会话服务决定，这里既不读取文件内容，
- * 也不把事件写回会话历史，因此不会与会话事件流互相影响。发布失败只记日志，不影响产生事件的业务流程。
+ * <p>只做轻量投影，不读文件内容、不回写会话历史；发布异常仅记日志，不影响主流程。
  */
 @Slf4j
-@RequiredArgsConstructor
 public class CoordinationEventRelay implements SessionActivityListener {
 
-    private final WorkspaceEventPublisher publisher;
-    private final SessionRepository sessions;
+    private final WorkspaceEventPublisher publisher; // 工作区协调事件发布器
+    private final SessionRepository sessions; // 会话仓储
+
+    public CoordinationEventRelay(WorkspaceEventPublisher publisher, SessionRepository sessions) {
+        this.publisher = Checks.isNotNull(publisher, "publisher 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+    }
 
     @Override
     public void started(Session session) {
@@ -43,9 +47,7 @@ public class CoordinationEventRelay implements SessionActivityListener {
     }
 
     /**
-     * 会话内事件的工作区投影。只有运行、沙箱与仲裁这几类对其他会话有意义，其余直接忽略。
-     *
-     * @param runId 产生事件的那一轮运行；终止事件会把它带进事件摘要，便于跨会话对齐
+     * 将会话内的运行生命周期事件投影为工作区协调事件，其余事件直接忽略。
      */
     public void sessionEvent(String sessionId, String runId, SessionEvent event) {
         WorkspaceEventType type = switch (event) {
@@ -63,8 +65,9 @@ public class CoordinationEventRelay implements SessionActivityListener {
         if (session.isEmpty()) {
             return;
         }
-        emit(type, session.get(), subjectOf(event),
-            detailsOf(event).isEmpty() ? Map.of("runId", runId) : withRunId(detailsOf(event), runId));
+        Map<String, String> details = detailsOf(event);
+        Map<String, String> payload = details.isEmpty() ? Map.of("runId", runId) : withRunId(details, runId);
+        emit(type, session.get(), subjectOf(event), payload);
     }
 
     private void emit(WorkspaceEventType type, Session session, String subject) {
@@ -81,14 +84,13 @@ public class CoordinationEventRelay implements SessionActivityListener {
     }
 
     private static Map<String, String> withRunId(Map<String, String> details, String runId) {
-        Map<String, String> merged = new java.util.LinkedHashMap<>(details);
+        Map<String, String> merged = new LinkedHashMap<>(details);
         if (runId != null) {
             merged.put("runId", runId);
         }
         return merged;
     }
 
-    /** 给界面看的一句话摘要；只带标识与状态，不带正文。 */
     private static String subjectOf(SessionEvent event) {
         return switch (event) {
             case RunStarted ignored -> "开始新一轮运行";

@@ -25,39 +25,44 @@ import com.pilot.core.coordination.WorkspaceCoordinationEventBus;
 import com.pilot.core.coordination.WorkspaceEventSubscription;
 import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.session.events.AsyncEventStream;
 import com.pilot.server.session.events.SseStreamTransport;
 
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 工作区协调事件流（服务端 → 客户端单向推送）。
+ * 工作区协调事件流控制器（服务端到客户端单向 SSE 推送）。
  *
- * <p>与单会话 SSE 的协议同构：{@code id} 是事件序号，{@code event} 是事件类型，支持 {@code Last-Event-ID}
- * 请求头或 {@code after} 查询参数作为游标做断线续传；连接关闭、写超时、字节预算与背压都由
- * {@link AsyncEventStream} 统一处理，这里只负责「按协调范围过滤 + 序号续传 + 缓存缺口告知」。
- *
- * <p>订阅范围按入口目录解析成 {@link ProjectCoordinationScope}：主目录与项目全部文件夹都参与，
- * 不同项目之间互不可见。事件只带定位信息与短摘要，不包含文件内容或令牌。
+ * <p>按入口目录解析 {@link ProjectCoordinationScope} 过滤跨项目事件，支持 {@code Last-Event-ID}
+ * 或 {@code after} 游标断线续传；连接背压、写超时与生命周期由 {@link AsyncEventStream} 统一管理。
  */
 @RestController
 @RequestMapping("/api/workspace")
-@RequiredArgsConstructor
 public class WorkspaceCoordinationStreamController {
 
-    private final SessionRepository sessions;
-    private final CoordinationScopeResolver scopes;
-    private final WorkspaceCoordinationEventBus events;
-    private final SseStreamTransport streams;
-    private final SessionPresenceRegistry presence;
-    private final ObjectMapper objectMapper;
+    private final SessionRepository sessions; // 会话仓储
+    private final CoordinationScopeResolver scopes; // 协调作用域解析器
+    private final WorkspaceCoordinationEventBus events; // 工作区协调事件总线
+    private final SseStreamTransport streams; // SSE 异步传输层
+    private final SessionPresenceRegistry presence; // 会话在线登记表
+    private final ObjectMapper objectMapper; // JSON 序列化器
 
     @Value("${pilot.workspace-events.buffer-bytes:1048576}")
-    private long streamBytes = 1024 * 1024;
+    private long streamBytes = 1024 * 1024; // 单流写缓冲字节上限
     @Value("${pilot.workspace-events.send-timeout-ms:30000}")
-    private long streamTimeout = 30_000;
+    private long streamTimeout = 30_000; // 单次推送超时（毫秒）
+
+    public WorkspaceCoordinationStreamController(SessionRepository sessions, CoordinationScopeResolver scopes,
+        WorkspaceCoordinationEventBus events, SseStreamTransport streams, SessionPresenceRegistry presence,
+        ObjectMapper objectMapper) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.scopes = Checks.isNotNull(scopes, "scopes 不能为空");
+        this.events = Checks.isNotNull(events, "events 不能为空");
+        this.streams = Checks.isNotNull(streams, "streams 不能为空");
+        this.presence = Checks.isNotNull(presence, "presence 不能为空");
+        this.objectMapper = Checks.isNotNull(objectMapper, "objectMapper 不能为空");
+    }
 
     /** 事件流的线上格式：序号用于去重与续传，字段与 {@link WorkspaceCoordinationEvent} 一致。 */
     public record WorkspaceEventFrame(String type, long sequence, String timestamp, String projectId, String sessionId,
@@ -78,9 +83,10 @@ public class WorkspaceCoordinationStreamController {
         ProjectCoordinationScope scope = scopes.scopeForWorkspace(key, sessions.list());
         String watcher = watcherOf(session, scope);
         presence.markOnline(watcher);
+
         long cursor = Math.max(0, after != null ? after : lastEventId != null ? lastEventId : 0L);
         AtomicReference<WorkspaceEventSubscription> subscription = new AtomicReference<>();
-        var stream =
+        AsyncEventStream stream =
             new AsyncEventStream(streams, request, response, streamBytes, Duration.ofMillis(streamTimeout), () -> {
                 WorkspaceEventSubscription current = subscription.get();
                 if (current != null) {
@@ -88,14 +94,17 @@ public class WorkspaceCoordinationStreamController {
                 }
                 presence.markOffline(watcher);
             }, () -> presence.markOnline(watcher));
+
         long earliest = events.earliestRetainedSequence();
         long latest = events.latestSequence();
+        // 游标落出事件总线保留窗口时下发 reset 控制帧并关闭流，由前端全量重拉
         if (cursor > 0 && cursor + 1 < earliest) {
             sendControl(stream, "workspace.reset",
                 Map.of("earliestSequence", earliest, "latestSequence", latest, "reason", "cursor_expired"));
             stream.finish();
             return;
         }
+
         sendControl(stream, "workspace.ready", ready(scope, earliest, latest));
         try {
             WorkspaceEventSubscription handle = events.subscribe(scope, cursor, event -> {
@@ -116,24 +125,21 @@ public class WorkspaceCoordinationStreamController {
         }
     }
 
-    /**
-     * 事件流挂在哪个会话名下：只有登记过、且与本流解析出的协调范围一致时才计入在线，
-     * 避免拿任意会话标识刷在线状态。
-     */
-    private String watcherOf(String session, ProjectCoordinationScope scope) {
-        if (session == null || session.isBlank()) {
-            return null;
-        }
-        return sessions.find(session).map(found -> scopes.scopeForWorkspace(found.workspace(), sessions.list()))
-            .filter(candidate -> scope.projectId() == null || candidate.projectId() == null
-                || scope.projectId().equals(candidate.projectId()))
-            .map(candidate -> session).orElse(null);
-    }
-
     /** 订阅与传输的实时指标，供看板排查连接与丢弃情况。 */
     @GetMapping("/events/metrics")
     public Map<String, Object> metrics() {
         return Map.of("events", events.metrics(), "transport", streams.metrics());
+    }
+
+    private String watcherOf(String session, ProjectCoordinationScope scope) {
+        if (session == null || session.isBlank()) {
+            return null;
+        }
+        // 仅在会话存在且归属同一项目作用域时登记在线，避免任意 sessionId 冒充在线
+        return sessions.find(session).map(found -> scopes.scopeForWorkspace(found.workspace(), sessions.list()))
+            .filter(candidate -> scope.projectId() == null || candidate.projectId() == null
+                || scope.projectId().equals(candidate.projectId()))
+            .map(candidate -> session).orElse(null);
     }
 
     private Map<String, Object> ready(ProjectCoordinationScope scope, long earliest, long latest) {

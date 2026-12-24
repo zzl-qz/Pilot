@@ -24,28 +24,37 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.run.RunStateTracker;
 
+import lombok.Getter;
+
 /**
- * 多会话委派的提示词拼装与执行会话产出摘要提取器。
- *
- * <p>集中维护派发任务书、看门狗催办、主会话汇总唤醒通知以及子会话产出解析，
- * 避免编排主流程被长文本模板与事件遍历冲散。
+ * 多会话委派的提示词拼装与执行会话产出摘要提取工具。
  */
 final class DelegationPromptSupport {
-    private static final int EVENT_SCAN_LIMIT = 50;
-    private static final int SUMMARY_PREVIEW_LIMIT = 400;
+
+    private static final int EVENT_SCAN_LIMIT = 50; // 回扫执行会话事件条数上限
+    private static final int SUMMARY_PREVIEW_LIMIT = 400; // 主会话唤醒摘要截断长度
 
     private DelegationPromptSupport() {
     }
 
     /** 执行子会话的最新运行产出快照。 */
-    record WorkerSnapshot(String resultSummary, String errorDetail, List<String> changedFiles, List<String> checks,
-        String verificationStatus, Instant lastActivityAt) {
-        WorkerSnapshot {
-            resultSummary = Copies.trimmed(resultSummary);
-            errorDetail = Copies.trimmed(errorDetail);
-            changedFiles = Copies.list(changedFiles);
-            checks = Copies.list(checks);
-            verificationStatus = Copies.trimmedOr(verificationStatus, "pending");
+    @Getter
+    static class WorkerSnapshot {
+        private final String resultSummary; // 最新产出摘要
+        private final String errorDetail; // 错误或中断说明
+        private final List<String> changedFiles; // 变更文件列表
+        private final List<String> checks; // 已执行验证项列表
+        private final String verificationStatus; // 验证状态标识
+        private final Instant lastActivityAt; // 最近活动时间
+
+        WorkerSnapshot(String resultSummary, String errorDetail, List<String> changedFiles, List<String> checks,
+            String verificationStatus, Instant lastActivityAt) {
+            this.resultSummary = Copies.trimmed(resultSummary);
+            this.errorDetail = Copies.trimmed(errorDetail);
+            this.changedFiles = Copies.list(changedFiles);
+            this.checks = Copies.list(checks);
+            this.verificationStatus = Copies.trimmedOr(verificationStatus, "pending");
+            this.lastActivityAt = lastActivityAt;
         }
     }
 
@@ -119,13 +128,78 @@ final class DelegationPromptSupport {
         return acc.toSnapshot(worker, conversations);
     }
 
-    private static final class EventAccumulator {
-        private Instant activityAt;
-        private String summary = "";
-        private String error = "";
-        private List<String> changedFiles = List.of();
-        private List<String> checks = List.of();
-        private String latestAssistantText = "";
+    static String deriveSessionTitle(String title, String objective) {
+        String clean = Copies.trimmed(title);
+        if (!clean.isEmpty()) {
+            return abbreviate(clean, 80);
+        }
+        String text = Copies.trimmed(objective);
+        int newline = text.indexOf('\n');
+        String firstLine = newline < 0 ? text : text.substring(0, newline).strip();
+        return abbreviate(firstLine.isEmpty() ? "委派执行会话" : firstLine, 60);
+    }
+
+    static boolean requiresMasterAttention(SessionDelegationStatus status) {
+        return status == SessionDelegationStatus.COMPLETED || status == SessionDelegationStatus.FAILED
+            || status == SessionDelegationStatus.CANCELLED || status == SessionDelegationStatus.STALLED
+            || status == SessionDelegationStatus.WAITING_APPROVAL || status == SessionDelegationStatus.INTERRUPTED;
+    }
+
+    static String safeMessage(Throwable error) {
+        return error.getMessage() == null || error.getMessage().isBlank() ? error.getClass().getSimpleName()
+            : error.getMessage();
+    }
+
+    private static Instant resolveLastActivity(Session worker, RunStateTracker runStates) {
+        Instant activity = worker.updatedAt();
+        if (runStates != null) {
+            Optional<RunCheckpoint> checkpoint = runStates.latest(worker.id());
+            if (checkpoint.isPresent() && checkpoint.get().updatedAt() != null
+                && (activity == null || checkpoint.get().updatedAt().isAfter(activity))) {
+                activity = checkpoint.get().updatedAt();
+            }
+        }
+        return activity;
+    }
+
+    private static String latestAssistantReplyFromConversation(ConversationRepository conversations, String sessionId) {
+        List<Message> history = conversations.load(sessionId);
+        for (int i = history.size() - 1; i >= 0; i--) {
+            Message msg = history.get(i);
+            if ("assistant".equals(msg.role()) && !msg.content().isBlank()) {
+                return msg.content().strip();
+            }
+        }
+        return "";
+    }
+
+    private static String resolveVerificationStatus(SessionStatus status, List<String> checks) {
+        if (!checks.isEmpty()) {
+            return "verified";
+        }
+        if (status == SessionStatus.COMPLETED) {
+            return "unverified";
+        }
+        if (status == SessionStatus.FAILED || status == SessionStatus.CANCELLED) {
+            return "failed";
+        }
+        return "pending";
+    }
+
+    private static String abbreviate(String text, int maxLen) {
+        if (text == null || text.length() <= maxLen) {
+            return text == null ? "" : text;
+        }
+        return text.substring(0, Math.max(1, maxLen - 1)) + "…";
+    }
+
+    private static class EventAccumulator {
+        private Instant activityAt; // 最近活动时间
+        private String summary = ""; // 运行结果摘要
+        private String error = ""; // 失败或取消说明
+        private List<String> changedFiles = List.of(); // 变更文件清单
+        private List<String> checks = List.of(); // 已执行校验列表
+        private String latestAssistantText = ""; // 最近一条稳定文本块
 
         EventAccumulator(Instant initialActivityAt) {
             this.activityAt = initialActivityAt;
@@ -192,65 +266,5 @@ final class DelegationPromptSupport {
             String verificationStatus = resolveVerificationStatus(worker.status(), checks);
             return new WorkerSnapshot(resolvedSummary, error, changedFiles, checks, verificationStatus, activityAt);
         }
-    }
-
-    static String deriveSessionTitle(String title, String objective) {
-        String clean = Copies.trimmed(title);
-        if (!clean.isEmpty()) {
-            return abbreviate(clean, 80);
-        }
-        String text = Copies.trimmed(objective);
-        int newline = text.indexOf('\n');
-        String firstLine = newline < 0 ? text : text.substring(0, newline).strip();
-        return abbreviate(firstLine.isEmpty() ? "委派执行会话" : firstLine, 60);
-    }
-
-    static boolean requiresMasterAttention(SessionDelegationStatus status) {
-        return status == SessionDelegationStatus.COMPLETED || status == SessionDelegationStatus.FAILED
-            || status == SessionDelegationStatus.CANCELLED || status == SessionDelegationStatus.STALLED
-            || status == SessionDelegationStatus.WAITING_APPROVAL || status == SessionDelegationStatus.INTERRUPTED;
-    }
-
-    private static Instant resolveLastActivity(Session worker, RunStateTracker runStates) {
-        Instant activity = worker.updatedAt();
-        if (runStates != null) {
-            Optional<RunCheckpoint> checkpoint = runStates.latest(worker.id());
-            if (checkpoint.isPresent() && checkpoint.get().updatedAt() != null
-                && (activity == null || checkpoint.get().updatedAt().isAfter(activity))) {
-                activity = checkpoint.get().updatedAt();
-            }
-        }
-        return activity;
-    }
-
-    private static String latestAssistantReplyFromConversation(ConversationRepository conversations, String sessionId) {
-        List<Message> history = conversations.load(sessionId);
-        for (int i = history.size() - 1; i >= 0; i--) {
-            Message msg = history.get(i);
-            if ("assistant".equals(msg.role()) && !msg.content().isBlank()) {
-                return msg.content().strip();
-            }
-        }
-        return "";
-    }
-
-    private static String resolveVerificationStatus(SessionStatus status, List<String> checks) {
-        if (!checks.isEmpty()) {
-            return "verified";
-        }
-        if (status == SessionStatus.COMPLETED) {
-            return "unverified";
-        }
-        if (status == SessionStatus.FAILED || status == SessionStatus.CANCELLED) {
-            return "failed";
-        }
-        return "pending";
-    }
-
-    private static String abbreviate(String text, int maxLen) {
-        if (text == null || text.length() <= maxLen) {
-            return text == null ? "" : text;
-        }
-        return text.substring(0, Math.max(1, maxLen - 1)) + "…";
     }
 }

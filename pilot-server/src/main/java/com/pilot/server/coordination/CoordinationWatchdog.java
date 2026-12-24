@@ -10,8 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -25,23 +23,27 @@ import com.pilot.core.coordination.SessionDelegationStatus;
 import com.pilot.core.coordination.WorkspaceEventDraft;
 import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.coordination.WorkspaceEventType;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.PatrolSummary;
 import com.pilot.server.settings.AutonomySettingsStore;
+
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 跨会话协调与多会话委派主动看门狗。
  *
- * <p>每次巡检同时执行 {@link SessionCoordinationService#patrol()}（清理过期占用/死锁/停滞会话）与
- * {@link SessionDelegationOrchestrator#patrolDelegations}（停滞催办、有界自愈与去重自动唤醒主会话），
- * 将最近 50 条巡检记录保存在环形队列中，并仅在有实质动作或手工触发时发布 {@code watchdog.patrol} 事件，
- * 避免空转刷屏前端。
+ * <p>按周期联合执行协调清理与委派巡检，维护最近 50 条巡检环形记录，
+ * 并仅在有实质动作或手动触发时发布 {@code watchdog.patrol} 事件避免刷屏。
  */
+@Slf4j
 @Component
 public class CoordinationWatchdog {
-    private static final Logger log = LoggerFactory.getLogger(CoordinationWatchdog.class);
-    public static final int MAX_RECENT_PATROLS = 50;
-    public static final long DEFAULT_INTERVAL_MS = 15_000L;
-    public static final long DEFAULT_STALL_TIMEOUT_SECONDS = 180L;
+
+    public static final int MAX_RECENT_PATROLS = 50; // 环形缓冲区保留的巡检记录上限
+    public static final long DEFAULT_INTERVAL_MS = 15_000L; // 默认定时巡检间隔（毫秒）
+    public static final long DEFAULT_STALL_TIMEOUT_SECONDS = 180L; // 默认停滞判定阈值（秒）
 
     /** 与前端 {@code WatchdogStatusPayload} 精确对齐的 11 字段状态快照。 */
     public record WatchdogStatus(boolean enabled, long intervalMs, long stallTimeoutSeconds, String lastPatrolAt,
@@ -49,23 +51,23 @@ public class CoordinationWatchdog {
         long totalMasterWakeups, List<DelegationPatrolRecord> recentPatrols) {
     }
 
-    private final SessionCoordinationService coordination;
-    private final SessionDelegationOrchestrator orchestrator;
-    private final SessionDelegationService delegations;
-    private final WorkspaceEventPublisher events;
-    private final long intervalMs;
-    private final long stallTimeoutSeconds;
-    private final Clock clock;
-    private volatile AutonomySettingsStore autonomySettings;
+    private final SessionCoordinationService coordination; // 跨会话协调服务
+    private final SessionDelegationOrchestrator orchestrator; // 可选多会话委派编排器
+    private final SessionDelegationService delegations; // 可选委派状态服务
+    private final WorkspaceEventPublisher events; // 可选工作区事件发布器
+    private final long intervalMs; // 兜底巡检间隔（毫秒）
+    private final long stallTimeoutSeconds; // 兜底停滞阈值（秒）
+    private final Clock clock; // 时钟来源
+    private volatile AutonomySettingsStore autonomySettings; // 可选动态自治配置存储
 
-    private final Object stateLock = new Object();
-    private final Deque<DelegationPatrolRecord> recentPatrols = new ArrayDeque<>();
-    private Instant lastPatrolAt;
-    private Instant lastScheduledPatrolAt;
-    private long totalPatrols;
-    private long totalNudges;
-    private long totalAutoRetries;
-    private long totalMasterWakeups;
+    private final Object stateLock = new Object(); // 巡检统计与环形队列锁
+    private final Deque<DelegationPatrolRecord> recentPatrols = new ArrayDeque<>(); // 最近巡检记录环形队列
+    private Instant lastPatrolAt; // 最近一次完整巡检时间
+    private Instant lastScheduledPatrolAt; // 最近一次定时巡检触发时间
+    private long totalPatrols; // 累计巡检次数
+    private long totalNudges; // 累计停滞催办次数
+    private long totalAutoRetries; // 累计自动重试次数
+    private long totalMasterWakeups; // 累计主会话唤醒次数
 
     @Autowired
     public CoordinationWatchdog(SessionCoordinationService coordination, SessionDelegationOrchestrator orchestrator,
@@ -75,7 +77,7 @@ public class CoordinationWatchdog {
         this(coordination, orchestrator, delegations, events, intervalMs, stallTimeoutSeconds, Clock.systemUTC());
     }
 
-    /** 兼容旧单测：只检查跨会话协调表。 */
+    /** 兼容旧单测：仅检查跨会话协调状态。 */
     public CoordinationWatchdog(SessionCoordinationService coordination) {
         this(coordination, null, null, null, DEFAULT_INTERVAL_MS, DEFAULT_STALL_TIMEOUT_SECONDS, Clock.systemUTC());
     }
@@ -83,7 +85,7 @@ public class CoordinationWatchdog {
     public CoordinationWatchdog(SessionCoordinationService coordination, SessionDelegationOrchestrator orchestrator,
         SessionDelegationService delegations, WorkspaceEventPublisher events, long intervalMs, long stallTimeoutSeconds,
         Clock clock) {
-        this.coordination = coordination;
+        this.coordination = Checks.isNotNull(coordination, "coordination 不能为空");
         this.orchestrator = orchestrator;
         this.delegations = delegations;
         this.events = events;
@@ -126,12 +128,12 @@ public class CoordinationWatchdog {
         }
     }
 
-    /** 立即触发一次完整巡检并返回最新巡检记录（供 REST 与 delegate_session 工具调用）。 */
+    /** 立即触发一次完整巡检并返回最新巡检记录。 */
     public DelegationPatrolRecord patrolNow() {
         return runPatrol(true);
     }
 
-    /** 返回与前端 {@code WatchdogStatusPayload} 精确对齐的 11 字段健康快照。 */
+    /** 返回与前端 {@code WatchdogStatusPayload} 对齐的 11 字段健康快照。 */
     public WatchdogStatus status() {
         int activeCount = 0;
         int stalledCount = 0;
@@ -216,12 +218,11 @@ public class CoordinationWatchdog {
         if (events == null) {
             return;
         }
-        Map<String,
-            String> details = Map.of("delegationsChecked", Integer.toString(record.delegationsChecked()), "nudgesSent",
-                Integer.toString(record.nudgesSent()), "autoRetriesTriggered",
-                Integer.toString(record.autoRetriesTriggered()), "masterWakeupsTriggered",
-                Integer.toString(record.masterWakeupsTriggered()), "swept",
-                Integer.toString(record.sweptClaimsAndRequests()));
+        Map<String, String> details = Map.of("delegationsChecked", Integer.toString(record.delegationsChecked()),
+            "nudgesSent", Integer.toString(record.nudgesSent()), "autoRetriesTriggered",
+            Integer.toString(record.autoRetriesTriggered()), "masterWakeupsTriggered",
+            Integer.toString(record.masterWakeupsTriggered()), "swept",
+            Integer.toString(record.sweptClaimsAndRequests()));
         Set<ScopeTarget> targets = collectEventTargets(affectedWorkspaces);
         if (targets.isEmpty()) {
             publishQuietly(new WorkspaceEventDraft(WorkspaceEventType.WATCHDOG_PATROL, null, "watchdog", null,
@@ -229,12 +230,9 @@ public class CoordinationWatchdog {
             return;
         }
         for (ScopeTarget target : targets) {
-            publishQuietly(new WorkspaceEventDraft(WorkspaceEventType.WATCHDOG_PATROL, target.projectId(),
-                target.sessionId(), target.directory(), record.summary(), details));
+            publishQuietly(new WorkspaceEventDraft(WorkspaceEventType.WATCHDOG_PATROL, target.getProjectId(),
+                target.getSessionId(), target.getDirectory(), record.summary(), details));
         }
-    }
-
-    private record ScopeTarget(String projectId, String sessionId, String directory) {
     }
 
     private Set<ScopeTarget> collectEventTargets(List<String> affectedWorkspaces) {
@@ -271,5 +269,19 @@ public class CoordinationWatchdog {
         return prefix + "：检查委派 " + del.delegationsChecked() + " 项，催办 " + del.nudgesSent() + " 次，重试 "
             + del.autoRetriesTriggered() + " 次，唤醒主会话 " + del.masterWakeupsTriggered() + " 次，清理协调 " + coord.sweptCount()
             + " 条，死锁 " + coord.deadlockCount() + " 项，停滞会话 " + coord.stalledSessionCount() + " 个";
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    private static class ScopeTarget {
+        private final String projectId; // 项目主键
+        private final String sessionId; // 目标会话主键
+        private final String directory; // 工作区目录路径
+
+        ScopeTarget(String projectId, String sessionId, String directory) {
+            this.projectId = projectId;
+            this.sessionId = sessionId;
+            this.directory = directory;
+        }
     }
 }
