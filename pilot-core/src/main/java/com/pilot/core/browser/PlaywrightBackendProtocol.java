@@ -16,7 +16,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Playwright sidecar 协议编解码、元信息提取与稳定性兜底策略
+ * 读出 Playwright 返回的页面信息，也在这里区分哪些操作可以再试一次。
  */
 final class PlaywrightBackendProtocol {
 
@@ -48,7 +48,7 @@ final class PlaywrightBackendProtocol {
     }
 
     /**
-     * 针对点击指针事件拦截与瞬态截图缺失提供有界兜底，避免重复超时与空截图失败
+     * 点击被遮挡和没截到图分开处理。普通操作即使顺带要图，也不能因为图没回来就把动作再做一遍。
      */
     static JsonNode executeWithStabilityFallback(RequestSender sender, String sessionId, String op,
             Map<String, Object> arguments, Duration timeout) {
@@ -62,12 +62,13 @@ final class PlaywrightBackendProtocol {
     }
 
     /**
-     * 从 sidecar 响应体提取结构化宿主机事实元信息
+     * 把地址、检查结果和文件信息单独交给调用方，避免再从页面描述里猜。
      */
     static Map<String, Object> extractMetadata(JsonNode reply) {
         if (reply == null || !reply.isObject()) {
             return Map.of();
         }
+        // 只带上浏览器实际返回的字段。没做布局检查和检查没过是两回事
         Map<String, Object> metadata = new LinkedHashMap<>();
         putIfNonBlank(metadata, "url", reply.path("url").asString(""));
         putIfNonBlank(metadata, "title", reply.path("title").asString(""));
@@ -82,6 +83,8 @@ final class PlaywrightBackendProtocol {
         if (reply.path("observationFailed").isBoolean()) {
             metadata.put("observationFailed", reply.get("observationFailed").asBoolean());
         }
+
+        // 脚本报错、页面异常和请求失败分别计数，后面要按类别汇总整批操作
         putIntIfPresent(metadata, reply, "consoleErrors");
         putIntIfPresent(metadata, reply, "pageErrors");
         putIntIfPresent(metadata, reply, "failedRequests");
@@ -107,6 +110,7 @@ final class PlaywrightBackendProtocol {
         return text;
     }
 
+    // 只有明确没点到目标时才把元素滚进视口并强制点一次。普通超时不能说明上一次没点中
     private static JsonNode executeClickWithInterceptFallback(RequestSender sender, String sessionId, String op,
             Map<String, Object> arguments, Duration timeout) {
         try {
@@ -122,6 +126,7 @@ final class PlaywrightBackendProtocol {
         }
     }
 
+    // 滚动只需要定位信息。元素在 iframe 里时，连同所在的框架一起传过去
     private static void scrollTargetIntoViewQuietly(RequestSender sender, String sessionId,
             Map<String, Object> arguments) {
         Object ref = arguments.get("ref");
@@ -147,12 +152,14 @@ final class PlaywrightBackendProtocol {
         }
     }
 
+    // 截图晚一点才写好时可以再试，各次尝试共用一个截止时间
     private static JsonNode executeScreenshotWithRetry(RequestSender sender, String sessionId, String op,
             Map<String, Object> arguments, Duration timeout) {
         long deadlineNanos = System.nanoTime() + Math.max(1L, timeout.toNanos());
         JsonNode lastReply = null;
         BrowserException lastError = null;
         for (int attempt = 0; attempt <= MAX_SCREENSHOT_RETRIES; attempt++) {
+            // 第一次至少给 250 毫秒。后面连这点时间都不够了，就不再发请求
             long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
             if (attempt > 0 && remainingMs < 250L) break;
             ScreenshotAttempt result = attemptScreenshot(sender, sessionId, op, arguments, attempt,
@@ -162,10 +169,13 @@ final class PlaywrightBackendProtocol {
             if (result.getError() != null) lastError = result.getError();
             sleepRetryPause(deadlineNanos);
         }
+
+        // 即使没等到图片，之前返回的页面文字也可能有用，留给上层一起报告
         if (lastReply != null) return lastReply;
         throw lastError != null ? lastError : new BrowserException("未取得截图");
     }
 
+    // 最后一次仍然缺图时把原回复交上去。进程缺失等反复截图也解决不了的错误则直接抛出
     private static ScreenshotAttempt attemptScreenshot(RequestSender sender, String sessionId, String op,
             Map<String, Object> arguments, int attempt, Duration attemptTimeout) {
         try {
@@ -178,6 +188,7 @@ final class PlaywrightBackendProtocol {
         }
     }
 
+    // 等待最多只占剩余时间的四分之一，给下一次截图留时间
     private static void sleepRetryPause(long deadlineNanos) {
         long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
         long delay = Math.min(SCREENSHOT_RETRY_DELAY_MS, Math.max(0L, remainingMs / 4));
@@ -218,6 +229,7 @@ final class PlaywrightBackendProtocol {
         if (screenshot.isBlank()) {
             return false;
         }
+        // 拿到文件名还不够，空文件也要重试。图片能否解码由保存截图的地方检查
         try {
             Path file = Path.of(screenshot);
             return Files.isRegularFile(file) && Files.size(file) > 0L;
@@ -266,6 +278,7 @@ final class PlaywrightBackendProtocol {
         if (tabsNode == null || !tabsNode.isArray()) return;
         List<Map<String, Object>> tabList = new ArrayList<>();
         for (JsonNode item : tabsNode) {
+            // 标题或网址还没加载出来没关系，没有 id 的标签却没法切换或关闭
             if (item == null || !item.isObject()) continue;
             String id = item.path("id").asString("");
             if (id.isBlank()) continue;
@@ -290,6 +303,7 @@ final class PlaywrightBackendProtocol {
                 list.add(value);
             }
         }
+        // 过滤完只剩空串时，不要给面板报一条没有来源的拦截记录
         if (!list.isEmpty()) {
             metadata.put("blockedOrigins", List.copyOf(list));
         }

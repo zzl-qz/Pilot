@@ -39,6 +39,7 @@ final class BrowserCommandInteraction {
         return BrowserCommandArgs.targetOrCoords(args, command, "x", "y");
     }
 
+    // 校验悬停动作的目标元素或坐标
     static String hover(Map<String, Object> args, Map<String, Object> command) {
         BrowserCommandArgs.copy(args, command, "label");
         return BrowserCommandArgs.targetOrCoords(args, command, "x", "y");
@@ -58,6 +59,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验粘贴动作：纯文本 text 与富文本 html 至少提供一个非空内容
     static String paste(Map<String, Object> args, Map<String, Object> command) {
         String plain = args.get("text") instanceof String s ? s : null;
         String html = args.get("html") instanceof String s ? s : null;
@@ -73,11 +75,14 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验整张表单批量填写（最多 40 项）：逐项检查定位键与合法值，并透传可选提交按钮
     static String fillForm(Map<String, Object> args, Map<String, Object> command) {
         Object rawFields = args.get("fields");
         if (!(rawFields instanceof List<?> list) || list.isEmpty() || list.size() > MAX_FILL_FORM_FIELDS) {
             return "fill_form 的 fields 必须是包含 1–" + MAX_FILL_FORM_FIELDS + " 项字段对象的数组";
         }
+
+        // 逐项规整表单字段的定位信息、填写值（字符串/布尔/有限数字）和可选控件类型
         List<Map<String, Object>> normalizedFields = new ArrayList<>();
         for (int i = 0; i < list.size(); i++) {
             Map<String, Object> fieldArgs = BrowserCommandArgs.toStringKeyMap(list.get(i));
@@ -104,6 +109,8 @@ final class BrowserCommandInteraction {
             BrowserCommandArgs.copyFlag(fieldArgs, field, "exact");
             normalizedFields.add(field);
         }
+
+        // 写入最终字段数组与可选的填完顺手提交配置
         command.put("fields", List.copyOf(normalizedFields));
         BrowserCommandArgs.copyFlag(args, command, "submit");
         BrowserCommandArgs.copy(args, command, "submitRef");
@@ -111,6 +118,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验下拉框选择动作（values 至少含一个选项）
     static String select(Map<String, Object> args, Map<String, Object> command) {
         List<String> values = BrowserCommandArgs.strings(args.get("values"));
         if (values.isEmpty()) {
@@ -120,6 +128,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验页面/元素滚动的方向、像素距离及可选滚轮落点坐标
     static String scroll(Map<String, Object> args, Map<String, Object> command) {
         String problem = copyScrollDirection(args, command);
         if (problem != null) return problem;
@@ -132,11 +141,15 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验拖拽动作：起点与终点都支持元素定位或像素坐标，可选平滑插值步数（2..40）
     static String drag(Map<String, Object> args, Map<String, Object> command) {
+        // 先确定拖拽起点
         String problem = BrowserCommandArgs.targetOrCoords(args, command, "x", "y");
         if (problem != null) {
             return "drag 起点需要 ref/selector 或坐标 (x, y)";
         }
+
+        // 再按 targetRef > targetSelector > (targetX, targetY) 优先级确定终点
         String targetRef = ToolSupport.stringArg(args, "targetRef");
         String targetSelector = ToolSupport.stringArg(args, "targetSelector");
         if (targetRef != null) {
@@ -153,6 +166,8 @@ final class BrowserCommandInteraction {
         } else {
             return "drag 终点需要 targetRef / targetSelector 或坐标 (targetX, targetY)";
         }
+
+        // 可选拖拽步数，避免步数太小触发不了前端 drag 事件或太大拖太慢
         Object rawSteps = args.get("dragSteps");
         if (rawSteps == null) return null;
         Integer steps = BrowserCommandArgs.intInRange(rawSteps, 2, 40);
@@ -161,6 +176,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验浏览器原生弹窗（alert/confirm/prompt）的确认/取消开关与输入文案
     static String dialog(Map<String, Object> args, Map<String, Object> command) {
         Object accept = args.get("accept");
         if (accept == null) return null;
@@ -188,6 +204,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验滚动方向（up / down / left / right）
     private static String copyScrollDirection(Map<String, Object> args, Map<String, Object> command) {
         String direction = ToolSupport.stringArg(args, "direction");
         if (direction == null) return null;
@@ -197,6 +214,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验滚动像素距离（1..5000）
     private static String copyScrollAmount(Map<String, Object> args, Map<String, Object> command) {
         Object rawAmount = args.get("amount");
         if (rawAmount == null) return null;
@@ -206,6 +224,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验 wait 等待接口响应时的 URL 匹配串及可选 HTTP 方法
     private static String copyWaitResponseUrl(Map<String, Object> args, Map<String, Object> command) {
         Object rawResponseUrl = args.get("responseUrl");
         if (rawResponseUrl == null) return null;
@@ -217,6 +236,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验 wait 的元素状态枚举（visible / hidden / attached / detached）
     private static String copyWaitState(Map<String, Object> args, Map<String, Object> command) {
         String state = ToolSupport.stringArg(args, "state");
         if (state == null) return null;
@@ -226,6 +246,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 校验 wait 的页面加载阶段枚举（domcontentloaded / load / networkidle）
     private static String copyWaitLoadState(Map<String, Object> args, Map<String, Object> command) {
         Object rawLoadState = args.get("loadState");
         if (rawLoadState == null) return null;
@@ -237,6 +258,7 @@ final class BrowserCommandInteraction {
         return null;
     }
 
+    // 提取表单单项里的全部定位键，一个都没填则返回 null
     private static Map<String, Object> normalizeFormField(Map<String, Object> fieldArgs) {
         Map<String, Object> field = new LinkedHashMap<>();
         BrowserCommandArgs.copy(fieldArgs, field, "ref");

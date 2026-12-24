@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 浏览器工具动作目录、JSON 参数 Schema、动态超时策略与状态胶囊文案工具
+ * 模型能调用哪些浏览器操作、每次能等多久，以及面板上给用户看的操作提示。
  */
 final class BrowserToolSchema {
 
@@ -48,7 +48,9 @@ final class BrowserToolSchema {
     private BrowserToolSchema() {
     }
 
+    // 所有动作共用一份参数表。这里只统一要求 action，具体还缺什么由对应动作检查
     static Map<String, Object> parameters(boolean allowEvaluate) {
+        // 禁用了脚本求值，就别再把 evaluate 和 cdp 列给模型选
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("action", Map.of("type", "string", "enum", allowEvaluate ? ACTIONS : ACTIONS_NO_EVALUATE,
                 "description",
@@ -59,6 +61,8 @@ final class BrowserToolSchema {
                 "打开公开 HTTPS 或未加白名单的 RFC1918 私有局域网测试机时设 true。完全放行直接打开；其他档位仍要确认。登录和验证码仍要用户在页面上完成"));
         properties.put("expected_url", ToolSchemas.string("外网高影响交互的当前页面 URL，审批后页面变化则拒绝执行"));
         properties.put("purpose", ToolSchemas.string("外网操作的目标、最终提交内容和影响；提交申请/发送前明确列出对象与内容"));
+
+        // 先看能不能按页面元素定位，画布一类没有元素编号的控件还可以传坐标
         properties.put("ref", ToolSchemas.string("元素引用，形如 e3，来自最近一次 observe 或 snapshot；页面变化后旧 ref 可能失效"));
         properties.put("selector", ToolSchemas.string("ref 之外的备选：CSS 选择器（取第一个匹配）"));
         properties.put("targetText", ToolSchemas.string("语义定位：按可见按钮/链接/标签/占位符文本定位目标元素（免查 ref）"));
@@ -75,6 +79,8 @@ final class BrowserToolSchema {
         properties.put("dragSteps", Map.of("type", "integer", "minimum", 2, "maximum", 40, "description", "drag 平滑移动步数，默认 12"));
         properties.put("accept", ToolSchemas.bool("dialog 预设下一次 confirm/prompt/alert 确认(true)或取消(false)"));
         properties.put("promptText", ToolSchemas.string("dialog 为 prompt 且 accept=true 时填入的文本"));
+
+        // steps 是一串操作，fields 是一次表单里要填的多项内容
         properties.put("steps", Map.of("type", "array", "items", Map.of("type", "object"), "description",
                 "batch 批量子动作数组（含 navigate/fill_form/assert_text/assert_value/assert_url/assert_selector/assert_no_errors/upload/switch_tab/console/network/observe/screenshot(支持outputPath)/snapshot 的验证链最多 20 步，纯微交互最多 50 步；每项含 action 与对应参数）"));
         properties.put("fields", Map.of("type", "array", "items", Map.of("type", "object"), "description",
@@ -83,6 +89,8 @@ final class BrowserToolSchema {
         properties.put("submitSelector", ToolSchemas.string("fill_form 填完后点击的提交按钮 selector"));
         properties.put("stopOnError", ToolSchemas.bool("batch 单步失败时是否立即中止，默认 true"));
         properties.put("delayMs", Map.of("type", "integer", "minimum", 0, "maximum", 1000, "description", "batch 各步之间的等待毫秒数（0–1000）"));
+
+        // 录像、登录状态和模拟网络响应都用 mode，具体支持哪些值要看 action
         properties.put("mode", Map.of("type", "string",
                 "enum", List.of("start", "stop", "status", "save", "load", "clear", "list", "add"),
                 "description", "record（start/stop/status）、storage_state（save/load/clear/list）或 mock_route（add/clear/list）的子模式"));
@@ -93,6 +101,8 @@ final class BrowserToolSchema {
         properties.put("contentType", ToolSchemas.string("mock_route(add) 响应 Content-Type（默认 application/json）"));
         properties.put("body", ToolSchemas.string("mock_route(add) 返回的响应正文"));
         properties.put("includeBody", ToolSchemas.bool("network 是否包含已脱敏的 fetch/xhr 响应体预览；默认 false"));
+
+        // 这些开关决定看多大范围、要不要标号，以及动作完成后要不要再看一遍页面
         properties.put("aria", ToolSchemas.bool("observe / snapshot 是否附加无障碍结构树（ARIA Tree）；默认 false（精简输出）"));
         properties.put("diff", ToolSchemas.bool("snapshot / observe 是否与上次同页快照做增量对比（仅输出新增/变更/移除的元素）"));
         properties.put("viewportOnly", ToolSchemas.bool("observe / snapshot 是否仅输出当前视口内可见元素；observe 默认 true，snapshot 默认 false"));
@@ -103,6 +113,8 @@ final class BrowserToolSchema {
         properties.put("kind", Map.of("type", "string", "enum", List.of("auth", "captcha", "payment", "manual"),
                 "description", "handoff 的接管类型：auth（登录/MFA）、captcha（人机验证）、payment（支付）、manual（人工协助）"));
         properties.put("reason", ToolSchemas.string("handoff 请求用户接管的原因与希望用户在页面完成的操作"));
+
+        // text 在输入时是要填的值，在 wait 里则是要等到的页面内容
         properties.put("text", ToolSchemas.string("fill / type 要输入的文本；wait 时表示等待页面出现或消失的文字"));
         properties.put("submit", ToolSchemas.bool("fill / type / fill_form 之后是否按 Enter 提交"));
         properties.put("key", ToolSchemas.string("press 的按键，例如 Enter、Escape、Control+A"));
@@ -117,6 +129,8 @@ final class BrowserToolSchema {
         properties.put("responseUrl", ToolSchemas.string("wait 等待后续匹配此 URL 子串的响应。已经返回的响应请用 network(filter, method) 查"));
         properties.put("files", Map.of("type", "array", "items", Map.of("type", "string"), "description",
                 "upload 的文件，工作区内的相对路径；ref 指向 <input type=file>"));
+
+        // 要对比不同设备下的布局，先设好视口，再用同一尺寸检查、截图
         properties.put("fullPage", ToolSchemas.bool("screenshot 是否截取整页，默认只截可视区域"));
         properties.put("outputPath", ToolSchemas.string("screenshot 可选输出路径（工作区内相对路径，如 artifacts/final.png，支持 .png/.jpg/.jpeg）；同时保留内部证据截图"));
         properties.put("layout", ToolSchemas.bool("inspect 是否检查 DOM 几何布局和当前页面的控制台、网络错误。建议配合 observeAfter=true 留图，发现问题后在相同视口复查。默认 false"));
@@ -130,6 +144,8 @@ final class BrowserToolSchema {
         properties.put("device", Map.of("type", "string", "enum", List.of("desktop", "tablet", "mobile"),
                 "description", "emulate 设备预设：desktop / tablet / mobile"));
         properties.put("expression", ToolSchemas.string("evaluate 在页面内执行的 JavaScript 表达式，返回值会以 JSON 返回"));
+
+        // 查已经发生的请求走 network，要追某一条的详情再带上 requestId
         properties.put("filter", ToolSchemas.string("network 按 URL 子串过滤"));
         properties.put("requestId", ToolSchemas.string("network / network_detail 要查询详情的单条网络请求 ID（如 req-1，来自 network 列表）"));
         properties.put("maxBodyChars", Map.of("type", "integer", "minimum", 100, "maximum", 2000, "description",
@@ -142,7 +158,9 @@ final class BrowserToolSchema {
         return ToolSchemas.object(properties, List.of("action"));
     }
 
+    // 这是 Java 端等浏览器回消息的时间，一次调用里可能要做很多步
     static Duration timeout(String action, Map<String, Object> args) {
+        // 按操作数或字段数多留些时间，同时给整次调用设个上限
         if ("batch".equals(action)) {
             int steps = args != null && args.get("steps") instanceof List<?> list ? Math.max(1, list.size()) : 1;
             long seconds = Math.min(MAX_BATCH_TIMEOUT_SECONDS,
@@ -155,6 +173,7 @@ final class BrowserToolSchema {
             return Duration.ofSeconds(seconds);
         }
         if ("script".equals(action)) {
+            // 脚本本身用毫秒计时，换算时向上取整，再给浏览器留出回传结果的时间
             long ms = args != null && args.get("timeoutMs") instanceof Number n ? n.longValue() : 60_000L;
             long clampedSeconds = Math.max(15L, Math.min(180L, (ms + 999L) / 1000L + 15L));
             return Duration.ofSeconds(clampedSeconds);
@@ -171,6 +190,7 @@ final class BrowserToolSchema {
         return value == null ? null : value.toLowerCase(Locale.ROOT);
     }
 
+    // 核对操作对象时，优先用审批时约定的页面地址
     static String targetUrl(Map<String, Object> args) {
         String expected = ToolSupport.stringArg(args, "expected_url");
         if (expected != null) {
@@ -192,6 +212,7 @@ final class BrowserToolSchema {
     }
 
     static String controlLabel(String action, Map<String, Object> args) {
+        // 面板可以显示“填写：手机号”，但不该把用户填进去的号码也展示出来
         String target = humanControlTarget(args);
         String suffix = target.isEmpty() ? "" : "：" + target;
         return switch (action) {
@@ -244,6 +265,8 @@ final class BrowserToolSchema {
         properties.put("script", ToolSchemas.string("script 动作的单轮多步编排 JS 代码（可使用 task/page/mouse/keyboard/fetch/sleep 等异步 SDK）"));
         properties.put("timeoutMs", Map.of("type", "integer", "minimum", 500, "maximum", 180000, "description",
                 "script / fetch / evaluate 的超时毫秒数"));
+
+        // 允许传调试命令的参数，连接哪个浏览器会话仍由宿主决定
         properties.put("params", Map.of("type", "object", "description", "cdp 动作的 JSON 参数对象（禁止传入 sessionId）"));
         properties.put("allowProfileClear", ToolSchemas.bool("cdp 执行整档清理 Cookie/缓存前必须显式用户审批并设 true"));
         properties.put("headers", Map.of("type", "object", "description", "fetch 页内请求的自定义请求头映射"));
@@ -252,6 +275,7 @@ final class BrowserToolSchema {
                 "task_space(mode=finish) 时要保留的标签 tabId 列表，其余智能体创建的中间标签自动关闭，用户自建标签受保护"));
     }
 
+    // e3 这类编号只有配着当时的快照才看得懂，提示里尽量用按钮文字或控件类型
     private static String humanControlTarget(Map<String, Object> args) {
         for (String key : List.of("label", "targetText", "role")) {
             String value = ToolSupport.stringArg(args, key);

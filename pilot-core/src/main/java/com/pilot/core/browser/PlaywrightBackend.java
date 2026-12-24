@@ -20,8 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 用 Node 子进程驱动 Playwright Chromium 的 {@link BrowserBackend} 实现
  * <p>
- * 遵循「握手之后才算数」的能力声明原则：仅在 {@link #probe()} 成功后才标记为可用，
- * 失败后按固定间隔自动重测，进程管理、协议编解码与事件派发分别委托给同包协作类。
+ * 能启动 Node 不代表能打开浏览器。先等 {@link #probe()} 成功，失败后再查状态时有机会重新检测。
  */
 @Slf4j
 public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
@@ -67,9 +66,11 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
                 this::handleSidecarEvent, () -> !mirroredSessions.isEmpty(), this::replayMirroredSessions);
     }
 
+    // 查状态时直接给上次的结果，别让打开工具面板的人等浏览器启动
     @Override
     public Availability availability() {
         Availability current = state;
+        // 首次检测由外面发起。失败后即使多个请求同时来查，也只让一个线程重试
         if (current.available() || closed || lastProbeAt == 0
                 || System.currentTimeMillis() - lastProbeAt <= REPROBE_INTERVAL_MS
                 || !probing.compareAndSet(false, true)) {
@@ -91,10 +92,12 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
      * 同步握手探测：成功才将能力标记为可用，可重复调用
      */
     public Availability probe() {
+        // 开始和结束都记一次时间，避免检测很慢时一结束就触发下一轮重试
         lastProbeAt = System.currentTimeMillis();
         try {
             JsonNode reply = sidecar.request(null, "probe", Map.of(), PROBE_TIMEOUT);
             state = Availability.ready();
+            // 旧版进程能操作浏览器，但不一定能持续给面板传画面
             mirrorCapable = PlaywrightBackendProtocol.declaresMirror(reply.path("capabilities"));
             log.info("浏览器运行时可用：{}", reply.path("text").asString(""));
         } catch (BrowserException e) {
@@ -106,6 +109,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         return state;
     }
 
+    // 把操作名和参数分开发给 Node，调用方还要用原来的命令核对执行结果
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         Availability current = state;
@@ -118,11 +122,14 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
                     timeout);
         } catch (BrowserException e) {
             String message = e.getMessage() == null ? "" : e.getMessage();
+            // 找不到按钮只影响这次操作。确定浏览器本身用不了时才改全局状态
             if (PlaywrightBackendProtocol.isAvailabilityFatalMessage(message)) {
                 state = Availability.unavailable(message);
             }
             throw new BrowserException(restartNotice(sessionId) + message);
         }
+
+        // 后续的点击一般不带网址，记住跳转后的实际地址供权限检查使用
         String prefix = restartNotice(sessionId);
         String screenshot = reply.path("screenshot").asString("");
         Map<String, Object> metadata = PlaywrightBackendProtocol.extractMetadata(reply);
@@ -137,6 +144,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         return sessionId == null ? null : lastUrls.get(sessionId);
     }
 
+    // 即使子进程已经退出，本地记下的网址、控制权和画面订阅也要一起清掉
     @Override
     public void closeSession(String sessionId) {
         sessionGeneration.remove(sessionId);
@@ -264,6 +272,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         }
     }
 
+    // 新进程不知道哪些面板还开着。补发画面订阅，跳过本次已经在处理的会话
     private void replayMirroredSessions(String skipSessionId) {
         if (closed || mirroredSessions.isEmpty()) {
             return;
@@ -278,6 +287,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         }
     }
 
+    // 不要为了清掉旧页面上的标记，又启动一个新浏览器
     private void signalIfAlive(String sessionId, String op, Map<String, Object> args) {
         if (!sidecar.isAlive()) {
             return;
@@ -289,6 +299,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         }
     }
 
+    // 用户也能直接在浏览器里停止控制或切换页面，不能只靠工具调用的返回值更新状态
     private void handleSidecarEvent(JsonNode node) {
         String sessionId = node.path("session").asString("");
         String kind = node.path("event").asString("");
@@ -306,6 +317,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
                 lastUrls.put(sessionId, navUrl);
             }
         }
+        // 先更新上面的记录，再通知监听方。这样它收到事件后就能查到最新状态
         events.dispatch(sessionId, kind, node);
     }
 

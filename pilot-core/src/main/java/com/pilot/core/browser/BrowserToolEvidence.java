@@ -12,7 +12,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
- * 浏览器操作证据记录与运行态健康信号分发协作者
+ * 记下浏览器实际看到了什么。任务结束时还能核对页面报错、截图和下载结果。
  */
 @Slf4j
 class BrowserToolEvidence {
@@ -32,6 +32,7 @@ class BrowserToolEvidence {
         this.parentSessionId = sessionId;
     }
 
+    // 子任务也能操作浏览器，存记录前要知道属于哪个父会话和哪一轮
     void setRunContext(String parentSessionId, String runId, String agentId) {
         if (parentSessionId != null && !parentSessionId.isBlank()) {
             this.parentSessionId = parentSessionId.strip();
@@ -52,11 +53,13 @@ class BrowserToolEvidence {
         return Optional.ofNullable(lastRuntimeHealth);
     }
 
+    // 单步操作已经存了文件时，沿用浏览器回报的路径
     String record(Source source, String status, String summary, String screenshotPath) {
         return record(source, status, summary, screenshotPath,
                 BrowserToolSchema.str(source.getMetadata().get("outputPath")));
     }
 
+    // 把页面错误交给监听方，再保存本次操作的记录。返回的编号可以用来查这条记录
     String record(Source source, String status, String summary, String screenshotPath, String outputPath) {
         Map<String, Object> meta = source.getMetadata();
         boolean inspected =
@@ -66,7 +69,7 @@ class BrowserToolEvidence {
             shortSummary = shortSummary.substring(0, 360) + "…";
         }
 
-        // 1. 构造并广播结构化运行态健康快照
+        // 先把错误数告诉正在等检查结果的任务
         BrowserRuntimeHealth health = BrowserRuntimeHealth.fromMetadata(source.getAction(), source.getUrl(), meta,
                 status, shortSummary, inspected);
         lastRuntimeHealth = health;
@@ -82,7 +85,7 @@ class BrowserToolEvidence {
             return "";
         }
 
-        // 2. 提取下载、录像与标签元数据并持久化宿主机证据记录
+        // 另外记下当时打开的标签和实际生成的文件，方便以后核对
         try {
             String dlPath = "";
             String dlName = "";

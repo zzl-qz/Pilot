@@ -7,6 +7,7 @@ package com.pilot.core.browser;
 public interface BrowserEvidenceRecorder {
     void record(BrowserEvidenceRecord record);
 
+    // 返回什么都不做的空记录器，测试或无落盘场景占位用
     static BrowserEvidenceRecorder none() {
         return record -> {
         };

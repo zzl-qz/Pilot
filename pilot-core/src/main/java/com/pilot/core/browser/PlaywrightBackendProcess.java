@@ -29,9 +29,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * Playwright Node.js sidecar 子进程管理器
- * <p>
- * 负责子进程启停、JSON Lines 请求/响应配对、单会话超时隔离以及空闲自动回收。
+ * 多个浏览器会话共用一个 Node 进程。每行发一个请求，回来的顺序不一定一样，靠 id 找到等结果的人。
  */
 @Slf4j
 class PlaywrightBackendProcess {
@@ -56,7 +54,7 @@ class PlaywrightBackendProcess {
 
     private Process process;
     private OutputStream stdin;
-    private long generation;
+    private long generation; // 每次新起进程就加一，便于提醒老会话重新打开页面
     private volatile long lastUsed = System.currentTimeMillis();
     private volatile Thread reaper;
     private volatile boolean closed;
@@ -92,7 +90,7 @@ class PlaywrightBackendProcess {
     }
 
     /**
-     * 发送单条 JSON Lines 请求并等待 sidecar 响应，支持单会话超时隔离与重启后镜像重放
+     * 一个页面卡住时先问问进程还在不在。它还能回消息，就尽量只关出问题的会话。
      */
     JsonNode request(String sessionId, String op, Map<String, Object> arguments, Duration timeout,
             boolean isolateTimeout) {
@@ -107,16 +105,20 @@ class PlaywrightBackendProcess {
             }
             String line = mapper.writeValueAsString(message);
             boolean restartedMirror;
+            // 启动进程和整行写入共用一把锁，防止两个会话的 JSON 混在同一行
             synchronized (lifecycle) {
                 boolean wasStopped = process == null || !process.isAlive();
                 ensureStarted();
                 restartedMirror = wasStopped && hasActiveMirrors.getAsBoolean() && !"mirror-start".equals(op)
                         && !"mirror-stop".equals(op) && !"probe".equals(op) && !"ping".equals(op);
                 lastUsed = System.currentTimeMillis();
+                // 先登记再发送，避免读线程收到回信时还找不到这个 id
                 pending.put(id, future);
                 stdin.write((line + "\n").getBytes(StandardCharsets.UTF_8));
                 stdin.flush();
             }
+
+            // 重新订阅画面也要发请求，放到锁外做。等操作结果时其他会话也可以继续写
             if (restartedMirror) {
                 String skip = "mirror-start".equals(op) ? sessionId : null;
                 CompletableFuture.runAsync(() -> mirrorReplayer.accept(skip));
@@ -129,12 +131,12 @@ class PlaywrightBackendProcess {
             pending.remove(id);
             if (isolateTimeout && sessionId != null && !"ping".equals(op) && !"probe".equals(op) && !"close".equals(op)
                     && isSidecarHealthy()) {
-                // sidecar 事件循环仍健康：仅中止超时会话，保护其他并行会话的页面状态
+                // 能收到心跳，先尝试只关这次超时的页面，保留别的会话已经打开的网页
                 closeSessionQuietly(sessionId);
                 throw new BrowserException(
                         "浏览器操作超过 " + timeout.toSeconds() + " 秒没有响应，已重置当前会话页面（其他会话不受影响）；请重新 navigate 后再试。");
             }
-            // sidecar 本身无响应或全局握手超时：整进程重置，下次调用重新拉起
+            // 连心跳、握手或关闭请求都等不到回应时，下次调用要重新启动整个进程
             stopProcess();
             throw new BrowserException("浏览器操作超过 " + timeout.toSeconds() + " 秒没有响应，已重置浏览器；页面状态已丢失，请重新 navigate 后再试。");
         } catch (InterruptedException e) {
@@ -162,6 +164,7 @@ class PlaywrightBackendProcess {
         stopProcess();
     }
 
+    // 这里本来就在处理超时，ping 再超时就别递归发下一次 ping 了
     private boolean isSidecarHealthy() {
         if (!isAlive()) {
             return false;
@@ -182,7 +185,7 @@ class PlaywrightBackendProcess {
         }
     }
 
-    // 调用方必须持有 lifecycle 锁
+    // 调用方持有 lifecycle 锁，第一个请求负责启动并等握手，其余请求复用同一个进程
     private void ensureStarted() throws IOException {
         Checks.isTrue(!closed, () -> new BrowserException("浏览器运行时已关闭"));
         if (process != null && process.isAlive()) {
@@ -195,11 +198,14 @@ class PlaywrightBackendProcess {
         ProcessBuilder builder = new ProcessBuilder(node.toString(), script.toString());
         builder.directory(home.toFile());
         mergeEnvironment(builder);
+        // 标准输出每行都要当成浏览器消息来读，错误日志单独写文件
         builder.redirectError(ProcessBuilder.Redirect.appendTo(home.resolve("sidecar.log").toFile()));
         Process started = builder.start();
         process = started;
         stdin = started.getOutputStream();
         generation++;
+
+        // start() 成功只说明进程起来了，等读线程收到 id 为 0 的消息才能发第一条指令
         CompletableFuture<JsonNode> handshake = new CompletableFuture<>();
         Thread reader = new Thread(() -> readLoop(started, handshake), "pilot-browser-reader");
         reader.setDaemon(true);
@@ -222,6 +228,7 @@ class PlaywrightBackendProcess {
         }
     }
 
+    // 优先从随程序提供的目录找 Node 模块，同时保留用户已有的搜索路径。分隔符跟着系统走
     private static void putEnvironmentEntry(Map<String, String> target, String key, String value) {
         if (!"NODE_PATH".equals(key)) {
             target.put(key, value);
@@ -271,8 +278,10 @@ class PlaywrightBackendProcess {
         if (future != null) future.complete(node);
     }
 
+    // 旧进程的读线程可能比新进程退出得晚，不能顺手把新请求也标成失败
     private void failSidecarReadLoop(Process owner, CompletableFuture<JsonNode> handshake) {
         BrowserException gone = new BrowserException("浏览器进程已退出");
+        // 启动方还拿着锁等握手，所以一定要先叫醒它，再进锁清理
         handshake.completeExceptionally(gone);
         synchronized (lifecycle) {
             if (process == owner) {
@@ -313,6 +322,7 @@ class PlaywrightBackendProcess {
         }
     }
 
+    // 从上次判断空闲到拿到锁之间可能刚好来了请求，要再查一次最后使用时间
     private void shutdownIfIdle() {
         synchronized (lifecycle) {
             if (process == null || System.currentTimeMillis() - lastUsed <= idleShutdownMs) return;

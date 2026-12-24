@@ -11,10 +11,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Playwright sidecar 主动事件分发器
- * <p>
- * 在单线程守护执行器上保序投递主动事件，避免阻塞协议读取线程；
- * 镜像帧（{@code mirror-frame}）按会话做 latest-wins 合并，防止慢消费者积压 Base64 帧。
+ * 读浏览器回信的线程不能卡在监听器上，所以把事件交给另一个线程按顺序发。
+ * 画面来得太快时，每个会话只留最新一张，面板不用排队看过时的截图。
  */
 @Slf4j
 class PlaywrightBackendEvents {
@@ -25,7 +23,7 @@ class PlaywrightBackendEvents {
         return thread;
     });
     private final ConcurrentMap<String, JsonNode> latestMirrorFrames = new ConcurrentHashMap<>(); // 按会话保留最新一帧镜像
-    private final Set<String> mirrorDrainScheduled = ConcurrentHashMap.newKeySet(); // 已排队待排空镜像帧的会话集合
+    private final Set<String> mirrorDrainScheduled = ConcurrentHashMap.newKeySet(); // 这些会话已经有人负责发画面了
 
     private volatile BrowserEventListener listener;
     private volatile boolean closed;
@@ -35,7 +33,7 @@ class PlaywrightBackendEvents {
     }
 
     /**
-     * 派发单条 sidecar 主动事件
+     * 画面可以跳帧，切换页面、停止控制这类通知则要逐条送到。
      */
     void dispatch(String sessionId, String kind, JsonNode node) {
         if (listener == null) return;
@@ -50,6 +48,7 @@ class PlaywrightBackendEvents {
         }
     }
 
+    // 先换成最新画面，再看需不需要排任务。已有任务会自己回来取这张图
     private void enqueueMirrorFrame(String sessionId, JsonNode node) {
         latestMirrorFrames.put(sessionId, node);
         if (!mirrorDrainScheduled.add(sessionId)) return;
@@ -85,6 +84,7 @@ class PlaywrightBackendEvents {
         mirrorDrainScheduled.remove(sessionId);
     }
 
+    // 刚才看着没图，到撤掉标记之间可能又来了一张。再看一次，没人接手就由当前任务继续发
     private boolean tryReleaseMirrorDrain(String sessionId) {
         mirrorDrainScheduled.remove(sessionId);
         return !latestMirrorFrames.containsKey(sessionId) || !mirrorDrainScheduled.add(sessionId);

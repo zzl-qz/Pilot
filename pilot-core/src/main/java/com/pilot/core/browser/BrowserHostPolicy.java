@@ -42,6 +42,8 @@ public final class BrowserHostPolicy {
         if (parts.length != IPV4_OCTET_COUNT) {
             return null;
         }
+
+        // 逐段按无前导零十进制解析，避免 0177.0.0.1 这类八进制混淆绕过策略
         int[] octets = new int[IPV4_OCTET_COUNT];
         for (int index = 0; index < IPV4_OCTET_COUNT; index++) {
             int parsedOctet = BrowserHostPatternMatcher.parseStrictDecimal(parts[index], MAX_OCTET);
@@ -115,14 +117,20 @@ public final class BrowserHostPolicy {
         if (token.isEmpty()) {
             return null;
         }
+
+        // 裸 * 和受控私网 CIDR / 前缀通配直接放行
         if ("*".equals(token) || isValidPrivateLanCidr(token) || isValidPrivateLanWildcard(token)) {
             return token;
         }
+
+        // 通配子域（*.example.com）要求根域是合法域名且不是裸 IP
         if (token.startsWith("*.")) {
             String base = normalizeHost(token.substring(2));
             return !base.isEmpty() && !isBareIpAddress(base) && BrowserHostPatternMatcher.isValidHostname(base)
                     ? "*." + base : null;
         }
+
+        // 普通条目必须过硬红线检查且是合法主机名
         String host = normalizeHost(token);
         return !host.isEmpty() && !isHardBlockedHost(host) && BrowserHostPatternMatcher.isValidHostname(host) ? host
                 : null;
@@ -170,11 +178,13 @@ public final class BrowserHostPolicy {
         return false;
     }
 
+    // 剥离 IPv6 链路本地地址末尾的网卡区域后缀（如 fe80::1%en0）
     private static String stripZoneId(String host) {
         int pct = host.indexOf('%');
         return pct >= 0 ? host.substring(0, pct) : host;
     }
 
+    // 判断是否为 IPv6 链路本地网段（fe80::/10，即首组落在 0xFE80..0xFEBF）
     private static boolean isIpv6LinkLocal(String host) {
         int colon = host.indexOf(':');
         if (colon <= 0 || colon > 4) {
@@ -184,10 +194,12 @@ public final class BrowserHostPolicy {
         return groupValue >= 0xFE80 && groupValue <= 0xFEBF;
     }
 
+    // 识别 IPv4 映射地址（::ffff:x.x.x.x）与 NAT64 转换前缀（64:ff9b::），防借 IPv6 绕过 IPv4 黑名单
     private static boolean isIpv4MappedOrTranslatedIpv6(String host) {
         return host.contains(":ffff:") || host.startsWith("64:ff9b:") || host.startsWith("0064:ff9b:");
     }
 
+    // 把单个十六进制分段解析成整数，含非法字符返回 -1
     private static int parseHexGroup(String group) {
         int value = 0;
         for (int index = 0; index < group.length(); index++) {
@@ -200,6 +212,7 @@ public final class BrowserHostPolicy {
         return value;
     }
 
+    // 识别整数/八进制/十六进制变形 IP（如 2130706433、0x7f.1），这些全由数字段组成
     private static boolean isNumericObfuscatedIp(String host) {
         String[] labels = host.split("\\.", -1);
         if (labels.length == 0 || labels.length > IPV4_OCTET_COUNT) {
@@ -213,10 +226,13 @@ public final class BrowserHostPolicy {
         return true;
     }
 
+    // 判断单段是否全由十进制数字或 0x 十六进制数字组成
     private static boolean isNumericIpLabel(String label) {
         if (label.isEmpty()) {
             return false;
         }
+
+        // 支持 0x 前缀十六进制与纯十进制/八进制写法，逐字符核验
         boolean hex = label.startsWith("0x");
         int start = hex ? 2 : 0;
         int radix = hex ? 16 : 10;

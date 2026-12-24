@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 浏览器动作执行协作者：负责参数构建后的命令下发、turbo batch 路由、控制态维护、防空转结算与截图附件组装
+ * 把一次浏览器操作交给后端执行。操作有没有成功、能不能拿到截图，要分开看。
  */
 class BrowserToolExecutor {
 
@@ -34,7 +34,7 @@ class BrowserToolExecutor {
     }
 
     ToolResult execute(String action, Map<String, Object> args) {
-        // 1. 拒绝清单与命令参数校验，补齐活跃外网绑定
+        // 先查目标网址。像“点击”这种没带网址的操作，还得看当前标签页在哪个站点
         String targetUrl = BrowserToolSchema.targetUrl(args);
         String deniedError = policy.checkDeniedHostError(action, args, targetUrl);
         if (deniedError != null) {
@@ -51,7 +51,7 @@ class BrowserToolExecutor {
             return executeTurboBatch(targetUrl, command);
         }
 
-        // 2. 注入产物路径、更新智能体控制态并执行 sidecar 命令
+        // 批量操作会逐步安排截图，走到这里的只需给本次操作准备路径
         attachRuntimePaths(action, command);
         updateAgentControlState(action, args);
         BrowserBackend.Reply reply;
@@ -67,6 +67,7 @@ class BrowserToolExecutor {
         return finalizeActionReply(action, args, command, targetUrl, reply);
     }
 
+    // 浏览器先把文件写到会话自己的目录，用户指定的工作区路径要等截图检查完才能用
     private void attachRuntimePaths(String action, Map<String, Object> command) {
         if ("screenshot".equals(action) || "observe".equals(action)) {
             command.put("path", nextScreenshot().toString());
@@ -79,11 +80,14 @@ class BrowserToolExecutor {
         } else if ("record".equals(action) && "stop".equals(command.get("mode"))) {
             command.put("path", BrowserToolScreenshots.nextRecordingFile(sessionId).toString());
         }
+
+        // 操作后的页面另存一张，别把动作自己生成的截图覆盖了
         if (Boolean.TRUE.equals(command.get("observeAfter"))) {
             command.put("observePath", nextScreenshot().toString());
         }
     }
 
+    // 接连执行脚本时保留原来的操作提示，关闭浏览器才清掉这里的控制标记
     private void updateAgentControlState(String action, Map<String, Object> args) {
         if ("close".equals(action)) {
             backend.setAgentControl(sessionId, false, "");
@@ -103,8 +107,10 @@ class BrowserToolExecutor {
         }
     }
 
+    // 浏览器能返回文字，不代表页面检查通过了，也不代表截图已经存好
     private ToolResult finalizeActionReply(String action, Map<String, Object> args, Map<String, Object> command,
             String targetUrl, BrowserBackend.Reply reply) {
+        // 页面可能跳转过，优先记浏览器实际停留的地址
         Map<String, Object> meta = reply.metadata();
         String url = BrowserToolSchema.str(meta.get("url")).isEmpty() ? targetUrl
                 : BrowserToolSchema.str(meta.get("url"));
@@ -114,12 +120,16 @@ class BrowserToolExecutor {
             gateKind = "sensitive";
         }
         BrowserToolEvidence.Source source = new BrowserToolEvidence.Source(action, url, title, meta, gateKind);
+
+        // 提醒可以附在正常结果后面，连续重复到需要叫停时就直接返回
         String antiSpinNotice = antiSpin.observePageProgress(action, url, title, reply.text());
         if (antiSpinNotice != null && antiSpinNotice.startsWith("ERROR:")) {
             evidence.record(source, "blocked", antiSpinNotice, null);
             return ToolResult.text(antiSpinNotice);
         }
         String suffix = antiSpinNotice == null ? "" : antiSpinNotice;
+
+        // 敏感页面会拦下检查。先看是否被拦，免得把它报成“没拿到布局结果”
         boolean audit = "inspect".equals(action) && Boolean.TRUE.equals(command.get("layout"));
         boolean observationFailed = Boolean.TRUE.equals(meta.get("observationFailed"));
         String summary = reply.text();
@@ -142,6 +152,8 @@ class BrowserToolExecutor {
             status = "error";
             summary = BrowserEvidenceRecord.OBSERVATION_FAILED;
         }
+
+        // 普通操作允许只回文字，明确要截图的几种情况不能当作成功
         if (reply.screenshot() == null || reply.screenshot().isBlank()) {
             if ("screenshot".equals(action) || "observe".equals(action)
                     || (audit && Boolean.TRUE.equals(command.get("observeAfter")))) {
@@ -163,6 +175,7 @@ class BrowserToolExecutor {
         return BrowserBatchExecutor.execute(ctx, command);
     }
 
+    // 一批动作只汇报一次，优先保留中途被拦的原因和当时的截图
     private ToolResult finalizeTurboBatch(String targetUrl, String status, String text, String screenshotPath,
             Map<String, Object> meta, String gateKind) {
         String url = BrowserToolSchema.str(meta.get("url")).isEmpty() ? targetUrl
@@ -177,6 +190,8 @@ class BrowserToolExecutor {
             }
             return attachValidatedScreenshot(source, status, text, text, screenshotPath, "", null);
         }
+
+        // 已经失败的批次上面就返回了，避免用“页面没变化”盖掉真正的错误
         String antiSpinNotice = antiSpin.observePageProgress("batch", url, title, text);
         if (antiSpinNotice != null && antiSpinNotice.startsWith("ERROR:")) {
             evidence.record(source, "blocked", antiSpinNotice, null);
@@ -197,6 +212,8 @@ class BrowserToolExecutor {
         if (prepared.getFailureReason() != null) {
             return screenshotFailure(source, prepared.getFailureReason(), summary, bodyText, suffix);
         }
+
+        // 附件指向校验过的文件。用户指定的另存路径单独列出来，两处的图片格式可能不同
         Path stored = prepared.getStoredPath();
         String id = evidence.record(source, status, summary, stored.toString(), prepared.getOutputPath());
         String receipt = id.isEmpty() ? "" : "证据 " + id + "，";
@@ -207,6 +224,7 @@ class BrowserToolExecutor {
                 List.of(new Attachment(stored.getFileName().toString(), prepared.getMimeType(), stored.toString())));
     }
 
+    // 比如点击“提交”后截图失败，表单可能已经交了。这里只能提示再看一眼，不能让模型重按
     private ToolResult screenshotFailure(BrowserToolEvidence.Source source, String reason, String summary, String text,
             String suffix) {
         String action = source.getAction();

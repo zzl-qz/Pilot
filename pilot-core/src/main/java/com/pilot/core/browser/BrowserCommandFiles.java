@@ -53,6 +53,7 @@ final class BrowserCommandFiles {
     private BrowserCommandFiles() {
     }
 
+    // 拷贝截图参数（整页/标注）并校验可选工作区输出路径
     static String screenshot(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
         BrowserCommandArgs.copyFlag(args, command, "fullPage");
         BrowserCommandArgs.copyFlag(args, command, "annotate");
@@ -63,6 +64,7 @@ final class BrowserCommandFiles {
      * 校验并解析 screenshot 可选的 workspace 输出路径；未传时返回空目标且无错误
      */
     static OutputPathResolution resolveScreenshotOutputPath(Map<String, Object> args, PathValidator paths) {
+        // 未传 outputPath 时直接放行，截图只保存在临时产物目录
         if (args == null || !args.containsKey("outputPath") || args.get("outputPath") == null) {
             return new OutputPathResolution(null, null);
         }
@@ -74,6 +76,8 @@ final class BrowserCommandFiles {
         if (paths == null) {
             return new OutputPathResolution(null, "当前会话未配置工作区，无法保存 outputPath");
         }
+
+        // 先用工作区路径校验器解出可写叶节点，再逐层拦掉符号链接（防借 symlink 写穿工作区）
         Path resolved;
         try {
             resolved = paths.resolveWritableLeaf(raw);
@@ -86,6 +90,8 @@ final class BrowserCommandFiles {
         if (containsSymlinkUnderWorkspace(paths, raw, resolved)) {
             return new OutputPathResolution(null, "screenshot 的 outputPath 不允许包含符号链接：" + raw);
         }
+
+        // 依次拦敏感文件、既有目录以及不支持的扩展名
         SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(paths.root());
         if (guard.checkFile(raw, resolved).blocked()) {
             return new OutputPathResolution(null, "screenshot 的 outputPath 命中敏感或忽略文件保护规则，禁止写入：" + raw);
@@ -100,6 +106,7 @@ final class BrowserCommandFiles {
         return new OutputPathResolution(resolved, null);
     }
 
+    // 识别合法截图输出扩展名并归一化成 png / jpg；不合法（含纯 ".png" 无主名）返回 null
     static String screenshotOutputExtension(Path path) {
         if (path == null || path.getFileName() == null) {
             return null;
@@ -131,6 +138,7 @@ final class BrowserCommandFiles {
         return null;
     }
 
+    // 检查待上传文件里是否包含任意敏感文件（先按路径名快速查，再结合工作区规则细查）
     static boolean hasSensitiveUploadFile(Map<String, Object> args, PathValidator paths) {
         if (args == null) return false;
         SensitiveFileGuard.WorkspaceGuard guard =
@@ -156,6 +164,7 @@ final class BrowserCommandFiles {
         return true;
     }
 
+    // 把待上传文件列表格式化为“路径 (大小)”摘要，供审批弹窗展示给用户核对
     static List<String> uploadSummaries(Map<String, Object> args, PathValidator paths) {
         if (args == null || paths == null) return List.of();
         List<String> summaries = new ArrayList<>();
@@ -181,10 +190,14 @@ final class BrowserCommandFiles {
         return !foundSafe;
     }
 
+    // 解析单个待上传文件并累计总大小，校验单文件 25MiB 和总计 50MiB 上限
     private static String appendUploadFile(PathValidator paths, String file, List<String> resolved, long[] totalBytes) {
         try {
+            // 只允许普通文件，避免把目录或设备文件传给 Playwright
             Path path = uploadable(paths, file);
             if (!Files.isRegularFile(path)) return "文件不存在或不是普通文件: " + file;
+
+            // 单文件与累计总大小双上限校验
             long size = Files.size(path);
             if (size > BrowserCommand.MAX_UPLOAD_FILE_BYTES) return "文件超过单文件上传上限（25 MiB）: " + file;
             totalBytes[0] += size;
@@ -198,6 +211,7 @@ final class BrowserCommandFiles {
         }
     }
 
+    // 解析出工作区真实路径后，再走一遍敏感路径与工作区忽略规则检查
     private static boolean isSensitiveResolvedUpload(PathValidator paths, SensitiveFileGuard.WorkspaceGuard guard,
             String raw) {
         if (paths == null) return false;
@@ -211,6 +225,7 @@ final class BrowserCommandFiles {
         }
     }
 
+    // 判断单个上传文件是否严格在工作区内且非敏感（解析失败一律按不安全处理）
     private static boolean isWorkspaceNonSensitiveUploadFile(PathValidator paths,
             SensitiveFileGuard.WorkspaceGuard guard, String raw) {
         if (isSensitiveUploadPath(raw)) return false;
@@ -222,6 +237,7 @@ final class BrowserCommandFiles {
         }
     }
 
+    // 格式化单文件的人类可读大小摘要，读不到大小时原样退回路径文本
     private static String formatUploadSummary(PathValidator paths, String raw) {
         try {
             Path resolved = uploadable(paths, raw);
@@ -237,6 +253,7 @@ final class BrowserCommandFiles {
         }
     }
 
+    // 从参数与目标 URL 中收集可能暴露下载文件类型的文本线索
     private static List<String> collectDownloadHints(Map<String, Object> args, String targetUrl) {
         List<String> hints = new ArrayList<>();
         if (args != null) appendArgDownloadHints(args, hints);
@@ -244,6 +261,7 @@ final class BrowserCommandFiles {
         return hints;
     }
 
+    // 抽取可能带文件扩展名的参数字段
     private static void appendArgDownloadHints(Map<String, Object> args, List<String> hints) {
         for (String key : List.of("filename", "targetText", "selector", "url", "expected_url")) {
             String value = ToolSupport.stringArg(args, key);
@@ -251,6 +269,7 @@ final class BrowserCommandFiles {
         }
     }
 
+    // 从线索文本里提取所有扩展名：只要出现一个高危扩展名就立刻判 SENSITIVE
     private static DownloadHintRisk classifyDownloadHint(String hint) {
         DownloadHintRisk risk = DownloadHintRisk.UNKNOWN;
         Matcher matcher = EXTENSION_TOKEN_PATTERN.matcher(hint);
@@ -262,10 +281,13 @@ final class BrowserCommandFiles {
         return risk;
     }
 
+    // 沿工作区根路径逐段往下检查，只要路径本身或中间任一目录是符号链接就拦截
     private static boolean containsSymlinkUnderWorkspace(PathValidator paths, String raw, Path resolved) {
         if (Files.isSymbolicLink(resolved)) {
             return true;
         }
+
+        // 先定位该路径归属哪个工作区根，再逐级拼路径检查 isSymbolicLink
         Path given = paths.root().getFileSystem().getPath(raw);
         Path normalized = (given.isAbsolute() ? given : paths.root().resolve(given)).normalize();
         Path base = findOwningPrefix(normalized, paths.roots());
@@ -282,6 +304,7 @@ final class BrowserCommandFiles {
         return false;
     }
 
+    // 找出 normalized 路径对应的工作区根前缀（兼容 macOS /var -> /private/var 等祖先真实路径别名）
     private static Path findOwningPrefix(Path normalized, List<Path> roots) {
         for (Path root : roots) {
             if (normalized.startsWith(root)) return root;
@@ -294,6 +317,7 @@ final class BrowserCommandFiles {
         return null;
     }
 
+    // 比对已存在的祖先目录真实路径是否落在允许的工作区根列表中
     private static PrefixMatch matchAncestorRoot(Path ancestor, List<Path> roots) {
         if (!Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) return PrefixMatch.NOT_MATCHED;
         try {
@@ -304,6 +328,7 @@ final class BrowserCommandFiles {
         }
     }
 
+    // 按全局敏感文件守卫、高危文件名/扩展名及 credentials/secret 关键字判定是否为敏感上传文件
     private static boolean isSensitiveUploadPath(String raw) {
         if (raw == null || raw.isBlank()) {
             return false;
@@ -311,6 +336,8 @@ final class BrowserCommandFiles {
         if (SensitiveFileGuard.isSensitivePath(raw)) {
             return true;
         }
+
+        // 取出最后一级文件名，拦截 .env / SSH 私钥 / 证书扩展名以及含凭据字样的文件
         Path fileName = Path.of(raw.replace('\\', '/')).getFileName();
         if (fileName == null) {
             return false;

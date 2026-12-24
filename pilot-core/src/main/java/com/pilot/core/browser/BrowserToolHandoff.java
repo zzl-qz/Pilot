@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * 浏览器人工接管（handoff）协作者：挂起等待用户完成登录/验证码/支付操作、处理无交互客户端快失败并失效旧页面 ref
+ * 遇到登录、验证码或支付时，把浏览器交给用户。等用户确认完成后，再告诉模型现在停在哪个页面。
  */
 class BrowserToolHandoff {
 
@@ -61,6 +61,7 @@ class BrowserToolHandoff {
         try {
             return handleHandoff(args);
         } finally {
+            // 取消、超时也要去掉“等待用户接管”的提示
             backend.setAgentControl(sessionId, false, "");
         }
     }
@@ -70,7 +71,7 @@ class BrowserToolHandoff {
         String kind = normalizeKind(ToolSupport.stringArg(args, "kind"));
         String reason = defaultReason(kind, ToolSupport.stringArg(args, "reason"));
 
-        // 1. 获取当前页面摘要并清除智能体覆盖层，交还浏览器控制权
+        // 先去掉页面上的操作标记，免得挡住用户要点的按钮
         String currentUrl = resolveCurrentUrl(args);
         backend.clearOverlay(sessionId);
         BrowserToolEvidence.Source source = new BrowserToolEvidence.Source("handoff", currentUrl, "", Map.of(), kind);
@@ -80,7 +81,7 @@ class BrowserToolHandoff {
             return ToolResult.text(note);
         }
 
-        // 2. 通过 broker 阻塞等待用户完成或取消（无交互前端连接时按宽限超时快失败）
+        // 面板连的是父会话，用户接管的却可能是子任务的浏览器，所以两个会话都要带上
         String parentSessionId = evidence.getParentSessionId();
         BrowserHandoffBroker.PendingHandoff pending = new BrowserHandoffBroker.PendingHandoff(
                 "hoff_" + UUID.randomUUID().toString().substring(0, 8), parentSessionId, sessionId,
@@ -109,15 +110,18 @@ class BrowserToolHandoff {
         }
     }
 
+    // 返回 null 表示没人连着面板。有人在但一直没确认，才按等待超时处理
     private BrowserHandoffBroker.Resolution awaitResolution(
             CompletableFuture<BrowserHandoffBroker.Resolution> pendingFuture, String parentSessionId)
             throws InterruptedException, ExecutionException, TimeoutException {
+        // 面板可能还在打开，先给它一点时间连上，别让无人值守的任务白等十分钟
         boolean interactiveInitially = handoffBroker.hasInteractiveClient(parentSessionId);
         Duration initialWait = interactiveInitially || unattendedHandoffTimeout.compareTo(handoffTimeout) >= 0
                 ? handoffTimeout : unattendedHandoffTimeout;
         try {
             return pendingFuture.get(initialWait.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException firstTimeout) {
+            // 这段时间内连上了，就接着等同一个请求，已经等过的时间也算在总时长里
             if (initialWait.compareTo(handoffTimeout) < 0 && handoffBroker.hasInteractiveClient(parentSessionId)) {
                 long remainingMs = Math.max(1L, handoffTimeout.toMillis() - initialWait.toMillis());
                 return pendingFuture.get(remainingMs, TimeUnit.MILLISECONDS);
@@ -137,6 +141,8 @@ class BrowserToolHandoff {
             evidence.record(source, "blocked", cancelled, null);
             return ToolResult.text(cancelled);
         }
+
+        // 用户可能已经切了标签页，接管前拿到的按钮编号不能再拿来点
         backend.invalidateRefs(sessionId);
         String describeText = "";
         String afterUrl = "";
@@ -149,6 +155,8 @@ class BrowserToolHandoff {
             afterTitle = BrowserToolSchema.str(after.metadata().get("title"));
             afterGate = BrowserToolSchema.gateKindOf(after.metadata().get("gate"));
         }
+
+        // 用户点了“完成”只说明可以继续操作，是否真的登录成功还要重新看页面
         String resumed = "用户已完成浏览器接管" + (resolution.note().isBlank() ? "" : "（说明：" + resolution.note() + "）")
                 + "。旧页面引用（ref）已全部失效，请先重新 snapshot 验证当前页面与登录状态，再继续操作。"
                 + (describeText.isBlank() ? "" : "\n" + describeText);
@@ -166,6 +174,7 @@ class BrowserToolHandoff {
         return describedUrl.isEmpty() ? currentUrl : describedUrl;
     }
 
+    // 读不到页面也得允许用户接管，地址和标题可以稍后再取
     private BrowserBackend.Reply describeQuietly() {
         try {
             return backend.execute(sessionId, Map.of("op", "describe"), BrowserToolSchema.ACTION_TIMEOUT);

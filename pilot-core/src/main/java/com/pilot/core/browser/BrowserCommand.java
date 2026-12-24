@@ -235,10 +235,14 @@ public final class BrowserCommand {
         if (!Boolean.TRUE.equals(args.get("external"))) {
             return null;
         }
+
+        // 外网操作必须写清意图，避免模型悄悄跑去操作外部站点
         String purpose = ToolSupport.stringArg(args, "purpose");
         if (purpose == null) {
             return "外网操作需要 purpose 说明目标、最终内容和影响";
         }
+
+        // 非只读/导航动作必须用 expected_url 锁定审批时看到的页面，防页面跳转后误点
         if (!EXTERNAL_NO_EXPECTED_URL.contains(action) && ToolSupport.stringArg(args, "expected_url") == null) {
             return "外网交互需要 expected_url 绑定审批时的页面";
         }
@@ -247,6 +251,7 @@ public final class BrowserCommand {
         return null;
     }
 
+    // 校验可选布尔参数（缺失忽略，非布尔值直接报类型错）
     private static String copyOptionalBoolean(Map<String, Object> args, Map<String, Object> command, String key) {
         Object raw = args.get(key);
         if (raw == null) return null;
@@ -255,6 +260,7 @@ public final class BrowserCommand {
         return null;
     }
 
+    // 校验并规范化 openedBy 取值（user / agent / subagent）
     private static String copyOpenedBy(Map<String, Object> args, Map<String, Object> command) {
         Object rawOpenedBy = args.get("openedBy");
         if (rawOpenedBy == null) return null;
@@ -264,6 +270,7 @@ public final class BrowserCommand {
         return null;
     }
 
+    // 把基础命令 Map 中键和值都非空的项拷贝到新 Map，避免修改调用方入参
     private static void copyNonNullEntries(Map<String, Object> base, Map<String, Object> out) {
         if (base == null) return;
         for (Map.Entry<String, Object> entry : base.entrySet()) {
@@ -273,6 +280,7 @@ public final class BrowserCommand {
         }
     }
 
+    // 仅在 openedBy 属于合法枚举值时写入命令 Map
     private static void putOpenedByIfValid(Map<String, Object> out, String openedBy) {
         if (openedBy == null || openedBy.isBlank()) return;
         String normalized = openedBy.strip().toLowerCase(Locale.ROOT);

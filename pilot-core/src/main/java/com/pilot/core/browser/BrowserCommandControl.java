@@ -11,7 +11,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * 浏览器导航、观测、DevTools 探针与运行期控制动作的分派与参数校验工具
+ * 根据浏览器操作选出要检查的参数，缺了必填项就把原因直接返回给调用方。
  */
 final class BrowserCommandControl {
 
@@ -29,7 +29,7 @@ final class BrowserCommandControl {
     }
 
     /**
-     * 按动作家族分派到各自的参数校验；返回非空表示参数错误
+     * 先按操作类型分别检查，返回 null 才能继续执行
      */
     static String dispatch(String action, Map<String, Object> args, Map<String, Object> command,
             PathValidator paths, Predicate<String> allowPrivateLanHost) {
@@ -80,6 +80,7 @@ final class BrowserCommandControl {
         return navigateUrl(args, command, required, Boolean.TRUE.equals(args.get("external")), allowPrivateLanHost);
     }
 
+    // 同一个内网地址可能是用户临时批准的，也可能已经在允许清单里，要分开判断
     static String navigateUrl(Map<String, Object> args, Map<String, Object> command, boolean required,
             boolean external, Predicate<String> allowPrivateLanHost) {
         BrowserCommandArgs.copy(args, command, "tabId");
@@ -87,6 +88,8 @@ final class BrowserCommandControl {
         if (url == null) {
             return required ? "navigate 需要 url" : null;
         }
+
+        // 本机访问和外网访问允许使用的地址不同
         String problem = external ? BrowserCommandUrls.checkExternalUrl(url)
                 : BrowserCommandUrls.checkUrl(url, allowPrivateLanHost);
         if (problem != null) {
@@ -94,6 +97,8 @@ final class BrowserCommandControl {
         }
         command.put("url", url);
         if (external) return null;
+
+        // 这个内网地址已经在允许清单里，把检查结果带给浏览器，免得再次拒绝
         String host = BrowserCommandUrls.hostOf(url);
         if (!BrowserHostPolicy.isPrivateLanIpv4(host)) return null;
         command.put("approvedExternal", true);
@@ -102,6 +107,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 守住 inspect_element 只读定位：拒绝夹带任意 JS 脚本参数
     private static String inspectElement(Map<String, Object> args) {
         if (args.containsKey("expression") || args.containsKey("script")) {
             return "inspect_element 为纯只读探针，不接受任意脚本参数（expression / script）";
@@ -109,6 +115,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验单条网络请求详情查询的 requestId 格式和响应体截取上限
     private static String networkDetail(Map<String, Object> args, Map<String, Object> command) {
         String requestId = ToolSupport.stringArg(args, "requestId");
         if (requestId == null || !BrowserCommandArgs.REQUEST_ID_PATTERN.matcher(requestId).matches()) {
@@ -118,6 +125,7 @@ final class BrowserCommandControl {
         return BrowserCommandArgs.copyMaxBodyChars(args, command);
     }
 
+    // 停止指定任务时，老调用方可能还在用 agentId 指明要停哪一个
     private static String stopLane(Map<String, Object> args, Map<String, Object> command) {
         String lane = ToolSupport.stringArg(args, "lane");
         if (lane == null) {
@@ -130,7 +138,9 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验 snapshot 与 observe 共用的采集选项；observe 模式额外开放截图注解和整页开关
     private static String snapshotOptions(Map<String, Object> args, Map<String, Object> command, boolean observeMode) {
+        // 两种快照都能附带无障碍信息，只有 observe 还要决定截图上是否标号
         if (args.get("aria") instanceof Boolean aria) {
             command.put("aria", aria);
         }
@@ -143,6 +153,8 @@ final class BrowserCommandControl {
         if (observeMode) {
             BrowserCommandArgs.copyFlag(args, command, "fullPage");
         }
+
+        // 如果只看局部页面，还要指明从哪一层开始看
         BrowserCommandArgs.copyFlag(args, command, "diff");
         String problem = copySnapshotScope(args, command);
         if (problem != null) return problem;
@@ -150,6 +162,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验快照采集范围枚举（viewport / subtree / full_page）
     private static String copySnapshotScope(Map<String, Object> args, Map<String, Object> command) {
         String scope = ToolSupport.stringArg(args, "scope");
         if (scope == null) return null;
@@ -159,6 +172,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验 CDP 调用方法名（必须是 Domain.method 形态）并拷贝参数与清档许可标记
     private static String cdp(Map<String, Object> args, Map<String, Object> command) {
         String method = ToolSupport.stringArg(args, "method");
         if (method == null || !method.matches("[A-Za-z][A-Za-z0-9]*\\.[A-Za-z][A-Za-z0-9]*")) {
@@ -170,6 +184,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 调试命令的参数复制一份，避免后面再改到调用方传进来的内容
     private static void copyCdpParams(Map<String, Object> args, Map<String, Object> command) {
         if (!(args.get("params") instanceof Map<?, ?> rawParams)) return;
         Map<String, Object> clean = new LinkedHashMap<>();
@@ -179,12 +194,15 @@ final class BrowserCommandControl {
         command.put("params", Map.copyOf(clean));
     }
 
+    // 请求由页面发起，响应要另存成文件时仍然只能写到工作区里
     private static String pageFetch(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
         String url = ToolSupport.stringArg(args, "url");
         if (url == null) return "fetch 需要 url（相对路径或当前站点可访问地址）";
         command.put("url", url);
         BrowserCommandArgs.copy(args, command, "method");
         copyFetchHeaders(args, command);
+
+        // 请求最长等 30 秒。还要在发送前检查保存位置，不能等下载完才发现路径不允许
         if (args.get("body") instanceof String body) command.put("body", body);
         if (args.get("timeoutMs") instanceof Number ms) {
             command.put("timeoutMs", Math.clamp(ms.intValue(), 500, 30_000));
@@ -195,6 +213,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 拷贝 fetch 自定义请求头，忽略 null 键或 null 值
     private static void copyFetchHeaders(Map<String, Object> args, Map<String, Object> command) {
         if (!(args.get("headers") instanceof Map<?, ?> rawHeaders)) return;
         Map<String, String> headers = new LinkedHashMap<>();
@@ -206,6 +225,7 @@ final class BrowserCommandControl {
         command.put("headers", Map.copyOf(headers));
     }
 
+    // 校验 fetch 的 saveAs 文件路径，防止写到工作区外面
     private static String copyFetchSaveAs(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
         String saveAs = ToolSupport.stringArg(args, "saveAs");
         if (saveAs == null) return null;
@@ -217,7 +237,9 @@ final class BrowserCommandControl {
         }
     }
 
+    // 脚本长度按字符数算，等待时间另外限制
     private static String script(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
+        // 这里数的是脚本文本的长度，和它要执行多久无关
         String code = ToolSupport.stringArg(args, "script");
         if (code == null) {
             return "script 需要非空脚本代码";
@@ -225,6 +247,8 @@ final class BrowserCommandControl {
         if (code.length() > MAX_SCRIPT_CHARS) {
             return "script 长度超出上限（最大 " + MAX_SCRIPT_CHARS + " 字符）";
         }
+
+        // 把工作区目录也交给浏览器，脚本读写文件时才知道能访问哪里
         command.put("script", code);
         command.put("workspaceRoot", paths.resolve(".").toString());
         if (args.get("timeoutMs") instanceof Number ms) {
@@ -233,6 +257,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验任务空间管理命令（status / adopt / release / finish）及可选保留标签列表
     private static String taskSpace(Map<String, Object> args, Map<String, Object> command) {
         String rawMode = ToolSupport.stringArg(args, "mode");
         String mode = rawMode == null ? "status" : rawMode.toLowerCase(Locale.ROOT);
@@ -265,6 +290,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验操作录制动作的模式参数（start / stop / status）
     private static String record(Map<String, Object> args, Map<String, Object> command) {
         String mode = ToolSupport.stringArg(args, "mode");
         if (mode == null) {
@@ -278,6 +304,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验浏览器登录态快照命令（save / load / clear / list）及档案名白名单，防路径穿越
     private static String storageState(Map<String, Object> args, Map<String, Object> command) {
         String mode = ToolSupport.stringArg(args, "mode");
         String lower = mode == null ? "list" : mode.toLowerCase(Locale.ROOT);
@@ -285,6 +312,8 @@ final class BrowserCommandControl {
             return "storage_state 的 mode 必须是 save、load、clear 或 list";
         }
         command.put("mode", lower);
+
+        // 档案名会直接参与文件名拼接，必须严格限制在安全字符集内
         String name = ToolSupport.stringArg(args, "name");
         if (name == null) return null;
         if (!name.matches("[A-Za-z0-9_-]{1,64}")) {
@@ -294,12 +323,15 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验网络路由拦截/Mock 配置命令（add 时必填 urlPattern，status 限制在 100..599）
     private static String mockRoute(Map<String, Object> args, Map<String, Object> command) {
         String mode = ToolSupport.stringArg(args, "mode");
         String lower = mode == null ? "list" : mode.toLowerCase(Locale.ROOT);
         if (!MOCK_ROUTE_MODES.contains(lower)) return "mock_route 的 mode 必须是 add、clear 或 list";
         command.put("mode", lower);
         if (!"add".equals(lower)) return null;
+
+        // add 模式需要匹配规则及可选的响应头/响应体/状态码
         String pattern = ToolSupport.stringArg(args, "urlPattern");
         if (pattern == null) return "mock_route(add) 需要 urlPattern";
         command.put("urlPattern", pattern);
@@ -313,16 +345,20 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验窗口尺寸调整（宽 280..1920，高 220..1600）
     private static String resize(Map<String, Object> args, Map<String, Object> command) {
         String problem = BrowserCommandArgs.dimension(args, command, "width", 280, 1920);
         return problem != null ? problem : BrowserCommandArgs.dimension(args, command, "height", 220, 1600);
     }
 
+    // 校验环境模拟参数（深浅色、减弱动效、离线模式、设备类型，至少提供一项）
     private static String emulate(Map<String, Object> args, Map<String, Object> command) {
         if (args.get("colorScheme") == null && args.get("reducedMotion") == null
                 && args.get("offline") == null && args.get("device") == null) {
             return "emulate 至少需要提供 colorScheme、reducedMotion、offline 或 device 之一";
         }
+
+        // 逐项校验白名单枚举和离线布尔标记
         String problem = copyEmulateOption(args, command, "colorScheme", EMULATE_COLOR_SCHEMES,
                 "emulate 的 colorScheme 必须是 dark、light 或 no-preference");
         if (problem != null) return problem;
@@ -357,11 +393,14 @@ final class BrowserCommandControl {
      * console / network：过滤条件随动作不同，clear 两者通用；network 支持按 requestId 查单条详情
      */
     private static String logs(String action, Map<String, Object> args, Map<String, Object> command) {
+        // console 只要级别过滤和清空标记
         if ("console".equals(action)) {
             BrowserCommandArgs.copy(args, command, "level");
             BrowserCommandArgs.copyFlag(args, command, "clear");
             return null;
         }
+
+        // network 先校验单条详情 ID 与正文长度上限，再拷过滤条件
         String reqErr = copyNetworkRequestId(args, command);
         if (reqErr != null) return reqErr;
         String maxErr = BrowserCommandArgs.copyMaxBodyChars(args, command);
@@ -374,6 +413,7 @@ final class BrowserCommandControl {
         return null;
     }
 
+    // 校验可选的 network requestId 格式
     private static String copyNetworkRequestId(Map<String, Object> args, Map<String, Object> command) {
         if (args.get("requestId") == null) return null;
         String requestId = ToolSupport.stringArg(args, "requestId");

@@ -13,7 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /**
- * 浏览器工具权限策略协作者：统一管理只读/本地交互分类、站点与私网白名单、本地自治围栏和外网页面范围绑定
+ * 同样是点击、截图或上传，在哪个页面操作、会不会写文件，都会影响是否需要用户确认。
  */
 class BrowserToolPolicy {
 
@@ -61,6 +61,7 @@ class BrowserToolPolicy {
         this.allowEvaluate = allowEvaluate;
     }
 
+    // 截图只返回给模型时算查看页面，指定了 outputPath 还会在项目里写文件
     boolean readOnly(Map<String, Object> args) {
         if (external(args)) {
             return false;
@@ -75,6 +76,7 @@ class BrowserToolPolicy {
     }
 
     boolean localInteraction(Map<String, Object> args) {
+        // 即使没有传 external，也要看当前标签页是不是已经打开了外网站点
         if (isExternalCall(args)) {
             return false;
         }
@@ -88,14 +90,17 @@ class BrowserToolPolicy {
         if (BrowserToolSchema.INTERACTIONS.contains(action)) {
             return true;
         }
+        // 脚本能读写页面，只有满足本地免确认条件时才和普通点击一样处理
         return "evaluate".equals(action) && autonomousLocalActionExempt(action, args, effectiveTargetUrl(args));
     }
 
+    // 这里只判断要不要问用户。即便是自动批准，执行时仍会检查禁止访问的主机
     boolean confirm(Map<String, Object> args) {
         if (autoApprove.getAsBoolean()) {
             return false;
         }
         String action = BrowserToolSchema.action(args);
+        // 清理 Cookie 会影响这个浏览器里已登录的页面，不能沿用某个站点的脚本授权
         if (args != null && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
             return true;
         }
@@ -109,6 +114,8 @@ class BrowserToolPolicy {
                 && (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl))) {
             return true;
         }
+
+        // 批量执行也可能在中途跳到支付页或上传文件，不能光看起始页面
         if ("batch".equals(action) && batchStepRequiresConfirmation(args)) {
             return true;
         }
@@ -128,6 +135,7 @@ class BrowserToolPolicy {
             // 用户为「这个动作 + 这个站点」记住过授权时不再逐次审批
             return !trustedFor(action, args);
         }
+        // 直接发调试命令和在脚本里调用它，都按当前站点的脚本授权来判断
         if ("cdp".equals(action)) {
             return !trustedFor("evaluate", args);
         }
@@ -172,6 +180,7 @@ class BrowserToolPolicy {
         return "";
     }
 
+    // 整批发出前就检查所有跳转地址，避免执行了一半才发现后面的站点不允许访问
     String checkDeniedHostError(String action, Map<String, Object> args, String targetUrl) {
         if (("navigate".equals(action) || "new_tab".equals(action) || "open".equals(action)) && !targetUrl.isBlank()) {
             return deniedHostError(targetUrl);
@@ -193,7 +202,7 @@ class BrowserToolPolicy {
     }
 
     /**
-     * 对已打开的外网页面执行后续非导航动作时，由宿主补齐外网确认与页面绑定，避免省略重复 external=true 时被 sidecar 误拒
+     * 用户允许打开外网页面后，后续点击可以省略 external。把当时允许的主机一并交给浏览器核对。
      */
     void bindActiveExternalScope(String action, Map<String, Object> args, Map<String, Object> command) {
         inheritActiveExternalApproval(action, args, command);
@@ -210,6 +219,7 @@ class BrowserToolPolicy {
         return "ERROR: 主机 " + host + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开";
     }
 
+    // 当前页的许可不能拿来打开另一个网址。调用方给了预期地址时也不能用当前页把它盖掉
     private void inheritActiveExternalApproval(String action, Map<String, Object> args, Map<String, Object> command) {
         if (Boolean.TRUE.equals(command.get("approvedExternal"))) return;
         if ("navigate".equals(action) || "new_tab".equals(action)) return;
@@ -228,7 +238,7 @@ class BrowserToolPolicy {
         if (args != null && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
             return false;
         }
-        // evaluate/script/upload 均作用于当前活跃页面；必须以运行时观测到的 liveUrl 为准，防止伪造 url 参数绕过围栏
+        // 真正接收文件、执行脚本的是当前标签页。参数写着 localhost 也得再查一次浏览器
         String liveUrl = backend.currentUrl(sessionId);
         return isSafeAutonomousLoopbackUrl(liveUrl);
     }
@@ -241,6 +251,7 @@ class BrowserToolPolicy {
                 && !BrowserCommand.isPaymentUrl(url) && !BrowserCommand.isAuthUrl(url);
     }
 
+    // 在本机调试时，哪些操作可以省掉这次确认
     private boolean autonomousLocalActionExempt(String action, Map<String, Object> args, String targetUrl) {
         if (!isAutonomousLocalFenceTarget(args, targetUrl)) {
             return false;
@@ -248,10 +259,12 @@ class BrowserToolPolicy {
         if ("evaluate".equals(action)) {
             return allowEvaluate;
         }
+        // 脚本里还能调用浏览器调试命令或清理登录信息，这两种都超出了普通页面操作的范围
         if ("script".equals(action)) {
             return allowEvaluate && !scriptUsesCdp(args) && !scriptUsesProfileClear(args);
         }
         if ("upload".equals(action)) {
+            // 必须每个文件都在工作区内且不敏感，不能只挑第一个文件检查
             return !BrowserCommand.hasSensitiveUploadFile(args, paths)
                     && BrowserCommand.areAllWorkspaceNonSensitiveUploadFiles(args, paths);
         }
@@ -274,6 +287,7 @@ class BrowserToolPolicy {
         return BrowserHostPolicy.matchesAnyPattern(configuredDenyHosts, host, true);
     }
 
+    // 一步需要确认，就先停下整批操作
     private boolean batchStepRequiresConfirmation(Map<String, Object> args) {
         for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
             if (BrowserCommand.isAuthUrl(stepUrl) || BrowserCommand.isPaymentUrl(stepUrl)
@@ -281,6 +295,8 @@ class BrowserToolPolicy {
                 return true;
             }
         }
+
+        // 上传步骤不一定带网址，前面遍历跳转地址时可能根本没看过它
         String targetUrl = effectiveTargetUrl(args);
         for (Map<String, Object> uploadStep : BrowserCommand.batchUploadSteps(args)) {
             if (!autonomousLocalActionExempt("upload", uploadStep, targetUrl)) {
@@ -290,6 +306,7 @@ class BrowserToolPolicy {
         return false;
     }
 
+    // 授权记在具体站点上，拿不到页面地址时不能复用
     private boolean trustedFor(String action, Map<String, Object> args) {
         String url = effectiveTargetUrl(args);
         if (url.isEmpty()) {

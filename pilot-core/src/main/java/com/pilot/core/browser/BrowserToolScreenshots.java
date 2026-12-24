@@ -24,7 +24,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
- * 浏览器产物目录管理、截图标准化与工作区原子转码落盘工具
+ * 截图默认留在浏览器会话里。用户指定了保存位置，就按目标格式再存一份到工作区。
  */
 @Slf4j
 final class BrowserToolScreenshots {
@@ -39,13 +39,13 @@ final class BrowserToolScreenshots {
     }
 
     /**
-     * 校验、标准化 sidecar 截图，并按需原子转码保存到工作区目标路径
+     * 返回的附件用内部截图。即使用户要另存为 JPG，也不用改掉附件本身的格式。
      */
     static PreparedScreenshot prepareScreenshot(String rawScreenshotPath, Path workspaceOutput, PathValidator paths,
             Map<String, Object> metadata) {
         Path file = Path.of(rawScreenshotPath);
 
-        // 1. 校验原始截图文件合法性并执行标准化编码
+        // 浏览器给了路径，文件也可能是空的，先确认内容真能当图片读
         LoadedScreenshot loaded = loadNormalizedScreenshot(file);
         if (loaded.getNorm() == null) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
@@ -54,7 +54,7 @@ final class BrowserToolScreenshots {
         }
         ImageFiles.Normalization norm = loaded.getNorm();
 
-        // 2. 写回标准化后的内部证据截图并清理旧截图
+        // 处理后的图片格式可能变了，后面给模型的文件名要和实际内容一致
         Path stored = file.resolveSibling(ImageFiles.replaceExtension(file.getFileName().toString(), norm.extension()));
         if (!writeNormalizedScreenshot(file, stored, norm)) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
@@ -62,7 +62,7 @@ final class BrowserToolScreenshots {
         }
         prune(stored.getParent(), MAX_SCREENSHOTS_KEPT);
 
-        // 3. 如显式指定工作区输出路径，按目标扩展名转码并原子落盘
+        // 批量操作里可能已经存过图了，这时只需把那一步返回的路径带回去
         String outputPath;
         if (workspaceOutput != null) {
             String saveError = saveWorkspaceScreenshot(workspaceOutput, loaded.getRawBytes(), norm);
@@ -76,7 +76,7 @@ final class BrowserToolScreenshots {
     }
 
     /**
-     * 校验并把 sidecar 截图文件转码/原子写入工作区指定路径；返回失败原因或 null（成功）
+     * 批量操作中每一步都能单独存图。没要求另存和已经写好都返回 null，有问题才返回原因。
      */
     static String validateAndSaveWorkspaceScreenshot(String rawScreenshotPath, Path workspaceOutput) {
         if (workspaceOutput == null) {
@@ -87,6 +87,7 @@ final class BrowserToolScreenshots {
         }
         Path file = Path.of(rawScreenshotPath);
         try {
+            // 先查大小，别等整张图读进内存才发现超限
             if (!Files.isRegularFile(file)) {
                 return "图片文件不存在";
             }
@@ -94,6 +95,8 @@ final class BrowserToolScreenshots {
             if (size <= 0 || size > MAX_SCREENSHOT_BYTES) {
                 return size <= 0 ? "图片文件为空" : "图片超过大小上限";
             }
+
+            // 以文件内容为准，光凭 .png 后缀看不出图片有没有损坏
             byte[] rawBytes = Files.readAllBytes(file);
             ImageFiles.Normalization norm = ImageFiles.normalize(rawBytes);
             if (!norm.ok()) {
@@ -105,6 +108,7 @@ final class BrowserToolScreenshots {
         }
     }
 
+    // 同一毫秒也可能接连截两张图，用会话内的序号区分
     static Path nextScreenshot(String sessionId, long sequence) {
         Path dir = ToolArtifacts.directory(sessionBucket(sessionId));
         return dir.resolve("shot-" + System.currentTimeMillis() + "-" + sequence + ".png");
@@ -147,6 +151,7 @@ final class BrowserToolScreenshots {
         return "browser/" + clean.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
+    // 图片先在内存里转好再替换目标，转码失败时保留用户原来的文件
     private static String saveWorkspaceScreenshot(Path workspaceOutput, byte[] rawBytes,
             ImageFiles.Normalization norm) {
         String targetFormat = BrowserCommand.screenshotOutputExtension(workspaceOutput);
@@ -157,6 +162,8 @@ final class BrowserToolScreenshots {
         if (outputBytes == null || outputBytes.length == 0) {
             return "工作区截图转码失败（目标格式：" + targetFormat + "）";
         }
+
+        // 写入前再看一眼目标，尤其不能顺着符号链接写到另一个文件上
         try {
             if (Files.isSymbolicLink(workspaceOutput) || (Files.exists(workspaceOutput, LinkOption.NOFOLLOW_LINKS)
                     && !Files.isRegularFile(workspaceOutput, LinkOption.NOFOLLOW_LINKS))) {
@@ -170,8 +177,10 @@ final class BrowserToolScreenshots {
         }
     }
 
+    // 原图和准备给模型的图都在手上，已有目标格式就不用再转一次
     private static byte[] encodeForOutputFormat(byte[] rawBytes, ImageFiles.Normalization norm, String targetFormat) {
         String rawMime = ImageFiles.sniffSupportedImageMime(rawBytes);
+        // 要 PNG 时先找原图，这样能留下原来的透明背景
         if ("png".equals(targetFormat)) {
             if ("image/png".equals(rawMime)) {
                 return rawBytes;
@@ -181,6 +190,8 @@ final class BrowserToolScreenshots {
             }
             return transcodeImage(rawBytes, "png", true);
         }
+
+        // 这里剩下的只可能是 JPG。已有处理好的 JPEG 就直接用，免得反复压缩
         if ("image/jpeg".equals(norm.mimeType())) {
             return norm.bytes();
         }
@@ -205,6 +216,7 @@ final class BrowserToolScreenshots {
         }
     }
 
+    // 要换后缀时先写好新图，再删浏览器生成的那份
     private static boolean writeNormalizedScreenshot(Path file, Path stored, ImageFiles.Normalization norm) {
         if (!norm.reencoded() && stored.equals(file)) return true;
         try {
@@ -229,6 +241,7 @@ final class BrowserToolScreenshots {
         }
     }
 
+    // JPEG 存不了透明度，先铺一层白底，免得原本透明的地方变黑
     private static BufferedImage flattenAlphaToRgb(BufferedImage decoded, boolean keepAlpha) {
         if (keepAlpha || !decoded.getColorModel().hasAlpha()) return decoded;
         BufferedImage target = new BufferedImage(decoded.getWidth(), decoded.getHeight(), BufferedImage.TYPE_INT_RGB);

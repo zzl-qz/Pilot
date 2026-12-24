@@ -13,7 +13,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * 浏览器批量操作（batch / turbo batch）步骤校验、外网与私网站点边界检查及断言子步骤构造工具
+ * 在浏览器执行第一步之前，先把整批操作的参数和要访问的站点检查一遍。
  */
 final class BrowserCommandBatch {
 
@@ -29,6 +29,7 @@ final class BrowserCommandBatch {
     private BrowserCommandBatch() {
     }
 
+    // 整批共用一次站点授权，不能在中间夹进另一个站点的操作
     static String batch(Map<String, Object> args, Map<String, Object> command, PathValidator paths,
             Predicate<String> allowPrivateLanHost) {
         Object rawSteps = args.get("steps");
@@ -41,7 +42,7 @@ final class BrowserCommandBatch {
         boolean hasTurboAction = false;
         List<Map<String, Object>> normalizedSteps = new ArrayList<>();
 
-        // 1. 逐条校验子步骤并锁定同源外网/私网主机边界
+        // 逐步核对网址，记住这批操作获准访问的主机
         for (int i = 0; i < list.size(); i++) {
             Map<String, Object> subCmd = new LinkedHashMap<>();
             String problem = validateBatchStep(i + 1, list.get(i), subCmd, paths, batchExternal, pinnedExternalHost,
@@ -63,7 +64,7 @@ final class BrowserCommandBatch {
             normalizedSteps.add(subCmd);
         }
 
-        // 2. 校验 turbo batch 步数上限并写入最终批次选项
+        // 整批都看过后才知道该用哪一个步数上限
         if (hasTurboAction && normalizedSteps.size() > BrowserCommand.MAX_TURBO_BATCH_STEPS) {
             return "含导航/表单/断言/观测的 turbo batch 最多包含 " + BrowserCommand.MAX_TURBO_BATCH_STEPS + " 步（当前 "
                     + normalizedSteps.size() + " 步）";
@@ -72,6 +73,7 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 只要有导航、断言等需要单独处理的步骤，就由 Java 逐步执行这一批
     static boolean isTurboBatchCommand(Map<String, Object> command) {
         if (command == null || !(command.get("steps") instanceof List<?> steps)) {
             return false;
@@ -117,6 +119,7 @@ final class BrowserCommandBatch {
         return List.copyOf(uploads);
     }
 
+    // 外网操作没给 expected_url 时，以第一步打开的站点为准，后面不能再换
     private static String nextBatchPinnedHost(String op, Map<String, Object> subCmd, boolean batchExternal,
             String currentPinned) {
         if ("navigate".equals(op) && batchExternal && currentPinned.isEmpty()) {
@@ -125,6 +128,7 @@ final class BrowserCommandBatch {
         return currentPinned;
     }
 
+    // 校验非外网批次里命中白名单的私有局域网导航，确保全批次不跨出同一台内网主机
     private static BatchLanBoundary checkBatchPrivateLanStep(int stepNo, String op, Map<String, Object> subCmd,
             boolean batchExternal, String approvedLanHost) {
         if (!"navigate".equals(op) || batchExternal || !Boolean.TRUE.equals(subCmd.get("approvedPrivateLan"))) {
@@ -141,6 +145,7 @@ final class BrowserCommandBatch {
         return new BatchLanBoundary(approvedLanHost, null);
     }
 
+    // 把检查过的步骤和整批共用的选项放在一起，浏览器不再读取原始步骤
     private static void finalizeBatchCommand(Map<String, Object> args, Map<String, Object> command,
             List<Map<String, Object>> normalizedSteps, boolean batchExternal, String approvedPrivateLanHost) {
         if (!batchExternal && !approvedPrivateLanHost.isEmpty()) {
@@ -157,9 +162,11 @@ final class BrowserCommandBatch {
         }
     }
 
+    // 检查单步时也要遵守整批的站点限制
     private static String validateBatchStep(int stepNumber, Object rawItem, Map<String, Object> subCmd,
             PathValidator paths, boolean batchExternal, String pinnedExternalHost,
             Predicate<String> allowPrivateLanHost) {
+        // 不能在某一步里偷偷加上 external=true，外网许可要在整批开始前申请
         Map<String, Object> stepArgs = BrowserCommandArgs.toStringKeyMap(rawItem);
         if (stepArgs == null) {
             return "batch 第 " + stepNumber + " 步必须是对象";
@@ -174,11 +181,14 @@ final class BrowserCommandBatch {
         if (Boolean.TRUE.equals(stepArgs.get("external"))) {
             return "batch 子步骤不允许单独设置 external";
         }
+
         subCmd.put("op", lower);
         String stepProblem = buildBatchStep(lower, stepArgs, subCmd, paths, batchExternal, allowPrivateLanHost);
         if (stepProblem != null) {
             return "batch 第 " + stepNumber + " 步参数错误：" + stepProblem;
         }
+
+        // 外网批次如果已经锁定了主机名，后续 navigate 不允许跳去别的站点
         if (!"navigate".equals(lower) || !batchExternal || pinnedExternalHost.isEmpty()) return null;
         String navHost = BrowserCommandUrls.hostOf(String.valueOf(subCmd.get("url")));
         if (!BrowserCommandUrls.sameBatchExternalHost(navHost, pinnedExternalHost)) {
@@ -187,6 +197,7 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 兼容子步骤用 action 或 op 字段声明动作名
     private static String batchSubAction(Map<String, Object> stepArgs) {
         String subAction = ToolSupport.stringArg(stepArgs, "action");
         if (subAction == null) {
@@ -195,8 +206,10 @@ final class BrowserCommandBatch {
         return subAction == null ? null : subAction.toLowerCase(Locale.ROOT);
     }
 
+    // 批量操作多了几种检查，点击、输入等仍和单独执行时用同一套参数规则
     private static String buildBatchStep(String lower, Map<String, Object> stepArgs, Map<String, Object> subCmd,
             PathValidator paths, boolean batchExternal, Predicate<String> allowPrivateLanHost) {
+        // 导航沿用整批的外网许可，后面的断言只在批量执行时才有
         if ("navigate".equals(lower)) {
             return BrowserCommandControl.navigateUrl(stepArgs, subCmd, true, batchExternal, allowPrivateLanHost);
         }
@@ -215,6 +228,8 @@ final class BrowserCommandBatch {
         if ("assert_no_errors".equals(lower)) {
             return assertNoErrors(stepArgs, subCmd);
         }
+
+        // 截图的另存路径要留给 Java 端检查，不能在整理参数时丢掉
         String problem = BrowserCommandControl.dispatch(lower, stepArgs, subCmd, paths, allowPrivateLanHost);
         if (problem == null && "screenshot".equals(lower)) {
             BrowserCommandArgs.copy(stepArgs, subCmd, "outputPath");
@@ -225,6 +240,7 @@ final class BrowserCommandBatch {
         return problem;
     }
 
+    // 既能等一段文字出现，也能用 absent 确认它已经消失
     private static String assertText(Map<String, Object> args, Map<String, Object> command) {
         String text = ToolSupport.stringArg(args, "text");
         if (text == null) {
@@ -238,11 +254,14 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 先找要检查的控件。预期内容填在 value 或 expected 都行，两者都传时以 value 为准
     private static String assertValue(Map<String, Object> args, Map<String, Object> command) {
         String targetProblem = BrowserCommandArgs.target(args, command);
         if (targetProblem != null) {
             return "assert_value " + targetProblem;
         }
+
+        // 勾选状态和数字也允许作为预期值，发给浏览器之前统一转成文字
         Object rawValue = args.containsKey("value") ? args.get("value") : args.get("expected");
         if (rawValue instanceof String s) {
             command.put("value", s);
@@ -259,6 +278,7 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 网址是否要完全相同由 exact 决定，允许只检查其中一段
     private static String assertUrl(Map<String, Object> args, Map<String, Object> command) {
         String url = ToolSupport.stringArg(args, "url");
         if (url == null) {
@@ -271,6 +291,7 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 可以查元素的状态，也可以用 count 检查恰好有几个，或用 minCount 检查至少有几个
     private static String assertSelector(Map<String, Object> args, Map<String, Object> command) {
         String selector = ToolSupport.stringArg(args, "selector");
         if (selector == null) return "assert_selector 需要非空 selector";
@@ -286,6 +307,7 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 校验 assert_selector 的元素可见/挂载状态枚举
     private static String copyAssertSelectorState(Map<String, Object> args, Map<String, Object> command) {
         String state = ToolSupport.stringArg(args, "state");
         if (state == null) return null;
@@ -297,6 +319,7 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 校验 assert_selector 的数量参数（0..10000）
     private static String copyAssertSelectorCount(Map<String, Object> args, Map<String, Object> command, String key) {
         if (args.get(key) == null) return null;
         Integer value = BrowserCommandArgs.intInRange(args.get(key), 0, 10_000);
@@ -305,6 +328,7 @@ final class BrowserCommandBatch {
         return null;
     }
 
+    // 页面异常、控制台报错和网络失败分别决定是否忽略，不能一次放过所有错误
     private static String assertNoErrors(Map<String, Object> args, Map<String, Object> command) {
         BrowserCommandArgs.copyFlag(args, command, "allowConsoleErrors");
         BrowserCommandArgs.copyFlag(args, command, "allowPageErrors");

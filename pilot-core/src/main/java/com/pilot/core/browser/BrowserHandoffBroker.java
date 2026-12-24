@@ -50,10 +50,10 @@ public class BrowserHandoffBroker {
     public record PendingHandoffEvent(EventKind eventKind, PendingHandoff handoff, String note) {
     }
 
-    private final Clock clock;
-    private final ConcurrentMap<String, Entry> waiting = new ConcurrentHashMap<>();
-    private final ListenerList<Consumer<PendingHandoffEvent>> listeners = new ListenerList<>();
-    private volatile Predicate<String> interactiveSessionCheck;
+    private final Clock clock; // 计算过期时间用的时钟（测试可注入假时钟）
+    private final ConcurrentMap<String, Entry> waiting = new ConcurrentHashMap<>(); // 按 browserSessionId 索引当前挂起的接管请求
+    private final ListenerList<Consumer<PendingHandoffEvent>> listeners = new ListenerList<>(); // 接管生命周期事件订阅者（前端推送用）
+    private volatile Predicate<String> interactiveSessionCheck; // 检测对话是否连着活跃前端面板
 
     public BrowserHandoffBroker() {
         this(Clock.systemUTC());
@@ -63,8 +63,11 @@ public class BrowserHandoffBroker {
         this.clock = Checks.isNotNull(clock, "clock 不能为空");
     }
 
+    // 登记一条待人工接管请求并返回等待 Future；同浏览器会话若已有旧请求会被新请求顶掉并取消
     public CompletableFuture<Resolution> request(PendingHandoff handoff, Duration timeout) {
         Checks.isTrue(handoff != null && !handoff.browserSessionId().isBlank(), "browserSessionId 不能为空");
+
+        // 补齐发起时间与过期截止时刻，规范化接管描述对象
         String key = handoff.browserSessionId();
         Instant requestedAt = handoff.requestedAt() != null ? handoff.requestedAt() : clock.instant();
         Instant expiresAt = handoff.expiresAt();
@@ -73,6 +76,8 @@ public class BrowserHandoffBroker {
         }
         PendingHandoff normalized = new PendingHandoff(handoff.handoffId(), handoff.sessionId(), key, handoff.agentId(),
                 handoff.kind(), handoff.reason(), handoff.url(), requestedAt, expiresAt);
+
+        // 新请求顶替旧请求。即便外面直接取消了等待，也得清理记录并通知面板
         CompletableFuture<Resolution> future = new CompletableFuture<>();
         Entry entry = new Entry(normalized, future);
         Entry previous = waiting.put(key, entry);
@@ -88,17 +93,22 @@ public class BrowserHandoffBroker {
         return future;
     }
 
+    // 用户点击“我已完成，交回智能体”时唤醒对应挂起调用
     public boolean resume(String sessionOrBrowserSessionId, String note) {
         return resolve(sessionOrBrowserSessionId, true, note);
     }
 
+    // 用户取消接管或前端中止时，以未完成状态唤醒挂起调用
     public boolean cancel(String sessionOrBrowserSessionId, String reason) {
         return resolve(sessionOrBrowserSessionId, false, reason);
     }
 
+    // 取消指定对话会话名下的全部挂起接管请求（如对话被用户停止或关闭时统一清场）
     public int cancelBySession(String sessionId, String reason) {
         String key = Copies.trimmed(sessionId);
         if (key.isEmpty()) return 0;
+
+        // 对快照逐条原子摘除，防止并发 resume/cancel 时重复广播事件
         int cancelled = 0;
         for (Entry entry : List.copyOf(waiting.values())) {
             PendingHandoff handoff = entry.getHandoff();
@@ -112,6 +122,7 @@ public class BrowserHandoffBroker {
         return cancelled;
     }
 
+    // 列出当前挂起的接管请求（按发起时间升序；sessionId 为空时返回全局列表）
     public List<PendingHandoff> pending(String sessionId) {
         String filter = Copies.trimmed(sessionId);
         return waiting.values().stream()
@@ -122,6 +133,7 @@ public class BrowserHandoffBroker {
                 .toList();
     }
 
+    // 按精确浏览器会话 ID 查询是否正在等待人工接管
     public Optional<PendingHandoff> pendingForBrowser(String browserSessionId) {
         String key = Copies.trimmed(browserSessionId);
         if (key.isEmpty()) {
@@ -158,11 +170,14 @@ public class BrowserHandoffBroker {
         return !key.isEmpty() && check.test(key);
     }
 
+    // 统一完成一条挂起接管：优先按 browserSessionId 精准命中，找不到再挑同一对话下最早那条
     private boolean resolve(String sessionOrBrowserSessionId, boolean completed, String note) {
         String target = Copies.trimmed(sessionOrBrowserSessionId);
         if (target.isEmpty()) {
             return false;
         }
+
+        // 先查直接键（browserSessionId），未命中则回退按对话 sessionId 找最早发起的等待项
         Entry entry = waiting.get(target);
         if (entry == null) {
             entry = waiting.values().stream()
@@ -170,6 +185,8 @@ public class BrowserHandoffBroker {
                     .min(Comparator.comparing(item -> item.getHandoff().requestedAt()))
                     .orElse(null);
         }
+
+        // 用原子 remove(k, v) 抢到所有权后再完成 Future 并广播事件，保证只通知一次
         if (entry == null || !waiting.remove(entry.getHandoff().browserSessionId(), entry)) {
             return false;
         }
