@@ -36,14 +36,16 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * 子代理运行态容器：封装同轮配额（{@link RunSession}）、在途子代理状态（{@link LiveAgent}）
- * 以及等待/中止/并发槽位同步原语，与 {@link SubagentService} 的业务编排解耦。
+ * 以及等待、中止与并发槽位同步原语，与 {@link SubagentService} 的业务编排解耦。
  */
 @Slf4j
 final class SubagentLiveState {
+
     private SubagentLiveState() {
     }
 
-    static final class SlotCancelledException extends Exception {}
+    static class SlotCancelledException extends Exception {
+    }
 
     record ExecutionPlan(String agentId, String childSessionId, String displayName, String role, AgentProfile profile,
         String mode, String isolation, Path worktreePath, String worktreeBranch, String task, boolean resuming,
@@ -54,12 +56,12 @@ final class SubagentLiveState {
     record SubagentOutcome(String status, List<String> changedFiles, List<String> checks, ToolResult toolResult) {
     }
 
-    static final class RunSession {
-        final AtomicInteger runSpawns = new AtomicInteger();
-        final AtomicInteger runRequests = new AtomicInteger();
-        final ConcurrentMap<String, String> reviewedRevisions = new ConcurrentHashMap<>();
-        final ConcurrentMap<Integer, Semaphore> depthParallelSlots = new ConcurrentHashMap<>();
-        final Object eventsLock = new Object();
+    static class RunSession {
+        final AtomicInteger runSpawns = new AtomicInteger(); // 同轮已派生子代理总数
+        final AtomicInteger runRequests = new AtomicInteger(); // 同轮累计模型请求计数
+        final ConcurrentMap<String, String> reviewedRevisions = new ConcurrentHashMap<>(); // 已审阅 worktree 修订版
+        final ConcurrentMap<Integer, Semaphore> depthParallelSlots = new ConcurrentHashMap<>(); // 按嵌套深度隔离的并发槽位
+        final Object eventsLock = new Object(); // 父事件流串行写入锁
 
         Semaphore slotsForDepth(int depth) {
             return depthParallelSlots.computeIfAbsent(Math.max(0, depth),
@@ -67,29 +69,27 @@ final class SubagentLiveState {
         }
     }
 
-    static final class LiveAgent {
-        final String agentId;
-        final String parentSessionId;
-        final String rootSessionId;
-        final String parentRunId;
-        final String childSessionId;
-        final String displayName;
-        final AtomicBoolean cancelled = new AtomicBoolean();
-        /** 确保每个子代理执行周期最多触发一次 SubagentStop 钩子。 */
-        final AtomicBoolean stopHookFired = new AtomicBoolean();
-        final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>();
-        /** 纠偏入队与循环收口共用这把锁，保证「投递成功」的纠偏一定会被本轮 poll 到。 */
-        private final Object steeringLock = new Object();
-        private boolean acceptingSteering = true;
-        final CompletableFuture<SubagentOutcome> completion = new CompletableFuture<>();
-        private final Object pendingLock = new Object();
-        private final Map<String, PendingSubagentApproval> pendingApprovals = new LinkedHashMap<>();
-        final ConcurrentMap<String, CompletableFuture<Boolean>> pendingFutures = new ConcurrentHashMap<>();
-        volatile ApprovalBroker approvalBroker;
-        volatile boolean forwardApprovals;
-        volatile String currentStep = "启动中";
-        private volatile List<Message> latestMessages = List.of();
-        volatile Thread workerThread;
+    static class LiveAgent {
+        final String agentId; // 子代理主键
+        final String parentSessionId; // 直接父会话主键
+        final String rootSessionId; // 顶层根会话主键
+        final String parentRunId; // 所属父运行主键
+        final String childSessionId; // 子代理独立对话主键
+        final String displayName; // 展示名称
+        final AtomicBoolean cancelled = new AtomicBoolean(); // 取消标记
+        final AtomicBoolean stopHookFired = new AtomicBoolean(); // 保证 SubagentStop 钩子最多触发一次
+        final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>(); // 实时纠偏队列
+        private final Object steeringLock = new Object(); // 纠偏入队与循环收口共用锁，防投递遗漏
+        private boolean acceptingSteering = true; // 当前是否仍接受实时纠偏
+        final CompletableFuture<SubagentOutcome> completion = new CompletableFuture<>(); // 执行完成句柄
+        private final Object pendingLock = new Object(); // 待审批映射互斥锁
+        private final Map<String, PendingSubagentApproval> pendingApprovals = new LinkedHashMap<>(); // 待审批有序表
+        final ConcurrentMap<String, CompletableFuture<Boolean>> pendingFutures = new ConcurrentHashMap<>(); // 本地兜底审批 Future
+        volatile ApprovalBroker approvalBroker; // 关联审批代理
+        volatile boolean forwardApprovals; // 是否将审批转发至父会话
+        volatile String currentStep = "启动中"; // 当前执行阶段摘要
+        private volatile List<Message> latestMessages = List.of(); // 最新子会话消息快照
+        volatile Thread workerThread; // 当前执行工作线程
 
         LiveAgent(String agentId, String parentSessionId, String rootSessionId, String parentRunId,
             String childSessionId, String displayName) {
@@ -214,7 +214,7 @@ final class SubagentLiveState {
             clearPendingApprovals("子代理已中止");
             Thread thread = workerThread;
             if (thread != null) {
-                // 阻塞在模型 HTTP 流上的线程对 interrupt 不敏感，必须显式打断底层连接，否则取消要等到下一次读超时。
+                // 阻塞在模型 HTTP 流上的线程对 interrupt 不敏感，必须显式打断底层连接
                 BoundedHttp.abortThread(thread);
                 WireClient.abortThread(thread);
                 thread.interrupt();
@@ -222,8 +222,7 @@ final class SubagentLiveState {
         }
 
         /**
-         * 循环准备收口时调用：队列里还有没被 poll 到的纠偏就返回 false，让循环继续把它消费掉；
-         * 只有确认队列为空才停止接收，此后 {@link #offerSteering} 一律返回 false，调用方改走恢复分支。
+         * 循环准备收口时调用：队列仍有未消费纠偏时返回 false 以继续消化，仅队列为空时才关闭接收。
          */
         boolean claimCompletion() {
             synchronized (steeringLock) {
@@ -235,7 +234,7 @@ final class SubagentLiveState {
             }
         }
 
-        /** 原子投递实时纠偏；返回 false 表示本轮循环已收口，调用方必须改走持久化恢复分支。 */
+        /** 原子投递实时纠偏；返回 false 表示本轮循环已收口，调用方需改走持久化恢复分支。 */
         boolean offerSteering(Message message) {
             synchronized (steeringLock) {
                 if (!acceptingSteering) {
@@ -246,7 +245,7 @@ final class SubagentLiveState {
             }
         }
 
-        /** 循环被步数/预算上限强制停下时取出没被 poll 到的纠偏，交给子会话持久化，下一次续跑必然读到。 */
+        /** 循环受限停下时排空未消费纠偏，交给子会话持久化以供下次续跑读取。 */
         List<Message> drainSteering() {
             synchronized (steeringLock) {
                 acceptingSteering = false;
@@ -285,7 +284,7 @@ final class SubagentLiveState {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception waitError) {
-            // 超时或子 Agent 以异常收尾时结果由调用方统一汇总，这里只做有界等待。
+            // 超时或子代理异常收尾时由调用方统一汇总，此处仅做有界等待
             log.debug("有界等待子代理 {} 收尾结束：{}", live.agentId, waitError.getMessage());
         }
     }

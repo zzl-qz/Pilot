@@ -21,51 +21,45 @@ import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.RealPaths;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunRegistry;
 
-import lombok.extern.slf4j.Slf4j;
-
 /**
- * 工作区聚合查询：一次拿到「这个工作区里所有会话在干什么」。
- *
- * <p>只读：不返回 diff 正文、不写文件，也不替各会话决定谁该退让。
- * 会话是否属于同一工作区不再逐个比较路径，而由 {@link ProjectCoordinationScope} 统一判定：
- * 项目绑定的全部文件夹都参与会话发现。
+ * 工作区聚合查询服务：只读返回同一协调范围内的全部会话、活跃命令、目录锁与独立 Git worktree 状态。
  */
-@Slf4j
 @Service
 public class WorkspaceOverviewService {
-    private final SessionRepository sessions;
-    private final RunRegistry runs;
-    private final CommandTaskManager commands;
-    private final CoordinationScopeResolver scopes;
-    private GitWorktrees worktrees;
+
+    private final SessionRepository sessions; // 会话仓储
+    private final RunRegistry runs; // 运行与目录锁注册表
+    private final CommandTaskManager commands; // 后台命令任务管理器
+    private final CoordinationScopeResolver scopes; // 项目与多目录协调范围解析器
+    private GitWorktrees worktrees; // 可选 Git worktree 列表查询服务
+
+    public WorkspaceOverviewService(SessionRepository sessions, RunRegistry runs, CommandTaskManager commands,
+        ProjectRepository projects) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.runs = Checks.isNotNull(runs, "runs 不能为空");
+        this.commands = Checks.isNotNull(commands, "commands 不能为空");
+        this.scopes = new CoordinationScopeResolver(projects);
+    }
 
     @Autowired(required = false)
     public void setWorktrees(GitWorktrees worktrees) {
         this.worktrees = worktrees;
     }
 
-    public WorkspaceOverviewService(SessionRepository sessions, RunRegistry runs, CommandTaskManager commands,
-        ProjectRepository projects) {
-        this.sessions = sessions;
-        this.runs = runs;
-        this.commands = commands;
-        this.scopes = new CoordinationScopeResolver(projects);
-    }
-
     /**
-     * 汇总某个工作区里所有会话的当前状态。
-     *
-     * <p>入口目录可能是项目里的任何一个文件夹：取会话或项目解析出的完整协调范围，
-     * 因此「主目录不同、但共享同一附加目录」的会话也会一起返回。
+     * 汇总指定工作区协调范围内的全部会话、活跃锁与 worktree 视图。
      *
      * @throws IllegalArgumentException 工作区不存在或不是目录
      */
     public Overview overview(String workspace) {
-        Path root = new PathValidator(Path.of(workspace)).root();
+        String rawWorkspace = Checks.isNotNull(workspace, "工作区路径不能为空");
+        Path root = new PathValidator(Path.of(rawWorkspace)).root();
         String key = root.toString();
+
         List<Session> all = sessions.list().stream().sorted(Comparator.comparing(Session::id)).toList();
         ProjectCoordinationScope scope = scopes.scopeForWorkspace(key, all);
         Map<String, Session> sessionById = new LinkedHashMap<>();
@@ -76,6 +70,8 @@ public class WorkspaceOverviewService {
                 sessionByPath.putIfAbsent(RealPaths.realOrAbsolute(session.workspace()), session);
             }
         }
+
+        // 扫描协调范围内的独立 Git worktree，并将其目录一并纳入目录锁重叠检查范围
         List<GitWorktrees.Entry> listedWorktrees = worktrees == null ? List.of() : worktrees.list(scope.directories());
         Map<String, GitWorktrees.Entry> worktreeByPath = new LinkedHashMap<>();
         List<Path> lockScopeDirs = new ArrayList<>(scope.directories());
@@ -83,6 +79,7 @@ public class WorkspaceOverviewService {
             worktreeByPath.put(RealPaths.realOrAbsolute(entry.path()), entry);
             lockScopeDirs.add(Path.of(entry.path()));
         }
+
         Map<String, List<CommandView>> running = runningCommands(scope);
         List<SessionView> views = new ArrayList<>();
         for (Session session : all) {
@@ -93,6 +90,7 @@ public class WorkspaceOverviewService {
                 views.add(view(session, running.getOrDefault(session.id(), List.of()), worktreeEntry));
             }
         }
+
         List<WorkspaceLockView> activeLocks = activeLocks(lockScopeDirs, sessionById);
         List<WorktreeView> worktreeViews = listedWorktrees.stream().map(entry -> {
             Session owner = sessionByPath.get(RealPaths.realOrAbsolute(entry.path()));
@@ -128,7 +126,6 @@ public class WorkspaceOverviewService {
             worktreeEntry == null ? "" : worktreeEntry.worktreeBranch());
     }
 
-    /** 范围里每个目录上跑着的命令；同一任务只记一次。 */
     private Map<String, List<CommandView>> runningCommands(ProjectCoordinationScope scope) {
         Map<String, List<CommandView>> bySession = new LinkedHashMap<>();
         Set<String> seen = new LinkedHashSet<>();

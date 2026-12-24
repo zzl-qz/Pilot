@@ -17,20 +17,22 @@ import com.pilot.core.verify.E2eAcceptanceSpec;
 import com.pilot.core.verify.E2eSpecRunner;
 import com.pilot.core.workspace.PathValidator;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * 子代理 E2E 运行时桥接：由父运行装配层注入受管服务引擎与 {@link E2eSpecRunner} 工厂，
- * 既避免 {@code multi} 包反向依赖 {@code agent} 包，又为独立单测提供遵循相同安全边界的受限兜底执行器。
+ * 避免 {@code multi} 包反向依赖 {@code agent} 包，同时为单测提供同安全边界的受限兜底执行器。
  */
 @Slf4j
 public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory runnerFactory) {
-    public static final SubagentE2eSupport NONE = new SubagentE2eSupport(null, null);
 
-    private static final long FALLBACK_POLL_MS = 25L;
-    private static final int FALLBACK_LOG_TAIL_CHARS = 64 * 1024;
+    public static final SubagentE2eSupport NONE = new SubagentE2eSupport(null, null); // 空桥接实例（走受限兜底执行器）
 
-    /** 为单个子代理运行构造绑定其独立工作目录、会话与运行作用域的 {@link E2eSpecRunner}。 */
+    private static final long FALLBACK_POLL_MS = 25L; // 兜底命令状态轮询间隔（毫秒）
+    private static final int FALLBACK_LOG_TAIL_CHARS = 64 * 1024; // 兜底命令回传日志尾部最大字符数
+
+    /** 为单个子代理运行构造绑定独立工作目录、会话与运行作用域的 {@link E2eSpecRunner}。 */
     @FunctionalInterface
     public interface RunnerFactory {
         E2eSpecRunner create(String serviceSessionId, String subagentRunId, PathValidator paths,
@@ -39,10 +41,6 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
 
     /** 构造子代理 E2E 执行器时的参数封装。 */
     record RunnerRequest(String serviceSessionId, String subagentRunId, PathValidator paths,
-        BooleanSupplier sandboxEnabled, Supplier<SandboxMode> sandboxMode) {
-    }
-
-    private record FallbackCommandEnv(CommandTaskManager taskManager, String sessionId, PathValidator paths,
         BooleanSupplier sandboxEnabled, Supplier<SandboxMode> sandboxMode) {
     }
 
@@ -64,8 +62,7 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
     /**
      * 强制回收指定子代理运行拉起的全部受管本地服务。
      *
-     * <p>取消或中断路径进入 {@code finally} 时当前线程可能已置中断位，暂存清除后再恢复，
-     * 避免 {@link ServiceHarness#stopByRun} 等待进程退出时立刻被 {@code InterruptedException} 打断。
+     * <p>取消或中断路径进入 {@code finally} 时暂存并清除中断位，避免等待进程退出时立刻被中断，结束后再恢复。
      */
     static int stopManagedServices(ServiceHarness harness, String sessionId, String subagentRunId) {
         if (harness == null || sessionId == null || sessionId.isBlank() || subagentRunId == null
@@ -91,25 +88,25 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
 
     private static E2eSpecRunner.CommandExecutionResult runRestrictedCommand(FallbackCommandEnv env, Path workingDir,
         List<String> argv, Duration timeout) {
-        RunCommandTool.DirectArgvLaunch launch =
-            RunCommandTool.prepareDirectArgv(env.paths(), workingDir, argv, env.sandboxEnabled(), env.sandboxMode());
+        RunCommandTool.DirectArgvLaunch launch = RunCommandTool.prepareDirectArgv(env.getPaths(), workingDir, argv,
+            env.getSandboxEnabled(), env.getSandboxMode());
         if (launch.error() != null) {
             return new E2eSpecRunner.CommandExecutionResult(-1, "", "", false, launch.error());
         }
-        if (env.taskManager() == null) {
+        if (env.getTaskManager() == null) {
             return new E2eSpecRunner.CommandExecutionResult(-1, "", "", false, "命令任务管理器不可用");
         }
         long timeoutMs =
             Math.max(100L, timeout == null ? E2eAcceptanceSpec.DEFAULT_STEP_TIMEOUT_MS : timeout.toMillis());
         CommandTaskManager.Task started;
         try {
-            started = env.taskManager().start(env.sessionId(), launch.displayCommand(), launch.builder(), false,
+            started = env.getTaskManager().start(env.getSessionId(), launch.displayCommand(), launch.builder(), false,
                 timeoutMs, null, false, null);
         } catch (RuntimeException e) {
             return new E2eSpecRunner.CommandExecutionResult(-1, "", "", false,
                 "启动受限命令失败: " + SecretScrubber.scrub(String.valueOf(e.getMessage())));
         }
-        return waitForCompletion(env.taskManager(), env.sessionId(), started, timeoutMs);
+        return waitForCompletion(env.getTaskManager(), env.getSessionId(), started, timeoutMs);
     }
 
     private static E2eSpecRunner.CommandExecutionResult waitForCompletion(CommandTaskManager taskManager,
@@ -175,5 +172,23 @@ public record SubagentE2eSupport(ServiceHarness serviceHarness, RunnerFactory ru
     private static String tailLogs(CommandTaskManager taskManager, String sessionId, String taskId) {
         CommandTaskManager.LogChunk chunk = taskManager.tail(sessionId, taskId, FALLBACK_LOG_TAIL_CHARS, null);
         return chunk == null || chunk.text() == null ? "" : chunk.text();
+    }
+
+    @Getter
+    private static class FallbackCommandEnv {
+        private final CommandTaskManager taskManager; // 受限命令任务管理器
+        private final String sessionId; // 归属服务会话主键
+        private final PathValidator paths; // 子代理工作区路径校验器
+        private final BooleanSupplier sandboxEnabled; // 沙箱开启判定
+        private final Supplier<SandboxMode> sandboxMode; // 当前沙箱模式供给器
+
+        FallbackCommandEnv(CommandTaskManager taskManager, String sessionId, PathValidator paths,
+            BooleanSupplier sandboxEnabled, Supplier<SandboxMode> sandboxMode) {
+            this.taskManager = taskManager;
+            this.sessionId = sessionId;
+            this.paths = paths;
+            this.sandboxEnabled = sandboxEnabled;
+            this.sandboxMode = sandboxMode;
+        }
     }
 }

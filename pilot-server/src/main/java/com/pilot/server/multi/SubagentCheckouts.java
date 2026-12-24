@@ -4,28 +4,20 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
+import com.pilot.kit.util.Checks;
+
 /**
- * 一个父运行里的独立检出。最多 4 个；创建失败时不提供目录，调用方不得改父工作区。
+ * 父运行期独立检出配额管理：同轮最多持有 4 个独立检出，创建失败时不提供目录且不改动父工作区。
  */
-public final class SubagentCheckouts {
-    public static final int MAX_OPEN = 4;
+public class SubagentCheckouts {
 
-    public record Opened(Path path, String diff, String error) {
-        public boolean ok() {
-            return error == null || error.isBlank();
-        }
-    }
+    public static final int MAX_OPEN = 4; // 单父运行允许同时打开的最大独立检出数
 
-    @FunctionalInterface
-    public interface Opener {
-        Opened open(Path workspace);
-    }
-
-    private final Opener opener;
-    private final Deque<Path> open = new ArrayDeque<>();
+    private final Opener opener; // 底层独立检出创建器
+    private final Deque<Path> open = new ArrayDeque<>(); // 当前已分配且未释放的检出目录
 
     public SubagentCheckouts(Opener opener) {
-        this.opener = opener;
+        this.opener = Checks.isNotNull(opener, "opener 不能为空");
     }
 
     public synchronized Opened acquire(Path workspace) {
@@ -48,5 +40,16 @@ public final class SubagentCheckouts {
 
     public synchronized int openCount() {
         return open.size();
+    }
+
+    public record Opened(Path path, String diff, String error) {
+        public boolean ok() {
+            return error == null || error.isBlank();
+        }
+    }
+
+    @FunctionalInterface
+    public interface Opener {
+        Opened open(Path workspace);
     }
 }

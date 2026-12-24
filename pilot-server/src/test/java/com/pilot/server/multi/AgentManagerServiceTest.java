@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -340,6 +341,25 @@ class AgentManagerServiceTest {
         }
     }
 
+    @Test
+    void constructorsRejectNullRequiredDependenciesWithIllegalArgument() {
+        SessionRepository sessions = new InMemorySessionRepository();
+        InMemoryProjectRepository projects = new InMemoryProjectRepository();
+        RunRegistry runs = new RunRegistry();
+        InMemoryApprovalBroker approvals = new InMemoryApprovalBroker(Duration.ofMinutes(5));
+        QuestionBroker questions = new QuestionBroker();
+
+        assertThrows(IllegalArgumentException.class,
+            () -> new AgentManagerService(null, projects, runs, approvals, questions));
+        assertThrows(IllegalArgumentException.class,
+            () -> new AgentManagerService(sessions, null, runs, approvals, questions));
+        assertThrows(IllegalArgumentException.class,
+            () -> new AgentManagerController(null, JsonMapper.builder().build()));
+        assertThrows(IllegalArgumentException.class, () -> new SubagentController(null, mock(SubagentService.class)));
+        assertThrows(IllegalArgumentException.class, () -> new SubagentCheckouts(null));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceOverviewController(null));
+    }
+
     private AgentManagerService createService(SessionRepository sessions, InMemoryProjectRepository projects,
         RunRegistry runs, InMemoryApprovalBroker approvals, QuestionBroker questions) {
         activeService = new AgentManagerService(sessions, projects, runs, approvals, questions);
@@ -366,12 +386,12 @@ class AgentManagerServiceTest {
         }
 
         @Override
-        public java.time.ZoneId getZone() {
+        public ZoneId getZone() {
             return ZoneOffset.UTC;
         }
 
         @Override
-        public Clock withZone(java.time.ZoneId zone) {
+        public Clock withZone(ZoneId zone) {
             return this;
         }
 

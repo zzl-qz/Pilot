@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -45,27 +44,28 @@ import lombok.extern.slf4j.Slf4j;
 @RequestMapping("/api/agent-manager")
 @Slf4j
 public class AgentManagerController {
-    private static final int MAX_SUBSCRIBERS = 32;
-    private static final long SSE_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(30);
-    private static final long POLL_SECONDS = 3L;
-    private static final int HEARTBEAT_EVERY_TICKS = 5;
 
-    private final AgentManagerService manager;
-    private final ObjectMapper objectMapper;
-    private final ConcurrentHashMap<SseEmitter, Long> subscribers = new ConcurrentHashMap<>();
-    private final AtomicLong subscriberOrder = new AtomicLong();
-    private final AtomicLong eventIds = new AtomicLong();
-    private final AtomicInteger pollTicks = new AtomicInteger();
-    private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final ExecutorService delivery = Executors.newVirtualThreadPerTaskExecutor();
-    private final ScheduledExecutorService scheduler;
-    private final Runnable changeListener = () -> broadcastOverview(true);
-    private volatile String lastFingerprint = "";
+    private static final int MAX_SUBSCRIBERS = 32; // 最大并发 SSE 订阅连接数
+    private static final long SSE_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(30); // 单条 SSE 连接空闲超时
+    private static final long POLL_SECONDS = 3L; // 后台轮询变化推送周期（秒）
+    private static final int HEARTBEAT_EVERY_TICKS = 5; // 每隔若干次轮询发送一次保活心跳
+
+    private final AgentManagerService manager; // 跨工作区总览与就地操作服务
+    private final ObjectMapper objectMapper; // SSE 载荷 JSON 序列化器
+    private final ConcurrentHashMap<SseEmitter, Long> subscribers = new ConcurrentHashMap<>(); // 活跃 SSE 订阅及其注册序号
+    private final AtomicLong subscriberOrder = new AtomicLong(); // 订阅序号生成器（用于淘汰最老连接）
+    private final AtomicLong eventIds = new AtomicLong(); // SSE 事件单调递增编号
+    private final AtomicInteger pollTicks = new AtomicInteger(); // 轮询计数器
+    private final AtomicBoolean closed = new AtomicBoolean(false); // 控制器停机关闭标记
+    private final ExecutorService delivery = Executors.newVirtualThreadPerTaskExecutor(); // 异步 SSE 写事件执行器
+    private final ScheduledExecutorService scheduler; // 定时轮询与心跳调度线程
+    private final Runnable changeListener = () -> broadcastOverview(true); // 总览变更即时广播回调
+    private volatile String lastFingerprint = ""; // 最近一次广播快照的去重指纹
 
     @Autowired
     public AgentManagerController(AgentManagerService manager, ObjectMapper objectMapper) {
-        this.manager = Objects.requireNonNull(manager, "manager must not be null");
-        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        this.manager = Checks.isNotNull(manager, "manager 不能为空");
+        this.objectMapper = Checks.isNotNull(objectMapper, "objectMapper 不能为空");
         this.manager.addChangeListener(changeListener);
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "pilot-agent-manager-sse");
@@ -89,6 +89,7 @@ public class AgentManagerController {
             completeQuietly(emitter);
             return emitter;
         }
+        // 超出并发订阅上限时淘汰最早建立的连接
         while (subscribers.size() >= MAX_SUBSCRIBERS) {
             SseEmitter oldest =
                 subscribers.entrySet().stream().min(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
@@ -138,14 +139,6 @@ public class AgentManagerController {
         return result;
     }
 
-    private static <T> T runValidated(Supplier<T> action) {
-        try {
-            return action.get();
-        } catch (IllegalArgumentException error) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error.getMessage());
-        }
-    }
-
     @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdown() {
@@ -156,6 +149,14 @@ public class AgentManagerController {
         scheduler.shutdownNow();
         List.copyOf(subscribers.keySet()).forEach(this::removeAndComplete);
         delivery.shutdownNow();
+    }
+
+    private static <T> T runValidated(Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (IllegalArgumentException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error.getMessage());
+        }
     }
 
     private void pollTick() {

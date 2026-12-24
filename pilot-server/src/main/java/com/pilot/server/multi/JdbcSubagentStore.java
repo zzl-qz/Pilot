@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -23,80 +24,13 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 单会话子代理的持久化元数据存储（表 {@code subagents}）。
+ * 单会话子代理持久化元数据存储（表 {@code subagents}）。
  *
- * <p>每个子代理都绑定一条真实的 {@code child_session_id}（对话消息保存在既有 {@code conversations} 表中），
- * 本表仅记录子代理元数据、角色、隔离 Worktree 路径/分支与运行态，重启后可完整恢复列表并继续跨轮对话。
- * 无 SQLite 存储时自动退回进程内存映射，方便单测。
+ * <p>每个子代理绑定独立 {@code child_session_id}，对话消息保存在既有 {@code conversations} 表中；
+ * 本表记录角色、隔离 Worktree 路径/分支与运行态，无 SQLite 存储时退回进程内存映射。
  */
 @Component
-public final class JdbcSubagentStore {
-
-    public record SubagentRecord(String agentId, String parentSessionId, String childSessionId, String parentRunId,
-        String name, String role, String mode, String isolation, String workspace, String worktreePath,
-        String worktreeBranch, String task, String status, String stopReason, String summary, List<String> changedFiles,
-        List<String> checks, boolean background, String createdAt, String updatedAt, String finishedAt,
-        List<String> ownedPaths) {
-        public SubagentRecord {
-            agentId = text(agentId);
-            parentSessionId = text(parentSessionId);
-            childSessionId = text(childSessionId);
-            parentRunId = text(parentRunId);
-            name = text(name);
-            role = text(role);
-            mode = text(mode);
-            isolation = text(isolation);
-            workspace = text(workspace);
-            worktreePath = text(worktreePath);
-            worktreeBranch = text(worktreeBranch);
-            task = Copies.text(task);
-            status = text(status);
-            stopReason = text(stopReason);
-            summary = Copies.text(summary);
-            changedFiles = Copies.list(changedFiles);
-            checks = Copies.list(checks);
-            createdAt = text(createdAt);
-            updatedAt = text(updatedAt);
-            finishedAt = finishedAt == null || finishedAt.isBlank() ? null : finishedAt.strip();
-            ownedPaths = Copies.list(ownedPaths);
-        }
-
-        public SubagentRecord(String agentId, String parentSessionId, String childSessionId, String parentRunId,
-            String name, String role, String mode, String isolation, String workspace, String worktreePath,
-            String worktreeBranch, String task, String status, String stopReason, String summary,
-            List<String> changedFiles, List<String> checks, boolean background, String createdAt, String updatedAt,
-            String finishedAt) {
-            this(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode, isolation, workspace,
-                worktreePath, worktreeBranch, task, status, stopReason, summary, changedFiles, checks, background,
-                createdAt, updatedAt, finishedAt, List.of());
-        }
-
-        public SubagentRecord withRunning(String nextRunId, String nextTask, String nextWorkspace,
-            String nextWorktreePath, String nextWorktreeBranch, boolean nextBackground) {
-            String now = SqliteStore.canonicalInstant(Instant.now());
-            return new SubagentRecord(agentId, parentSessionId, childSessionId, nextRunId, name, role, mode, isolation,
-                nextWorkspace, nextWorktreePath, nextWorktreeBranch, nextTask, "running", "", summary, changedFiles,
-                checks, nextBackground, createdAt, now, null, ownedPaths);
-        }
-
-        public SubagentRecord withFinished(String nextStatus, String nextStopReason, String nextSummary,
-            List<String> nextChangedFiles, List<String> nextChecks, String nextWorkspace, String nextWorktreePath,
-            String nextWorktreeBranch) {
-            String now = SqliteStore.canonicalInstant(Instant.now());
-            return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
-                isolation, nextWorkspace, nextWorktreePath, nextWorktreeBranch, task, nextStatus, nextStopReason,
-                nextSummary, nextChangedFiles, nextChecks, background, createdAt, now, now, ownedPaths);
-        }
-
-        public SubagentRecord withWorktreeCleared(String nextWorkspace, String note) {
-            String now = SqliteStore.canonicalInstant(Instant.now());
-            String nextSummary =
-                note == null || note.isBlank() ? summary : (summary.isBlank() ? note : summary + "\n\n" + note);
-            return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
-                isolation, nextWorkspace, "", "", task, status, stopReason, nextSummary, changedFiles, checks,
-                background, createdAt, now, finishedAt, ownedPaths);
-        }
-    }
+public class JdbcSubagentStore {
 
     private static final String[] SCHEMA = {"""
         CREATE TABLE IF NOT EXISTS subagents (
@@ -122,15 +56,14 @@ public final class JdbcSubagentStore {
             updated_at TEXT NOT NULL,
             finished_at TEXT,
             owned_paths TEXT NOT NULL DEFAULT '[]'
-        )""", "CREATE INDEX IF NOT EXISTS idx_subagents_parent ON subagents(parent_session_id, created_at)"};
+        )""", "CREATE INDEX IF NOT EXISTS idx_subagents_parent ON subagents(parent_session_id, created_at)"}; // 建表与索引 DDL
+    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {}; // 字符串列表反序列化类型标记
 
-    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+    private final SqliteStore store; // 可选 SQLite 存储，空时回落至内存映射
+    private final ObjectMapper mapper; // 列表字段 JSON 编解码器
+    private final ConcurrentMap<String, SubagentRecord> memory = new ConcurrentHashMap<>(); // 无库模式进程内存表
 
-    private final SqliteStore store;
-    private final ObjectMapper mapper;
-    private final ConcurrentMap<String, SubagentRecord> memory = new ConcurrentHashMap<>();
-
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public JdbcSubagentStore(ObjectProvider<SqliteStore> store, ObjectMapper mapper) {
         this(store == null ? null : store.getIfAvailable(), mapper);
     }
@@ -297,7 +230,69 @@ public final class JdbcSubagentStore {
         }
     }
 
-    private static String text(String value) {
-        return value == null ? "" : value.strip();
+    public record SubagentRecord(String agentId, String parentSessionId, String childSessionId, String parentRunId,
+        String name, String role, String mode, String isolation, String workspace, String worktreePath,
+        String worktreeBranch, String task, String status, String stopReason, String summary, List<String> changedFiles,
+        List<String> checks, boolean background, String createdAt, String updatedAt, String finishedAt,
+        List<String> ownedPaths) {
+        public SubagentRecord {
+            agentId = Copies.trimmed(agentId);
+            parentSessionId = Copies.trimmed(parentSessionId);
+            childSessionId = Copies.trimmed(childSessionId);
+            parentRunId = Copies.trimmed(parentRunId);
+            name = Copies.trimmed(name);
+            role = Copies.trimmed(role);
+            mode = Copies.trimmed(mode);
+            isolation = Copies.trimmed(isolation);
+            workspace = Copies.trimmed(workspace);
+            worktreePath = Copies.trimmed(worktreePath);
+            worktreeBranch = Copies.trimmed(worktreeBranch);
+            task = Copies.text(task);
+            status = Copies.trimmed(status);
+            stopReason = Copies.trimmed(stopReason);
+            summary = Copies.text(summary);
+            changedFiles = Copies.list(changedFiles);
+            checks = Copies.list(checks);
+            createdAt = Copies.trimmed(createdAt);
+            updatedAt = Copies.trimmed(updatedAt);
+            finishedAt = finishedAt == null || finishedAt.isBlank() ? null : finishedAt.strip();
+            ownedPaths = Copies.list(ownedPaths);
+        }
+
+        public SubagentRecord(String agentId, String parentSessionId, String childSessionId, String parentRunId,
+            String name, String role, String mode, String isolation, String workspace, String worktreePath,
+            String worktreeBranch, String task, String status, String stopReason, String summary,
+            List<String> changedFiles, List<String> checks, boolean background, String createdAt, String updatedAt,
+            String finishedAt) {
+            this(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode, isolation, workspace,
+                worktreePath, worktreeBranch, task, status, stopReason, summary, changedFiles, checks, background,
+                createdAt, updatedAt, finishedAt, List.of());
+        }
+
+        public SubagentRecord withRunning(String nextRunId, String nextTask, String nextWorkspace,
+            String nextWorktreePath, String nextWorktreeBranch, boolean nextBackground) {
+            String now = SqliteStore.canonicalInstant(Instant.now());
+            return new SubagentRecord(agentId, parentSessionId, childSessionId, nextRunId, name, role, mode, isolation,
+                nextWorkspace, nextWorktreePath, nextWorktreeBranch, nextTask, "running", "", summary, changedFiles,
+                checks, nextBackground, createdAt, now, null, ownedPaths);
+        }
+
+        public SubagentRecord withFinished(String nextStatus, String nextStopReason, String nextSummary,
+            List<String> nextChangedFiles, List<String> nextChecks, String nextWorkspace, String nextWorktreePath,
+            String nextWorktreeBranch) {
+            String now = SqliteStore.canonicalInstant(Instant.now());
+            return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
+                isolation, nextWorkspace, nextWorktreePath, nextWorktreeBranch, task, nextStatus, nextStopReason,
+                nextSummary, nextChangedFiles, nextChecks, background, createdAt, now, now, ownedPaths);
+        }
+
+        public SubagentRecord withWorktreeCleared(String nextWorkspace, String note) {
+            String now = SqliteStore.canonicalInstant(Instant.now());
+            String nextSummary =
+                note == null || note.isBlank() ? summary : (summary.isBlank() ? note : summary + "\n\n" + note);
+            return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
+                isolation, nextWorkspace, "", "", task, status, stopReason, nextSummary, changedFiles, checks,
+                background, createdAt, now, finishedAt, ownedPaths);
+        }
     }
 }
