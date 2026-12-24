@@ -31,6 +31,7 @@ import com.pilot.core.model.ModelClient;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.multi.swarm.SwarmBoardService;
 import com.pilot.core.permission.PermissionGate;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.ToolRegistry;
@@ -56,11 +57,11 @@ public class SubagentService {
 
     public static final int MAX_SUBAGENT_DEPTH = 3; // 子 Agent 允许的最大嵌套派生深度（主 Agent 为第 0 层）
     static final String READ_ISOLATION_PROMPT =
-        "[子代理隔离] 你是只读探索子代理。只完成派发的子任务，把精炼结论与精确文件行号证据交回父代理。不能改文件，不能创建 Goal，不能再派生子代理。";
+        PromptLibrary.standard().render("subagent/isolation-read", Map.of()).strip();
     static final String VERIFY_ISOLATION_PROMPT =
-        "[子代理隔离] 你是只读验证子代理。只读取代码并运行白名单内的构建、测试与诊断命令，如实汇报命令、退出码与关键输出。绝不修改业务源码，不能创建 Goal，不能再派生子代理。";
+        PromptLibrary.standard().render("subagent/isolation-verify", Map.of()).strip();
     static final String WRITE_ISOLATION_PROMPT =
-        "[子代理隔离] 你是可写实现子代理。严格围绕派发目标修改代码并在当前目录运行必要的编译/测试验证，把改动摘要、文件清单与验证结果交回父代理。不能创建 Goal，不能再派生子代理，不要执行 git push。";
+        PromptLibrary.standard().render("subagent/isolation-write", Map.of()).strip();
 
     private final ConcurrentMap<String, LiveAgent> liveAgents = new ConcurrentHashMap<>(); // 当前在途子代理注册表（与 registry 共享以兼容运行态观测）
     private final SubagentServiceRegistry registry; // 在途状态、并发槽位、取消信号与共享写锁注册表

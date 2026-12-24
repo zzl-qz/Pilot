@@ -26,6 +26,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.permission.PermissionGate;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
@@ -68,6 +69,7 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
         Pattern.compile("(?is)<!doctype\\s+html[^>]*>[\\s\\S]*|<html\\b[^>]*>[\\s\\S]*?</html>");
     private static final Pattern RAW_DATA_IMAGE =
         Pattern.compile("data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\r\\n]{64,}");
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准提示词模板库
 
     public record Budget(int maxSteps, int maxSpawnsPerRun, int maxConcurrent) {
         public static final Budget DEFAULT =
@@ -226,24 +228,23 @@ public class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubag
     /** 首次打开和回到旧页面需要不同的操作提示。 */
     static String buildPrompt(String task, String url, String background, boolean external, String purpose,
         boolean resuming) {
-        StringBuilder sb = new StringBuilder();
         // 续跑时页面可能已被用户改过，先看当前状态，别照旧截图接着点。
-        if (resuming) {
-            sb.append("继续同一浏览器子代理任务（保留原页面与登录状态；先 observe 视觉确认当前状态再按需继续）。\n");
-        }
-        sb.append("任务目标：").append(task);
+        String resumePrefix = resuming
+            ? "继续同一浏览器子代理任务（保留原页面与登录状态；先 observe 视觉确认当前状态再按需继续）。\n" : "";
+        StringBuilder details = new StringBuilder();
         if (background != null && !background.isBlank()) {
-            sb.append("\n必要背景：").append(background.strip());
+            details.append("\n必要背景：").append(background.strip());
         }
         // 有明确起始地址才建议导航，没指定地址时不强迫刷新已有页面。
         if (!url.isBlank()) {
-            sb.append("\n起始地址：").append(url).append(external ? "（external=true）" : "")
+            details.append("\n起始地址：").append(url).append(external ? "（external=true）" : "")
                 .append("\n建议首步直接调用 browser(action=\"navigate\", url=..., observeAfter=true) 一次拿到带元素编号角标的视口截图与交互清单。");
         }
         if (!purpose.isBlank()) {
-            sb.append("\n目的说明：").append(purpose);
+            details.append("\n目的说明：").append(purpose);
         }
-        return sb.toString();
+        return PROMPTS.render("subagent/browser-task",
+            Map.of("resumePrefix", resumePrefix, "task", task, "details", details.toString())).strip();
     }
 
     /** 先确认要开新浏览器还是沿用已有页面，再准备交给子代理的背景和标识。 */

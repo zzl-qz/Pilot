@@ -63,8 +63,7 @@ final class GoalExecutionReviewPrompts {
         // 如果刚恢复过可用版本，得让模型知道现在看到的文件已经变了。
         contract.putAll(checkpoints.continuationMetadata(activeRollbackNotice));
         if (includeAntiRevert) {
-            contract.put("anti_revert_directive",
-                "【防撤销重来指令】检测到此前改动被撤销/回退。请保留有效改动并逐点增量修正具体报错（编译、Checkstyle/lint、单测），严禁再次使用 git checkout -- / git restore 清空工作区重来。");
+            contract.put("anti_revert_directive", prompts.render("goal/anti-revert-directive", Map.of()).strip());
         }
         String rendered =
             prompts.render("goal/continue", Map.of("contractJson", mapper.writeValueAsString(contract))).strip();

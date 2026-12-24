@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Copies;
 
@@ -30,6 +31,7 @@ class GreenCheckpointManager {
     static final int MAX_ROLLBACKS_PER_CHECKPOINT = 1; // 同一个全绿检查点最多允许回滚一次
     private static final int MAX_CHECKPOINTS = 16; // 保留的全绿检查点窗口上限
     private static final int MAX_FAILED_APPROACHES = 16; // 保留的失败路径记录上限
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准提示词模板库
 
     /** 捕获当前工作区快照句柄的回调接口（默认安全空实现）。 */
     @FunctionalInterface
@@ -259,15 +261,15 @@ class GreenCheckpointManager {
     synchronized String rollbackPromptNotice(RollbackOutcome currentRollback) {
         if (currentRollback == null || !currentRollback.rolledBack() || currentRollback.target() == null) return "";
         GreenCheckpoint target = currentRollback.target();
-        StringBuilder sb = new StringBuilder();
-        sb.append("【Green Checkpoint 自动回滚与换路指令】\n");
-        sb.append("已自动回退到上次全绿检查点 ").append(target.id()).append("（版本 ").append(shortVersion(target.sourceVersion()));
-        if (!target.snapshotHandle().isEmpty()) sb.append("，快照句柄 ").append(target.snapshotHandle());
-        sb.append("，已通过检查：").append(String.join("；", target.passedChecks())).append("；本 Goal 已用回滚 ")
-            .append(totalRollbacks).append('/').append(maxRollbacksPerGoal).append(" 次）。\n");
-        sb.append("必须换用不同方案，禁止重复旧补丁。\n");
-        appendFailedApproaches(sb);
-        return sb.toString().strip();
+        String snapshotSuffix = target.snapshotHandle().isEmpty() ? "" : "，快照句柄 " + target.snapshotHandle();
+        return PROMPTS.render("goal/green-rollback-notice", Map.of(
+            "checkpointId", target.id(),
+            "sourceVersion", shortVersion(target.sourceVersion()),
+            "snapshotSuffix", snapshotSuffix,
+            "passedChecks", String.join("；", target.passedChecks()),
+            "totalRollbacks", Integer.toString(totalRollbacks),
+            "maxRollbacks", Integer.toString(maxRollbacksPerGoal),
+            "failedApproaches", formatFailedApproaches())).strip();
     }
 
     /** 停机诊断摘要：在 NO_PROGRESS 时清晰列出绿点、回滚消耗和失败路径。 */
@@ -310,15 +312,17 @@ class GreenCheckpointManager {
         }).toList());
     }
 
-    private void appendFailedApproaches(StringBuilder sb) {
-        if (failedApproaches.isEmpty()) return;
-        sb.append("已失败路径清单：\n");
+    /** 把已验证失败的尝试按条整理成清单，供回滚提示模板嵌入。 */
+    private String formatFailedApproaches() {
+        if (failedApproaches.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("已失败路径清单：\n");
         for (FailedApproach approach : failedApproaches) {
             sb.append("- [").append(shortVersion(approach.sourceVersion())).append("] ")
                 .append(approach.errorSignature().isEmpty() ? "未命名错误" : approach.errorSignature());
             if (!approach.summary().isEmpty()) sb.append("：").append(approach.summary());
             sb.append('\n');
         }
+        return sb.toString().strip();
     }
 
     private int findIndexByVersion(String version) {

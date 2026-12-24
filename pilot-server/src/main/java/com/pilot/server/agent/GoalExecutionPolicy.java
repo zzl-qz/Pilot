@@ -362,8 +362,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
     /** 一次只给最紧要的提醒，先补调研，再处理反复撤销和无效调查。 */
     private String taskGuidance(TaskControlService.Execution state) {
         if (store.needsResearch()) {
-            return "本任务必须先参考开源产品。先用 web_search 查找相关仓库，再用 web_fetch 阅读源码或文档，"
-                + "然后调用 record_research 记录实际阅读的仓库链接、复用决定、许可证与不复用的原因。调研完成前不能修改文件、运行命令或派发子代理。";
+            return prompts.render("goal/research-required", Map.of()).strip();
         }
         // 已经多次改完又撤时，先停下来说明原因，不能继续催它重做。
         GoalExecutionRevertGuard.GuidanceResult revertGuidance = revertGuard.consumeGuidance();

@@ -5,12 +5,14 @@ import static com.pilot.server.agent.GoalExecutionSupport.isCodePath;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.server.run.TaskControlService;
 
 import lombok.Getter;
@@ -25,6 +27,7 @@ class GoalExecutionRevertGuard {
     private static final int MAX_REVERT_CYCLES_BEFORE_STOP = 3; // 连续改后撤销触发 NO_PROGRESS 熔断的上限
     private static final Set<String> COMMAND_TOOLS = Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS);
 
+    private final PromptLibrary prompts; // 提示词模板库
     private String initialSourceVersion; // 本轮首请求基线源码版本
     private String lastRevertedVersion; // 最近一次回退落点版本
     private final Set<String> observedSourceVersions = new LinkedHashSet<>(); // 观测过的源码版本轨迹
@@ -33,6 +36,14 @@ class GoalExecutionRevertGuard {
     private int revertCycleCount; // 连续改后撤销循环计数
     private boolean pendingAntiRevertGuidance; // 下次请求是否需要下发防撤销提醒
     private boolean revertedSinceLastReview; // 自上次核验以来是否发生过撤销
+
+    GoalExecutionRevertGuard() {
+        this(PromptLibrary.standard());
+    }
+
+    GoalExecutionRevertGuard(PromptLibrary prompts) {
+        this.prompts = prompts == null ? PromptLibrary.standard() : prompts;
+    }
 
     @Getter
     static class GuidanceResult {
@@ -104,9 +115,8 @@ class GoalExecutionRevertGuard {
             return new GuidanceResult(null, reason);
         }
         String warning = revertCycleCount >= 2
-            ? "【运行时防空转警告（第 " + revertCycleCount + " 次撤销回退）】你已连续 " + revertCycleCount
-                + " 次修改代码后又撤销回退，继续清空重来将在下一次直接触发 NO_PROGRESS 熔断停止。立即停止使用 git checkout --、git restore、git reset 或批量删除来清空进度；请保留当前局部改动，先修通目标模块编译与 lint，再用最贴近的定向测试逐点迭代。"
-            : "【运行时防空转提醒】检测到你刚撤销或清空了已修改的代码。请勿使用 git checkout --、git restore、git reset 或删除未完工实现把工作区清回干净重来；遇到编译错误、Checkstyle/lint 规范或单测失败时，保留现有局部改动，针对具体报错逐点增量修正并用定向单测验证。";
+            ? prompts.render("goal/revert-warning", Map.of("count", Integer.toString(revertCycleCount))).strip()
+            : prompts.render("goal/revert-reminder", Map.of()).strip();
         return new GuidanceResult(warning, null);
     }
 

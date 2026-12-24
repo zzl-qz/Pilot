@@ -23,6 +23,7 @@ import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestReport;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.ConversationRepository;
@@ -46,6 +47,7 @@ import lombok.extern.slf4j.Slf4j;
 class SessionContextMaintenance {
 
     private static final int MAX_SESSION_PREFIX_CACHE = 256; // LRU 前缀快照缓存容量上限
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准提示词模板库
     private static final int MIN_COMPACT_MESSAGES = 3; // 允许手动压缩的最小历史消息数
     private static final int MIN_COMPACT_TOKENS = 1_000; // 允许手动压缩的最小估算 Token 数
     private static final int RECENT_SUGGESTION_TURNS = 6; // 下一步建议截取的最近消息条数
@@ -162,8 +164,7 @@ class SessionContextMaintenance {
         }
         // 这次只要一句建议，不给模型调用工具执行任务的机会。
         List<Message> request = List.of(
-            Message.system(
-                "你是编码助手，请基于最近对话提出一句不超过 28 个字的具体下一步输入建议（供空输入框 Tab 采纳）。仅输出这句建议本身，不要引号、序号或解释；若当前无需后续操作请只回复 NONE。"),
+            Message.system(PROMPTS.render("session/next-step-suggestion", Map.of()).strip()),
             Message.user(recentContext));
         try {
             var response =

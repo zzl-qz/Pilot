@@ -15,6 +15,7 @@ import java.util.stream.Collectors;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.TaskControlService;
 
@@ -30,6 +31,7 @@ class GoalExecutionVerifierTracker {
     static final int VERIFIER_MIN_MULTI_CLAUSE_CRITERIA = 3; // 触发独立 verifier 的最少必选条件数
     static final String VERIFIER_EVIDENCE_TARGET = "verifier:fresh"; // 新鲜上下文 verifier 证据目标标记
     static final String VERIFIER_GAP_PREFIX = "待完成独立只读 verifier 审计"; // 缺口描述前缀
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准提示词模板库
 
     private final Set<String> verifiedSourceVersions = new LinkedHashSet<>(); // 已完成独立审计的源码版本
     private final Map<String, String> pendingBackgroundVerifiers = new LinkedHashMap<>(); // 后台在途 verifier -> 启动版本
@@ -83,10 +85,7 @@ class GoalExecutionVerifierTracker {
     /** 给独立核验者列出实际改动范围，提醒它也查容易漏掉的同类入口。 */
     String buildNextAction(Set<String> codeFiles) {
         String files = codeFiles.stream().sorted().limit(12).collect(Collectors.joining(", "));
-        return "调用 spawn_agent(agent=\"verifier\", mode=\"read\", fork_turns=\"none\", task=\"独立只读审计当前改动[" + files
-            + "]（先做只读代码与覆盖度审计，再按需补测，不要一上来重复重跑当前版本刚通过的慢测试脚本）：" + "1) 逐条 1-to-1 对照用户原始需求核查已改文件与 diff 证据；"
-            + "2) 全仓搜索排查是否存在未触碰的同级兄弟入口文件（同类表单/抽屉/弹窗/页面/控制器/路由/脚本）；" + "3) 逐行审查新增与改动逻辑的边界条件、状态回滚与 props/key 匹配；"
-            + "4) 仅当当前版本尚缺对应验证或需复现可疑 Bug 时再跑定向测试，汇报通过项与任何遗漏缺口\")";
+        return PROMPTS.render("goal/verifier-audit-action", Map.of("files", files)).strip();
     }
 
     /** 同步核验在启动时就能拿到结论，后台任务还要等后续的等待结果。 */

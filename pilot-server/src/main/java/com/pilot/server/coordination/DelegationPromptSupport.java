@@ -3,6 +3,7 @@ package com.pilot.server.coordination;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import com.pilot.core.block.AssistantBlockKind;
@@ -16,6 +17,7 @@ import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.model.Session;
@@ -33,6 +35,7 @@ final class DelegationPromptSupport {
 
     private static final int EVENT_SCAN_LIMIT = 50; // 回扫执行会话事件条数上限
     private static final int SUMMARY_PREVIEW_LIMIT = 400; // 主会话唤醒摘要截断长度
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准提示词模板库
 
     private DelegationPromptSupport() {
     }
@@ -60,65 +63,68 @@ final class DelegationPromptSupport {
 
     /** 把目标、验收要求和工作范围写进执行会话收到的第一条消息。 */
     static String buildDispatchPrompt(Session master, SessionDelegation delegation) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("[主从会话委派任务]\n");
-        sb.append("- 来源主会话：").append(master.title()).append(" (").append(master.id()).append(")\n");
-        sb.append("- 委派编号：").append(delegation.id()).append('\n');
+        StringBuilder metaLines = new StringBuilder();
         if (!delegation.title().isBlank()) {
-            sb.append("- 任务标题：").append(delegation.title()).append('\n');
+            metaLines.append("\n- 任务标题：").append(delegation.title());
         }
         // 标明是共用目录还是独立工作树，避免执行会话找错地方。
         if (!delegation.workspace().isBlank()) {
-            sb.append("- 执行工作区：").append(delegation.workspace())
-                .append(delegation.worktreeIsolated() ? "（独立隔离 worktree）" : "").append('\n');
+            metaLines.append("\n- 执行工作区：").append(delegation.workspace())
+                .append(delegation.worktreeIsolated() ? "（独立隔离 worktree）" : "");
         }
-        sb.append("\n### 任务目标\n").append(delegation.objective()).append('\n');
-        if (!delegation.acceptanceCriteria().isBlank()) {
-            sb.append("\n### 验收标准\n").append(delegation.acceptanceCriteria()).append('\n');
-        }
+        String acceptanceSection = delegation.acceptanceCriteria().isBlank() ? ""
+            : "\n\n### 验收标准\n" + delegation.acceptanceCriteria();
         // 告诉执行会话不能把工作再派回上游，以及完成后需要交回哪些材料。
-        sb.append("\n### 协同约束\n");
-        sb.append("- 严禁通过 delegate_session 反向派发回主会话（").append(master.id()).append("）或其上游会话，防止形成循环委派。\n");
-        sb.append("- 完成后请给出清晰的结果摘要、改动文件清单与验证结论，看门狗将自动同步并唤醒主会话验收。");
-        return sb.toString();
+        return PROMPTS.render("delegation/dispatch", Map.of(
+            "masterTitle", master.title(),
+            "masterId", master.id(),
+            "delegationId", delegation.id(),
+            "metaLines", metaLines.toString(),
+            "objective", delegation.objective(),
+            "acceptanceSection", acceptanceSection)).strip();
     }
 
     static String buildSteerPrompt(Session master, String message) {
-        return "[主会话纠偏指令] 来自主会话「" + master.title() + "」(" + master.id() + ")：\n" + message.strip();
+        return PROMPTS.render("delegation/steer", Map.of(
+            "masterTitle", master.title(),
+            "masterId", master.id(),
+            "message", message.strip())).strip();
     }
 
     /** 说明已经等了多久，提醒对方讲清是做完了还是需要主会话帮忙。 */
     static String buildNudgeMessage(SessionDelegation delegation, Duration stallTimeout) {
         long seconds = Math.max(1L, stallTimeout.toSeconds());
-        return "[看门狗巡检催办 " + delegation.nudgeCount() + "/" + delegation.maxNudges() + "] " + "委派任务「"
-            + delegation.title() + "」(" + delegation.id() + ") 已连续超过 " + seconds + " 秒未见新进展。"
-            + "请立即汇报当前执行状态；若已完成请直接输出最终结果摘要并结束本轮，若遇阻塞请明确说明原因与需要主会话协助的事项。";
+        return PROMPTS.render("delegation/nudge", Map.of(
+            "nudgeCount", Integer.toString(delegation.nudgeCount()),
+            "maxNudges", Integer.toString(delegation.maxNudges()),
+            "title", delegation.title(),
+            "delegationId", delegation.id(),
+            "seconds", Long.toString(seconds))).strip();
     }
 
     /** 把当前委派状态合成一条通知，让主会话决定先处理哪一项。 */
     static String buildMasterWakeupMessage(Session master, List<SessionDelegation> items, SessionService sessions) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("[巡检看门狗汇总通知] 主会话「").append(master.title()).append("」下委派任务有新状态变化：\n");
+        StringBuilder lines = new StringBuilder();
         for (SessionDelegation item : items) {
             String workerTitle =
                 sessions.find(item.workerSessionId()).map(Session::title).orElse(item.workerSessionId());
-            sb.append("- [").append(item.id()).append("] 「").append(item.title()).append("」→ 会话「").append(workerTitle)
+            lines.append("- [").append(item.id()).append("] 「").append(item.title()).append("」→ 会话「").append(workerTitle)
                 .append("」(").append(item.workerSessionId()).append(") | 状态=").append(item.status().name())
                 .append(" | 重试=").append(item.retryCount()).append('/').append(item.maxRetries()).append(" | 催办=")
                 .append(item.nudgeCount()).append('/').append(item.maxNudges());
             // 唤醒消息只放简短预览，完整结果和文件列表由主会话按需收集。
             if (!item.resultSummary().isBlank()) {
-                sb.append("\n  摘要：").append(abbreviate(item.resultSummary(), SUMMARY_PREVIEW_LIMIT));
+                lines.append("\n  摘要：").append(abbreviate(item.resultSummary(), SUMMARY_PREVIEW_LIMIT));
             }
             if (!item.errorDetail().isBlank()) {
-                sb.append("\n  异常/说明：").append(abbreviate(item.errorDetail(), SUMMARY_PREVIEW_LIMIT));
+                lines.append("\n  异常/说明：").append(abbreviate(item.errorDetail(), SUMMARY_PREVIEW_LIMIT));
             }
-            sb.append('\n');
+            lines.append('\n');
         }
         // 附上可以直接采取的下一步，避免收到提醒后继续空等。
-        sb.append("建议动作：调用 delegate_session(action=\"collect\") 拉取完整结果与变更文件清单；")
-            .append("对停滞或需纠偏子会话可使用 steer，确认无须继续时可使用 cancel，全部达标后向用户汇总交付。");
-        return sb.toString();
+        return PROMPTS.render("delegation/master-wakeup", Map.of(
+            "masterTitle", master.title(),
+            "items", lines.toString().stripTrailing())).strip();
     }
 
     /** 从最近事件往前查，既找结果也找最后还有进展的时间。 */

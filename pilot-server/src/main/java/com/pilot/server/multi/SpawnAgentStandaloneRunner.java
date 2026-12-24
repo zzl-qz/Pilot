@@ -318,7 +318,7 @@ class SpawnAgentStandaloneRunner {
         String goal = profile == null ? task : profile.prefixGoal(task);
         String prompt = resumeId.isEmpty()
             ? PROMPTS.render(writable ? "subagent/task-write" : "subagent/task", Map.of("task", goal)).strip()
-            : "继续同一个子任务。历史里已有结论，不要从头重读。新问题：" + goal;
+            : PROMPTS.render("subagent/task-resume", Map.of("task", goal)).strip();
         if (checkoutPath != null) {
             prompt = prompt + "\n工作目录是独立检出 " + checkoutPath + "，不要改父目录。";
         }

@@ -40,12 +40,6 @@ class AgentRunPrepPromptAssembler {
 
     private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准提示词模板库
     private static final int TURN_MEMORY_RECALL_LIMIT = 5; // 单轮情景记忆召回上限
-    // 仅在 /goal 且允许子代理时追加的精炼编排指引，绝不注入普通 DIRECT 模式前缀
-    private static final String GOAL_ORCHESTRATION_GUIDANCE =
-        "[/goal 大模块编排] 首轮已直接开启 `spawn_agent`、`wait_agents` 与 `merge_agent_worktree`（无需先调 `enable_tools`）。"
-            + "跨 ≥4 文件或含多处兄弟入口时，先并行派只读 `explorer`（`background=true`）盘清全量入口、公共 helper 与测试脚本再建清单；"
-            + "3 处以上共享逻辑先抽公共 helper，再按互不重叠 `owned_paths` + `isolation=\"worktree\"` 并行分片实施并逐个合入；"
-            + "交卷前派独立 `verifier`（`mode=\"read\"`）先做只读代码审计（逐条需求覆盖、同级兄弟入口遗漏与边界/props/key 匹配），再仅针对缺口或疑点按需补跑定向测试。";
 
     private final SessionService sessions; // 会话元数据服务
     private final WorkspaceToolFactory toolFactory; // 工作区路径解析工厂
@@ -174,14 +168,12 @@ class AgentRunPrepPromptAssembler {
             staticParts.add(new ContextComposition.Source("system",
                 PROMPTS.render("review/protocol", Map.of("scope", modes.getReview().scopeText())).strip()));
         } else if (modes.isSideSession()) {
-            staticParts.add(new ContextComposition.Source("system",
-                "当前处于旁路只读问答模式（/btw）：直接基于已有上下文与只读代码事实简洁回答用户的支线问题；严禁修改文件或执行副作用命令，不打断主线任务。"));
+            staticParts.add(
+                new ContextComposition.Source("system", PROMPTS.render("mode/side-session", Map.of()).strip()));
         } else if (modes.isGrillMode()) {
-            staticParts.add(new ContextComposition.Source("system",
-                "当前处于 /grill-me 开工前逐题追问模式（已强锁只读）：先做必要的只读调研，再使用 ask_user 每次只问 1 个关键决策问题，必须填写 recommendedIndex（推荐项 0 基索引）、rationales（各选项简短权衡）与 stepHint（如 1/4）；严禁一次抛出长列表追问，也不要修改文件，等关键分歧全部收敛后给出结构化决策摘要。"));
+            staticParts.add(new ContextComposition.Source("system", PROMPTS.render("mode/grill", Map.of()).strip()));
         } else if (modes.isPlanMode()) {
-            staticParts.add(new ContextComposition.Source("system",
-                "当前处于只读分析与规划模式（plan）：只读代码、分析问题与制定可执行方案或计划；写工具已剥离，不得修改工作区文件或运行写命令。"));
+            staticParts.add(new ContextComposition.Source("system", PROMPTS.render("mode/plan", Map.of()).strip()));
         } else {
             appendActiveModeProtocols(staticParts, modes, availableTools);
         }
@@ -196,8 +188,8 @@ class AgentRunPrepPromptAssembler {
         }
         // 用户点名了 Ego 时还要说清楚用哪个入口，免得模型改走命令行。
         if (modes.isEgoBrowserMode()) {
-            staticParts.add(new ContextComposition.Source("system",
-                "当前已通过 /ego-browser 将本轮 browser_agent 浏览器子代理定向路由至本机 Ego Lite 引擎（保留 Pilot 审批、敏感页拦截与事实证据链，且不受命令沙箱限制）。请直接调用 browser_agent 执行网页操作，不要通过 run_command 调用 ego-browser CLI；若本机 Ego Lite 未就绪，请如实反馈探测原因，不得伪造页面结果。"));
+            staticParts.add(
+                new ContextComposition.Source("system", PROMPTS.render("browser/ego-protocol", Map.of()).strip()));
         }
         if (modes.isTeamworkMode()) {
             staticParts
@@ -217,10 +209,11 @@ class AgentRunPrepPromptAssembler {
         if (pipelineMode == null || !pipelineMode.active()) return;
         String target = pipelineMode.pipelineName();
         String arg = pipelineMode.argument();
-        StringBuilder hint = new StringBuilder("当前通过 /pipeline 显式启用流水线编排模式，请使用 run_pipeline 工具执行并汇报真实结果。");
-        if (!target.isBlank()) hint.append(" 目标流水线：").append(target).append("。");
-        if (!arg.isBlank()) hint.append(" 附加参数/命令：").append(arg).append("。");
-        staticParts.add(new ContextComposition.Source("system", hint.toString()));
+        StringBuilder details = new StringBuilder();
+        if (!target.isBlank()) details.append(" 目标流水线：").append(target).append("。");
+        if (!arg.isBlank()) details.append(" 附加参数/命令：").append(arg).append("。");
+        staticParts.add(new ContextComposition.Source("system",
+            PROMPTS.render("mode/pipeline", Map.of("details", details.toString())).strip()));
     }
 
     /** 当前确实能派子任务，才提示模型怎么分工。 */
@@ -229,7 +222,8 @@ class AgentRunPrepPromptAssembler {
         if (!modes.isGoalMode()) return;
         staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
         if (availableTools.contains(ToolNames.SPAWN_AGENT)) {
-            staticParts.add(new ContextComposition.Source("system", GOAL_ORCHESTRATION_GUIDANCE));
+            staticParts.add(
+                new ContextComposition.Source("system", PROMPTS.render("goal/orchestration", Map.of()).strip()));
         }
     }
 

@@ -87,7 +87,7 @@ final class SubagentPolicySupport {
         String prompt;
         // 续跑时已经带着上轮对话，只需说明这次新增的要求。
         if (plan.resuming()) {
-            prompt = "继续当前子代理任务。对话历史中已保留你先前的结论与工作上下文，不要从头重复读取未变化文件。新的指令：" + goal;
+            prompt = PROMPTS.render("subagent/task-resume", Map.of("task", goal)).strip();
         } else if ("write".equals(plan.mode())) {
             prompt = PROMPTS.render("subagent/task-write", Map.of("task", goal)).strip();
         } else {
@@ -109,9 +109,7 @@ final class SubagentPolicySupport {
         String identity = plan.displayName() != null && !plan.displayName().isBlank()
             && !plan.displayName().equalsIgnoreCase(plan.agentId())
                 ? plan.agentId() + "（别名 " + plan.displayName() + "）" : plan.agentId();
-        return prompt + "\n[蜂群消息板已启用] 先调用 swarm_board(action=\"status\") 查看共享契约与任务，并用 claim_task 认领子任务；"
-            + "遇阻塞或接口变更立即 post(..., content=\"@coordinator ...\")，无法继续时 release_task 释放，完成后务必调用 complete_task 汇报精炼验证结论；"
-            + "你的成员标识为 " + identity + "。";
+        return prompt + "\n" + PROMPTS.render("subagent/swarm-clause", Map.of("identity", identity)).strip();
     }
 
     /** 可写角色能执行命令时也能用验收工具，但明确禁用的工具不能借此放行。 */
