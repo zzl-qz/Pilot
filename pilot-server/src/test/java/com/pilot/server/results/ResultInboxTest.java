@@ -67,7 +67,7 @@ class ResultInboxTest {
         assertTrue(service.mark(item.id(), item.revision(), "handle").handled());
         var reopened =
             new ResultInboxRepository(new SqliteStore(root.resolve("results.db")), new EventCodec(mapper), sessions);
-        assertTrue(reopened.receipt(item.id(), item.revision()).handled());
+        assertTrue(reopened.receipt(item.id(), item.revision()).isHandled());
         service.mark(item.id(), item.revision(), "reopen");
         assertFalse(service.get(item.id()).handled());
         service.mark(item.id(), item.revision(), "unread");

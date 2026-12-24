@@ -9,13 +9,18 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
-
+/**
+ * 结果收件箱接口：提供任务结果列表、详情核验、阅读处理回执与会话调研记录查询。
+ */
 @RestController
 @RequestMapping("/api/results")
-@RequiredArgsConstructor
 public class ResultInboxController {
-    private final ResultInboxService service;
+
+    private final ResultInboxService service; // 结果收件箱聚合查询与标记服务
+
+    public ResultInboxController(ResultInboxService service) {
+        this.service = Checks.isNotNull(service, "ResultInboxService 不能为空");
+    }
 
     @GetMapping
     public ResultInboxService.Page list() {
@@ -32,8 +37,7 @@ public class ResultInboxController {
 
     @PostMapping("/{id}/receipt")
     public ResultInboxService.Item mark(@PathVariable String id, @RequestBody Mark mark) {
-        Checks.isTrue(mark != null && mark.revision() != null && mark.action() != null,
-            () -> new IllegalArgumentException("缺少结果版本或操作"));
+        Checks.isTrue(mark != null && mark.revision() != null && mark.action() != null, "缺少结果版本或操作");
         return service.mark(id, mark.revision(), mark.action());
     }
 

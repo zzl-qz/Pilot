@@ -17,19 +17,24 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
 
 import tools.jackson.databind.JsonNode;
 
-import lombok.RequiredArgsConstructor;
-
-/** 文件工作台：所有操作都指向会话工作区里的真实文件，不维护第二套可编辑源。 */
+/**
+ * 文件工作台接口：所有操作直接指向会话工作区中的真实文件，不维护第二套可编辑源。
+ * 采用独立命名空间，避免与 {@code SessionFilesController} 的工作区文件树 {@code /files} 路由冲突。
+ */
 @RestController
-/** 单独命名空间，避免与 {@code SessionFilesController} 的工作区文件树 /files 撞路由。 */
 @RequestMapping("/api/sessions/{sessionId}/workbench/files")
-@RequiredArgsConstructor
 public class FileWorkbenchController {
-    private final FileWorkbenchService files;
+
+    private final FileWorkbenchService files; // 文件工作台核心服务
+
+    public FileWorkbenchController(FileWorkbenchService files) {
+        this.files = Checks.isNotNull(files, "FileWorkbenchService 不能为空");
+    }
 
     @GetMapping
     public ResponseEntity<?> list(@PathVariable String sessionId) throws IOException {
@@ -96,6 +101,7 @@ public class FileWorkbenchController {
     @PostMapping("/{id}/revert")
     public ResponseEntity<?> revert(@PathVariable String sessionId, @PathVariable String id, @RequestBody JsonNode body)
         throws IOException {
+        Checks.isNotNull(body, "回退请求体不能为空");
         return ResponseEntity.ok(files.revert(sessionId, id, body.path("version").asLong()));
     }
 
@@ -107,18 +113,19 @@ public class FileWorkbenchController {
     @PostMapping("/{id}/annotations")
     public ResponseEntity<?> annotate(@PathVariable String sessionId, @PathVariable String id,
         @RequestBody JsonNode body) throws IOException {
+        Checks.isNotNull(body, "批注请求体不能为空");
         return ResponseEntity.ok(files.annotate(sessionId, id, body.path("page").asInt(1),
             body.path("anchor").asText(""), body.path("text").asText("")));
     }
 
-    /** 把批注翻译成可直接发给模型的审阅指导，前端只需把它作为一条消息发送。 */
+    /** 把批注翻译成可直接发给模型的审阅指导，前端只需将其作为一条消息发送。 */
     @PostMapping("/{id}/annotations/{annotationId}/request")
     public ResponseEntity<?> changeRequest(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable String annotationId) throws IOException {
         return ResponseEntity.ok(Map.of("prompt", files.changeRequest(sessionId, id, annotationId)));
     }
 
-    /** 表单化的 PDF 页面操作，结果另存为新文件，不覆盖源。 */
+    /** 表单化的 PDF 页面操作，结果另存为新文件，不覆盖源文件。 */
     @PostMapping("/{id}/pdf-operations")
     public ResponseEntity<?> pdfOperations(@PathVariable String sessionId, @PathVariable String id,
         @RequestBody JsonNode operations) throws IOException {

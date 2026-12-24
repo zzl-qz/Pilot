@@ -15,18 +15,23 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
 
 import tools.jackson.databind.JsonNode;
 
-import lombok.RequiredArgsConstructor;
-
-/** 产物工作台：人直接读写可编辑源并导出，不经过模型。 */
+/**
+ * 产物工作台接口：支持人直接读写可编辑源、管理历史版本并导出派生产物，不经过模型。
+ */
 @RestController
 @RequestMapping("/api/sessions/{sessionId}/studio")
-@RequiredArgsConstructor
 public class DocumentController {
-    private final DocumentService documents;
+
+    private final DocumentService documents; // 可编辑文档与导出服务
+
+    public DocumentController(DocumentService documents) {
+        this.documents = Checks.isNotNull(documents, "DocumentService 不能为空");
+    }
 
     @GetMapping("/documents")
     public ResponseEntity<?> list(@PathVariable String sessionId) {
@@ -84,7 +89,7 @@ public class DocumentController {
     public ResponseEntity<?> download(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable String artifactId) {
         try {
-            var download = documents.download(sessionId, id, artifactId);
+            DocumentService.Download download = documents.download(sessionId, id, artifactId);
             byte[] bytes = Files.readAllBytes(download.file());
             return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + download.filename() + "\"")

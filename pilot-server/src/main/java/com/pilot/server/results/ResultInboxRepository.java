@@ -1,5 +1,7 @@
 package com.pilot.server.results;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -13,6 +15,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.event.EventEnvelope;
@@ -26,35 +29,54 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.EventCodec;
 import com.pilot.server.store.SqliteStore;
 
-/** 结束事件是事实来源；这里只持久化用户的阅读/处理标记。 */
+import lombok.Getter;
+
+/**
+ * 结果收件箱仓储：以运行结束事件为事实来源，只持久化用户的阅读与处理回执。
+ */
 @Component
 public class ResultInboxRepository {
+
+    private static final int SQL_IN_CHUNK_SIZE = 400; // SQLite IN 列表单批绑定上限
     private static final Set<String> RUN_END_TYPES = Set.of(EventType.RUN_COMPLETED.wireName(),
-        EventType.RUN_FAILED.wireName(), EventType.RUN_ENDED.wireName(), EventType.RUN_CANCELLED.wireName());
+        EventType.RUN_FAILED.wireName(), EventType.RUN_ENDED.wireName(), EventType.RUN_CANCELLED.wireName()); // 视为运行结束的事件类型
 
-    private final SqliteStore store;
-    private final EventCodec codec;
-    private final SessionService sessions;
-    private final Map<String, Receipt> memory = new HashMap<>();
+    private final SqliteStore store; // 可选 SQLite 持久化存储（未配置时退回内存模式）
+    private final EventCodec codec; // 事件载荷编解码器
+    private final SessionService sessions; // 内存模式回退查询会话事件用服务
+    private final Map<String, Receipt> memory = new HashMap<>(); // 无库模式下的回执缓存
 
-    public record Receipt(String revision, boolean seen, boolean handled) {
+    /** 单条结果对应的阅读与处理回执状态。 */
+    @Getter
+    public static class Receipt {
+
+        private final String revision; // 已标记对应的结果版本号
+        private final boolean seen; // 是否已读
+        private final boolean handled; // 是否已处理
+
+        public Receipt(String revision, boolean seen, boolean handled) {
+            this.revision = revision;
+            this.seen = seen;
+            this.handled = handled;
+        }
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public ResultInboxRepository(ObjectProvider<SqliteStore> store, EventCodec codec, SessionService sessions) {
-        this(store.getIfAvailable(), codec, sessions);
+        this(Checks.isNotNull(store, "SqliteStore 提供器不能为空").getIfAvailable(), codec, sessions);
     }
 
     public ResultInboxRepository(SqliteStore store, EventCodec codec, SessionService sessions) {
         this.store = store;
-        this.codec = codec;
-        this.sessions = sessions;
+        this.codec = Checks.isNotNull(codec, "EventCodec 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
     }
 
-    /** 等待唤醒和暂停还不算结果，不进收件箱。下面 SQL 里的同名条件要和这里一致。 */
+    /** 等待唤醒和暂停还不算最终结果，不进入收件箱；下方 SQL 同名过滤条件必须与此保持一致。 */
     public static boolean stillPending(SessionEvent payload) {
         return payload instanceof RunFailed failed
             && WireEnum.in(failed.code(), RunFailureCode.WAITING, RunFailureCode.PAUSED)
@@ -96,16 +118,12 @@ public class ResultInboxRepository {
             """, q -> {
             q.setString(1, SqliteStore.canonicalInstant(since));
             q.setInt(2, limit);
-        }, row -> new EventEnvelope(row.getLong("sequence"), Instant.parse(row.getString("created_at")),
-            row.getString("type"), row.getString("session_id"), row.getString("run_id"),
-            codec.decode(row.getString("type"), row.getString("payload"))), "读取任务结果失败");
+        }, this::mapEvent, "读取任务结果失败");
     }
 
     /**
-     * 按运行 ID 读取结束事件，**不受通知渠道启用时间影响**。
-     *
-     * <p>计划结果的版本号要参与投递幂等键；如果用「渠道启用时间之后」的窗口取事件，
-     * 关闭一个渠道就会让同一结果换一个版本号，从而重复投递 Webhook。
+     * 按运行 ID 读取结束事件，不受通知渠道启用时间窗口影响。
+     * 计划结果版本号参与投递幂等键，若受渠道时间窗口裁剪会导致开关渠道时重复投递。
      */
     public List<EventEnvelope> endingsForRuns(Collection<String> runIds) {
         List<String> ids = runIds == null ? List.of()
@@ -128,65 +146,62 @@ public class ResultInboxRepository {
             return List.copyOf(latest.values());
         }
         List<EventEnvelope> result = new ArrayList<>();
-        for (int from = 0; from < ids.size(); from += 400) {
-            var chunk = ids.subList(from, Math.min(ids.size(), from + 400));
+        for (int from = 0; from < ids.size(); from += SQL_IN_CHUNK_SIZE) {
+            List<String> chunk = ids.subList(from, Math.min(ids.size(), from + SQL_IN_CHUNK_SIZE));
             result.addAll(store.query(
-                "SELECT * FROM events WHERE run_id IN (" + String.join(",", Collections.nCopies(chunk.size(), "?"))
+                "SELECT * FROM events WHERE run_id IN (" + placeholders(chunk.size())
                     + ") AND type IN ('run.completed','run.failed','run.ended','run.cancelled') ORDER BY sequence",
                 q -> {
                     for (int i = 0; i < chunk.size(); i++) {
                         q.setString(i + 1, chunk.get(i));
                     }
-                },
-                row -> new EventEnvelope(row.getLong("sequence"), Instant.parse(row.getString("created_at")),
-                    row.getString("type"), row.getString("session_id"), row.getString("run_id"),
-                    codec.decode(row.getString("type"), row.getString("payload"))),
-                "读取计划运行结束事件失败"));
+                }, this::mapEvent, "读取计划运行结束事件失败"));
         }
         return result;
     }
 
-    /** 列表轮询批量读取，避免每条结果打开一次 SQLite 连接。 */
+    /** 列表轮询批量读取回执，避免每条结果单独打开一次 SQLite 连接。 */
     public synchronized Map<String, Receipt> receipts(List<String> requested) {
+        if (requested == null || requested.isEmpty()) {
+            return Map.of();
+        }
         List<String> ids = requested.stream().filter(Objects::nonNull).distinct().toList();
         Map<String, Receipt> result = new HashMap<>();
         if (store == null) {
-            ids.forEach(id -> {
-                if (memory.containsKey(id)) {
-                    result.put(id, memory.get(id));
+            for (String id : ids) {
+                Receipt saved = memory.get(id);
+                if (saved != null) {
+                    result.put(id, saved);
                 }
-            });
+            }
             return result;
         }
-        for (int from = 0; from < ids.size(); from += 400) {
-            var chunk = ids.subList(from, Math.min(ids.size(), from + 400));
-            var rows = store.query("SELECT * FROM result_receipts WHERE id IN ("
-                + String.join(",", Collections.nCopies(chunk.size(), "?")) + ")", q -> {
+        for (int from = 0; from < ids.size(); from += SQL_IN_CHUNK_SIZE) {
+            List<String> chunk = ids.subList(from, Math.min(ids.size(), from + SQL_IN_CHUNK_SIZE));
+            List<Map.Entry<String, Receipt>> rows = store.query(
+                "SELECT * FROM result_receipts WHERE id IN (" + placeholders(chunk.size()) + ")", q -> {
                     for (int i = 0; i < chunk.size(); i++) {
                         q.setString(i + 1, chunk.get(i));
                     }
-                },
-                row -> Map.entry(row.getString("id"),
-                    new Receipt(row.getString("revision"), row.getInt("seen") != 0, row.getInt("handled") != 0)),
-                "读取收件状态失败");
+                }, row -> Map.entry(row.getString("id"), mapReceipt(row)), "读取收件状态失败");
             rows.forEach(row -> result.put(row.getKey(), row.getValue()));
         }
         return result;
     }
 
     public synchronized Receipt receipt(String id, String revision) {
-        Receipt r = store == null ? memory.get(id)
-            : store.queryOne("SELECT * FROM result_receipts WHERE id = ?", q -> q.setString(1, id),
-                row -> new Receipt(row.getString("revision"), row.getInt("seen") != 0, row.getInt("handled") != 0),
+        Receipt saved = store == null ? memory.get(id)
+            : store.queryOne("SELECT * FROM result_receipts WHERE id = ?", q -> q.setString(1, id), this::mapReceipt,
                 "读取收件状态失败").orElse(null);
-        return r != null && r.revision.equals(revision) ? r : new Receipt(revision, false, false);
+        return saved != null && Objects.equals(saved.getRevision(), revision) ? saved
+            : new Receipt(revision, false, false);
     }
 
     public synchronized Receipt mark(String id, String revision, String action) {
-        var old = receipt(id, revision);
-        var next = switch (action) {
-            case "read" -> new Receipt(revision, true, old.handled);
-            case "unread" -> new Receipt(revision, false, old.handled);
+        Receipt current = receipt(id, revision);
+        Receipt next = switch (action) {
+            case "read" -> new Receipt(revision, true, current.isHandled());
+            case "unread" -> new Receipt(revision, false, current.isHandled());
             case "handle" -> new Receipt(revision, true, true);
             case "reopen" -> new Receipt(revision, true, false);
             default -> throw new IllegalArgumentException("不支持的收件操作");
@@ -199,10 +214,24 @@ public class ResultInboxRepository {
                 q -> {
                     q.setString(1, id);
                     q.setString(2, revision);
-                    q.setInt(3, next.seen ? 1 : 0);
-                    q.setInt(4, next.handled ? 1 : 0);
+                    q.setInt(3, next.isSeen() ? 1 : 0);
+                    q.setInt(4, next.isHandled() ? 1 : 0);
                 }, "保存收件状态失败");
         }
         return next;
+    }
+
+    private EventEnvelope mapEvent(ResultSet row) throws SQLException {
+        return new EventEnvelope(row.getLong("sequence"), Instant.parse(row.getString("created_at")),
+            row.getString("type"), row.getString("session_id"), row.getString("run_id"),
+            codec.decode(row.getString("type"), row.getString("payload")));
+    }
+
+    private Receipt mapReceipt(ResultSet row) throws SQLException {
+        return new Receipt(row.getString("revision"), row.getInt("seen") != 0, row.getInt("handled") != 0);
+    }
+
+    private static String placeholders(int count) {
+        return String.join(",", Collections.nCopies(count, "?"));
     }
 }

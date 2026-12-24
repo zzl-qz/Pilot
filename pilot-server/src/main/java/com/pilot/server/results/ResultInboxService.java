@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
@@ -31,40 +32,41 @@ import com.pilot.server.schedule.ScheduleState;
 import com.pilot.server.schedule.ScheduledTask;
 import com.pilot.server.session.lookup.SessionLookup;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
+/**
+ * 结果收件箱聚合服务：汇总对话运行与计划任务交付结果，关联核验结论、调研证据与用户回执。
+ */
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class ResultInboxService {
-    private final ResultInboxRepository repository;
-    private final SessionService sessions;
-    private final ScheduleService schedules;
-    private final TaskControlService tasks;
-    private final ObjectMapper mapper;
 
-    /** 条目来源，名字就是接口里的 source。 */
+    private static final int DEFAULT_PAGE_LIMIT = 500; // 默认收件箱列表最大返回条目数
+    private static final String UNKNOWN_VERIFICATION = "UNKNOWN"; // 无执行记录时详情里的核验阶段
+    private static final Pattern DOC_FILE_PATTERN = Pattern.compile("(?i).*\\.(md|txt|rst|adoc)$"); // 无需代码验证的文档扩展名
+
+    private final ResultInboxRepository repository; // 结束事件与用户回执仓储
+    private final SessionService sessions; // 会话索引与归属查询服务
+    private final ScheduleService schedules; // 定时计划任务查询服务
+    private final TaskControlService tasks; // 任务契约与历史验证快照服务
+    private final ObjectMapper mapper; // 调研证据 JSON 解析器
+
+    /** 条目来源，枚举名即接口中的 source 字段值。 */
     private enum Source {
         SCHEDULE, CHAT
     }
 
-    /** 对话结果的状态，名字就是接口里的 state；计划条目直接沿用计划状态。 */
+    /** 对话结果状态，枚举名即接口中的 state 字段值；计划条目沿用计划状态。 */
     private enum ChatState {
         COMPLETED, NEEDS_ATTENTION, AWAITING_REVIEW
     }
 
-    /** 没有执行记录时详情里的核验阶段。 */
-    private static final String UNKNOWN_VERIFICATION = "UNKNOWN";
-
     public record Item(String id, String revision, String sessionId, String title, String source, String state,
         String summary, Instant at, String runId, String scheduleId, boolean read, boolean handled,
         List<String> changedFiles, List<String> checks, List<String> openSteps, ScheduledTask.Workspace workspace) {
-    }
-
-    /** 条目是否需要人工处理；计划条目和对话条目用的是同一个状态名。 */
-    public static boolean needsAttention(Item item) {
-        return ChatState.NEEDS_ATTENTION.name().equals(item.state());
     }
 
     public record Page(List<Item> items, boolean truncated) {
@@ -78,106 +80,195 @@ public class ResultInboxService {
         List<TaskControlService.Acceptance> acceptance, String verificationDetail) {
     }
 
-    public Page list() {
-        return page(500, Instant.EPOCH);
+    public ResultInboxService(ResultInboxRepository repository, SessionService sessions, ScheduleService schedules,
+        TaskControlService tasks, ObjectMapper mapper) {
+        this.repository = Checks.isNotNull(repository, "ResultInboxRepository 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+        this.schedules = Checks.isNotNull(schedules, "ScheduleService 不能为空");
+        this.tasks = Checks.isNotNull(tasks, "TaskControlService 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
     }
 
-    /** 通知不能因 UI 的最近 500 条窗口而漏掉离线结果。 */
+    /** 条目是否需要人工处理；计划条目和对话条目共用同一状态名。 */
+    public static boolean needsAttention(Item item) {
+        return ChatState.NEEDS_ATTENTION.name().equals(item.state());
+    }
+
+    public Page list() {
+        return page(DEFAULT_PAGE_LIMIT, Instant.EPOCH);
+    }
+
+    /** 通知投递拉取全量离线结果，不受前端 500 条列表窗口限制。 */
     public List<Item> deliveryItems(Instant since) {
         return page(Integer.MAX_VALUE, since).items();
+    }
+
+    public Item get(String id) {
+        return list().items().stream().filter(item -> item.id().equals(id)).findFirst()
+            .orElseThrow(() -> new IllegalArgumentException("结果不存在或不在最近结果窗口，请打开原对话查看"));
+    }
+
+    public Item mark(String id, String revision, String action) {
+        Item item = get(id);
+        Checks.isTrue(item.revision().equals(revision), () -> new IllegalStateException("结果已更新，请刷新后操作"));
+        repository.mark(id, revision, action);
+        return get(id);
+    }
+
+    public Detail detail(String id) {
+        Item item = get(id);
+        TaskControlService.TaskContract task = item.runId() == null ? null : tasks.result(item.runId());
+        if (task == null && item.scheduleId() != null) {
+            ScheduledTask job = schedules.get(item.scheduleId());
+            TaskControlService.TaskContract current = tasks.load(item.sessionId());
+            if (current != null && Objects.equals(current.taskId(), job.taskId())) {
+                task = current;
+            }
+        }
+        return new Detail(item, research(task),
+            task == null || task.execution() == null ? UNKNOWN_VERIFICATION : task.execution().phase(),
+            task == null ? List.of() : task.acceptance(),
+            task == null || task.execution() == null ? "" : task.execution().gap());
+    }
+
+    public List<Research> sessionResearch(String sessionId) {
+        Checks.isTrue(sessions.find(sessionId).isPresent(), SessionLookup.MISSING);
+        return research(tasks.load(sessionId));
     }
 
     private Page page(int limit, Instant since) {
         List<EventEnvelope> endings = repository.endings(limit == Integer.MAX_VALUE ? limit : limit + 1, since);
         Map<String, EventEnvelope> byRun = new HashMap<>();
         endings.forEach(e -> byRun.put(e.runId(), e));
-        var jobs = schedules.list();
-        // 计划结果的版本与摘要不能随通知渠道启用时间漂移：按 runId 单独取结束事件
+        List<ScheduledTask> jobs = schedules.list();
+
+        // 计划结果的版本与摘要不能随通知渠道启用时间漂移：按 runId 单独补齐结束事件
         Map<String, EventEnvelope> scheduledEnds = new HashMap<>();
         if (!jobs.isEmpty()) {
             for (EventEnvelope event : repository.endingsForRuns(jobs.stream().map(ScheduledTask::runId).toList())) {
                 scheduledEnds.put(event.runId(), event);
             }
         }
-        Set<String> scheduledSessions = new HashSet<>();
-        List<Item> items = new ArrayList<>();
+
         Map<String, Session> sessionIndex = new HashMap<>();
         sessions.list().forEach(session -> sessionIndex.put(session.id(), session));
         List<String> receiptIds = new ArrayList<>(byRun.keySet());
         jobs.forEach(job -> receiptIds.add(job.id()));
-        var receipts = limit == Integer.MAX_VALUE ? Map.<String, ResultInboxRepository.Receipt>of()
+        Map<String, ResultInboxRepository.Receipt> receipts = limit == Integer.MAX_VALUE ? Map.of()
             : repository.receipts(receiptIds);
-        for (var job : jobs) {
+
+        Set<String> scheduledSessions = new HashSet<>();
+        List<Item> items = new ArrayList<>();
+        for (ScheduledTask job : jobs) {
             scheduledSessions.add(job.sessionId());
             if (!WireEnum.in(job.state(), ScheduleState.COMPLETED, ScheduleState.NEEDS_ATTENTION)
                 || !sessionIndex.containsKey(job.sessionId())) {
                 continue;
             }
-            EventEnvelope end = byRun.get(job.runId());
-            if (end == null && job.runId() != null) {
-                end = scheduledEnds.get(job.runId());
-            }
-            var completed = end != null && end.payload() instanceof RunCompleted c ? c : null;
-            String revision =
-                job.state() + ":" + job.runId() + ":" + job.attempts() + ":" + (end == null ? 0 : end.sequence());
-            var receipt = receipt(receipts, job.id(), revision);
-            items.add(new Item(job.id(), revision, job.sessionId(), job.name(), Source.SCHEDULE.name(), job.state(),
-                scheduleSummary(job, end),
-                job.endedAt() != null ? job.endedAt() : end == null ? job.runAt() : end.timestamp(), job.runId(),
-                job.id(), receipt.seen(), receipt.handled(), completed == null ? List.of() : completed.changedFiles(),
-                completed == null ? List.of() : completed.checks(),
-                completed == null ? List.of() : completed.openSteps(), job.workspace()));
+            items.add(buildScheduleItem(job, byRun, scheduledEnds, receipts));
         }
-        for (var end : endings) {
-            if (scheduledSessions.contains(end.sessionId())) {
+
+        for (EventEnvelope end : endings) {
+            if (scheduledSessions.contains(end.sessionId()) || ResultInboxRepository.stillPending(end.payload())
+                || end.payload() instanceof RunCancelled) {
                 continue;
             }
-            if (ResultInboxRepository.stillPending(end.payload())) {
-                continue;
-            }
-            if (end.payload() instanceof RunCancelled) {
-                continue;
-            }
-            var session = sessionIndex.get(end.sessionId());
+            Session session = sessionIndex.get(end.sessionId());
             if (session == null) {
                 continue;
             }
-            var completed = end.payload() instanceof RunCompleted c ? c : null;
-            var ended = end.payload() instanceof RunEnded e ? e : null;
-            var resultTask = tasks.result(end.runId());
-            ChatState state = completed != null
-                ? (verificationNeedsAttention(resultTask, completed) ? ChatState.NEEDS_ATTENTION
-                    : completed.openSteps().isEmpty() ? ChatState.COMPLETED : ChatState.AWAITING_REVIEW)
-                : ended != null ? ChatState.AWAITING_REVIEW : ChatState.NEEDS_ATTENTION;
-            String summary = completed != null ? completed.summary()
-                : ended != null ? ended.summary() : ((RunFailed)end.payload()).message();
-            String revision = end.sessionId() + ":" + end.sequence();
-            var receipt = receipt(receipts, end.runId(), revision);
-            items.add(new Item(end.runId(), revision, session.id(), session.title(), Source.CHAT.name(), state.name(),
-                summary, end.timestamp(), end.runId(), null, receipt.seen(), receipt.handled(),
-                completed != null ? completed.changedFiles() : ended != null ? ended.changedFiles() : List.of(),
-                completed != null ? completed.checks() : ended != null ? ended.checks() : List.of(),
-                completed != null ? completed.openSteps() : ended != null ? ended.openSteps() : List.of(), null));
+            items.add(buildChatItem(end, session, receipts));
         }
+
         items.sort(Comparator.comparing(Item::at).reversed().thenComparing(Item::id));
         return new Page(items.stream().filter(item -> !item.at().isBefore(since)).limit(limit).toList(),
             endings.size() > limit || items.size() > limit);
+    }
+
+    private Item buildScheduleItem(ScheduledTask job, Map<String, EventEnvelope> byRun,
+        Map<String, EventEnvelope> scheduledEnds, Map<String, ResultInboxRepository.Receipt> receipts) {
+        EventEnvelope end = byRun.get(job.runId());
+        if (end == null && job.runId() != null) {
+            end = scheduledEnds.get(job.runId());
+        }
+        RunCompleted completed = end != null && end.payload() instanceof RunCompleted c ? c : null;
+        String revision =
+            job.state() + ":" + job.runId() + ":" + job.attempts() + ":" + (end == null ? 0 : end.sequence());
+        ResultInboxRepository.Receipt receipt = receipt(receipts, job.id(), revision);
+        Instant at = job.endedAt() != null ? job.endedAt() : end == null ? job.runAt() : end.timestamp();
+        return new Item(job.id(), revision, job.sessionId(), job.name(), Source.SCHEDULE.name(), job.state(),
+            scheduleSummary(job, end), at, job.runId(), job.id(), receipt.isSeen(), receipt.isHandled(),
+            completed == null ? List.of() : completed.changedFiles(), completed == null ? List.of() : completed.checks(),
+            completed == null ? List.of() : completed.openSteps(), job.workspace());
+    }
+
+    private Item buildChatItem(EventEnvelope end, Session session, Map<String, ResultInboxRepository.Receipt> receipts) {
+        RunCompleted completed = end.payload() instanceof RunCompleted c ? c : null;
+        RunEnded ended = end.payload() instanceof RunEnded e ? e : null;
+        TaskControlService.TaskContract resultTask = tasks.result(end.runId());
+        ChatState state = completed != null
+            ? (verificationNeedsAttention(resultTask, completed) ? ChatState.NEEDS_ATTENTION
+                : completed.openSteps().isEmpty() ? ChatState.COMPLETED : ChatState.AWAITING_REVIEW)
+            : ended != null ? ChatState.AWAITING_REVIEW : ChatState.NEEDS_ATTENTION;
+        String summary = completed != null ? completed.summary()
+            : ended != null ? ended.summary() : ((RunFailed)end.payload()).message();
+        String revision = end.sessionId() + ":" + end.sequence();
+        ResultInboxRepository.Receipt receipt = receipt(receipts, end.runId(), revision);
+        List<String> changedFiles =
+            completed != null ? completed.changedFiles() : ended != null ? ended.changedFiles() : List.of();
+        List<String> checks = completed != null ? completed.checks() : ended != null ? ended.checks() : List.of();
+        List<String> openSteps =
+            completed != null ? completed.openSteps() : ended != null ? ended.openSteps() : List.of();
+        return new Item(end.runId(), revision, session.id(), session.title(), Source.CHAT.name(), state.name(), summary,
+            end.timestamp(), end.runId(), null, receipt.isSeen(), receipt.isHandled(), changedFiles, checks, openSteps,
+            null);
+    }
+
+    private List<Research> research(TaskControlService.TaskContract task) {
+        if (task == null || task.execution() == null) {
+            return List.of();
+        }
+        List<Research> result = new ArrayList<>();
+        for (TaskControlService.Evidence evidenceItem : task.execution().evidence()) {
+            if (!ToolNames.RECORD_RESEARCH.equals(evidenceItem.tool())
+                || !EvidenceStatus.SUCCESS.is(evidenceItem.status())) {
+                continue;
+            }
+            try {
+                JsonNode json = mapper.readTree(evidenceItem.result());
+                List<String> sources = new ArrayList<>();
+                List<String> evidence = new ArrayList<>();
+                if (json.has("sources")) {
+                    json.get("sources").forEach(value -> sources.add(value.asText()));
+                }
+                if (json.has("sourceEvidence")) {
+                    json.get("sourceEvidence").forEach(value -> evidence.add(value.asText()));
+                }
+                result.add(new Research(evidenceItem.id(), sources, json.path("decision").asText(""),
+                    json.path("license").asText(""), evidence, evidenceItem.observedAtEpochMillis(), true, ""));
+            } catch (RuntimeException ex) {
+                log.debug("调研证据 JSON 解析失败，回退原始文本展示：evidenceId={}", evidenceItem.id(), ex);
+                result.add(new Research(evidenceItem.id(), List.of(), "", "", List.of(),
+                    evidenceItem.observedAtEpochMillis(), false, evidenceItem.result()));
+            }
+        }
+        return List.copyOf(result);
     }
 
     private static boolean verificationNeedsAttention(TaskControlService.TaskContract task, RunCompleted completed) {
         if (task == null || task.execution() == null) {
             return false;
         }
-        var execution = task.execution();
+        TaskControlService.Execution execution = task.execution();
         if (WireEnum.in(execution.phase(), ExecutionPhase.CHECKS_FAILED, ExecutionPhase.CHECKS_STALE)) {
             return true;
         }
         if (!ExecutionPhase.UNVERIFIED.is(execution.phase())) {
             return false;
         }
-        // 问答与文档修改可以正常交付；代码改动缺证据则需要关注，不能冒充验证完成。
+        // 问答与文档修改可以正常交付；代码改动缺少验证证据则需要人工关注
         return Stream.concat(execution.changedPaths().stream(), completed.changedFiles().stream())
-            .anyMatch(path -> path != null && !path.isBlank() && !path.matches("(?i).*\\.(md|txt|rst|adoc)$"))
+            .anyMatch(path -> path != null && !path.isBlank() && !DOC_FILE_PATTERN.matcher(path).matches())
             || execution.evidence().stream().anyMatch(e -> EvidenceStatus.RUNNING.is(e.status()) && e.check() != null);
     }
 
@@ -193,70 +284,8 @@ public class ResultInboxService {
 
     private static ResultInboxRepository.Receipt receipt(Map<String, ResultInboxRepository.Receipt> receipts, String id,
         String revision) {
-        var saved = receipts.get(id);
-        return saved != null && saved.revision().equals(revision) ? saved
+        ResultInboxRepository.Receipt saved = receipts.get(id);
+        return saved != null && Objects.equals(saved.getRevision(), revision) ? saved
             : new ResultInboxRepository.Receipt(revision, false, false);
-    }
-
-    public Item get(String id) {
-        return list().items.stream().filter(item -> item.id.equals(id)).findFirst()
-            .orElseThrow(() -> new IllegalArgumentException("结果不存在或不在最近结果窗口，请打开原对话查看"));
-    }
-
-    public Item mark(String id, String revision, String action) {
-        Item item = get(id);
-        Checks.isTrue(item.revision.equals(revision), () -> new IllegalStateException("结果已更新，请刷新后操作"));
-        repository.mark(id, revision, action);
-        return get(id);
-    }
-
-    public Detail detail(String id) {
-        var item = get(id);
-        TaskControlService.TaskContract task = item.runId == null ? null : tasks.result(item.runId);
-        if (task == null && item.scheduleId != null) {
-            var job = schedules.get(item.scheduleId);
-            var current = tasks.load(item.sessionId);
-            if (current != null && Objects.equals(current.taskId(), job.taskId())) {
-                task = current;
-            }
-        }
-        return new Detail(item, research(task),
-            task == null || task.execution() == null ? UNKNOWN_VERIFICATION : task.execution().phase(),
-            task == null ? List.of() : task.acceptance(),
-            task == null || task.execution() == null ? "" : task.execution().gap());
-    }
-
-    public List<Research> sessionResearch(String sessionId) {
-        Checks.isTrue(!sessions.find(sessionId).isEmpty(), () -> new IllegalArgumentException(SessionLookup.MISSING));
-        return research(tasks.load(sessionId));
-    }
-
-    private List<Research> research(TaskControlService.TaskContract task) {
-        if (task == null || task.execution() == null) {
-            return List.of();
-        }
-        List<Research> result = new ArrayList<>();
-        for (var e : task.execution().evidence()) {
-            if (!ToolNames.RECORD_RESEARCH.equals(e.tool()) || !EvidenceStatus.SUCCESS.is(e.status())) {
-                continue;
-            }
-            try {
-                var json = mapper.readTree(e.result());
-                List<String> sources = new ArrayList<>();
-                List<String> evidence = new ArrayList<>();
-                if (json.has("sources")) {
-                    json.get("sources").forEach(value -> sources.add(value.asText()));
-                }
-                if (json.has("sourceEvidence")) {
-                    json.get("sourceEvidence").forEach(value -> evidence.add(value.asText()));
-                }
-                result.add(new Research(e.id(), sources, json.path("decision").asText(""),
-                    json.path("license").asText(""), evidence, e.observedAtEpochMillis(), true, ""));
-            } catch (RuntimeException ex) {
-                result.add(
-                    new Research(e.id(), List.of(), "", "", List.of(), e.observedAtEpochMillis(), false, e.result()));
-            }
-        }
-        return List.copyOf(result);
     }
 }

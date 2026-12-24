@@ -2,27 +2,16 @@ package com.pilot.server.work.files;
 
 import java.awt.Desktop;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.stream.IntStream;
 
 import org.springframework.stereotype.Service;
 
@@ -34,6 +23,7 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.store.AutomationStore;
@@ -44,27 +34,14 @@ import com.pilot.server.work.products.WorkProductService;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-
 /**
- * 文件工作台：工作区里的真实 Office 文件就是唯一源，这里只做索引、预览、批注与交付。
- *
- * <p>对标 Codex 的审阅模式：不维护第二套「可编辑源」，不把文件复制进私有目录；
- * 用户可以随时用本机应用改同一个文件，工作台通过 sha256 感知改动。
+ * 文件工作台服务：工作区里的真实 Office 文件为唯一源，只负责索引、预览、批注、快照与交付。
+ * 用户可随时用本机应用原地编辑同一文件，工作台通过 sha256 感知外部改动。
  */
-@Slf4j
 @Service
-@RequiredArgsConstructor
 public class FileWorkbenchService {
-    private static final String ANNOTATION_KIND = "file-annotation";
-    private static final String VERSION_KIND = "file-version";
-    private static final Set<String> FORMATS = Set.of(".docx", ".xlsx", ".pptx", ".pdf");
-    private static final Set<String> SKIP_DIRECTORIES =
-        Set.of(".git", ".pilot", ".gradle", ".idea", ".vscode", "node_modules", "target", "build", "out", "dist");
-    private static final long MAX_FILE_BYTES = 8L * 1024 * 1024;
-    private static final int MAX_FILES = 200;
-    private static final int MAX_DEPTH = 5;
+
+    private static final String ANNOTATION_KIND = "file-annotation"; // 审阅批注在 AutomationStore 中的类别名
 
     public record FileAsset(String id, String sessionId, String path, String filename, String format, long bytes,
         String sha256, String modifiedAt, boolean changedExternally) {
@@ -86,26 +63,36 @@ public class FileWorkbenchService {
     public record Download(String filename, String contentType, byte[] content) {
     }
 
-    // 有界分段锁，避免每个历史文件留下一个永久锁对象；回退和快照共用同一把锁。
-    private final Object[] versionLocks = IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
-    private final AutomationStore store;
-    private final ObjectMapper mapper;
-    private final WorkspaceToolFactory workspaces;
-    private final SessionService sessions;
-    private final PilotDataDir dataDir;
-    private final WorkProductService products;
+    private final AutomationStore store; // 批注与版本元数据持久化存储
+    private final WorkspaceToolFactory workspaces; // 会话工作区路径解析器
+    private final SessionService sessions; // 会话归属查询服务
+    private final PilotDataDir dataDir; // 运行期预览缓存根目录
+    private final WorkProductService products; // 工作成果发布服务
+    private final FileWorkbenchVersions versionStore; // 版本快照与原子回退协作者
 
-    /** 扫描会话工作区里的真实产物文件；不做任何复制，也不把内容存进数据库。 */
+    public FileWorkbenchService(AutomationStore store, ObjectMapper mapper, WorkspaceToolFactory workspaces,
+        SessionService sessions, PilotDataDir dataDir, WorkProductService products) {
+        this.store = Checks.isNotNull(store, "AutomationStore 不能为空");
+        ObjectMapper checkedMapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
+        this.workspaces = Checks.isNotNull(workspaces, "WorkspaceToolFactory 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+        this.dataDir = Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
+        this.products = Checks.isNotNull(products, "WorkProductService 不能为空");
+        this.versionStore = new FileWorkbenchVersions(this.store, checkedMapper, this.dataDir);
+    }
+
+    /** 扫描会话工作区里的真实产物文件；不做复制，也不把文件内容存入数据库。 */
     public List<FileAsset> list(String sessionId) throws IOException {
         Path root = root(sessionId);
         if (!Files.isDirectory(root)) {
             return List.of();
         }
         List<FileAsset> assets = new ArrayList<>();
-        Map<String, Version> latest = latestVersions(sessionId);
-        for (Path file : scan(root)) {
-            String relative = root.relativize(file).toString().replace('\\', '/');
-            assets.add(describe(sessionId, file, relative, latest.get(assetId(relative))));
+        Map<String, Version> latest = versionStore.latestByFile(sessionId);
+        for (Path file : FileWorkbenchScanner.scan(root)) {
+            String relative = FileWorkbenchScanner.relativePath(root, file);
+            assets.add(
+                FileWorkbenchScanner.describe(sessionId, file, relative, latest.get(FileWorkbenchScanner.assetId(relative))));
         }
         assets.sort(Comparator.comparing(FileAsset::path));
         return assets;
@@ -113,21 +100,13 @@ public class FileWorkbenchService {
 
     public FileAsset asset(String sessionId, String id) throws IOException {
         Path file = resolve(sessionId, id);
-        String relative = root(sessionId).relativize(file).toString().replace('\\', '/');
+        String relative = FileWorkbenchScanner.relativePath(root(sessionId), file);
         List<Version> versions = versions(sessionId, id);
-        return describe(sessionId, file, relative, versions.isEmpty() ? null : versions.getLast());
+        return FileWorkbenchScanner.describe(sessionId, file, relative, versions.isEmpty() ? null : versions.getLast());
     }
 
     public Path resolve(String sessionId, String id) throws IOException {
-        Path root = root(sessionId);
-        // 只扫描路径，不为一次下载/预览计算整个工作区的哈希或读取所有版本。
-        for (Path file : scan(root)) {
-            String relative = root.relativize(file).toString().replace('\\', '/');
-            if (assetId(relative).equals(id)) {
-                return new PathValidator(root).resolve(relative);
-            }
-        }
-        throw new IllegalArgumentException("找不到文件：" + id + "。文件可能已被移动、改名或删除，请刷新列表。");
+        return FileWorkbenchScanner.resolve(root(sessionId), id);
     }
 
     /** 纯文本读回，用于内容核对；不含排版。 */
@@ -137,19 +116,16 @@ public class FileWorkbenchService {
 
     public PreviewInfo preview(String sessionId, String id) throws IOException {
         Path file = resolve(sessionId, id);
-        String sha = Sha256.hex(file, LinkOption.NOFOLLOW_LINKS);
-        Path directory = dataDir.file("file-workbench", sessionId, id, sha, "pages");
+        Path directory = previewDirectory(sessionId, id, file);
         FilePreviews.Result result = FilePreviews.generate(file, directory);
         return new PreviewInfo(id, result.pages(), result.notice());
     }
 
     public Download previewPage(String sessionId, String id, int page) throws IOException {
         Path file = resolve(sessionId, id);
-        Path directory =
-            dataDir.file("file-workbench", sessionId, id, Sha256.hex(file, LinkOption.NOFOLLOW_LINKS), "pages");
+        Path directory = previewDirectory(sessionId, id, file);
         FilePreviews.Result result = FilePreviews.generate(file, directory);
-        Checks.isTrue(page >= 1 && page <= result.pages(),
-            () -> new IllegalArgumentException("页码超出范围：1.." + result.pages()));
+        Checks.isTrue(page >= 1 && page <= result.pages(), "页码超出范围：1.." + result.pages());
         Path image = directory.resolve("page-" + page + ".png");
         Checks.isTrue(Files.isRegularFile(image), () -> new IOException("预览图片缺失，请重新生成预览"));
         return new Download("page-" + page + ".png", "image/png", Files.readAllBytes(image));
@@ -157,11 +133,11 @@ public class FileWorkbenchService {
 
     public Download download(String sessionId, String id) throws IOException {
         Path file = resolve(sessionId, id);
-        return new Download(file.getFileName().toString(), contentType(file.getFileName().toString()),
-            Files.readAllBytes(file));
+        String filename = file.getFileName().toString();
+        return new Download(filename, FileWorkbenchScanner.contentType(filename), Files.readAllBytes(file));
     }
 
-    /** 用本机默认应用打开；能力不足时明确反馈并给出下载这个替代操作。 */
+    /** 调用本机默认应用打开文件；桌面能力不足时返回明确原因与下载替代方案。 */
     public OpenResult open(String sessionId, String id) throws IOException {
         Path file = resolve(sessionId, id);
         if (!BrowserRuntime.desktopAvailable() || !Desktop.isDesktopSupported()) {
@@ -177,146 +153,49 @@ public class FileWorkbenchService {
         }
     }
 
-    /** 把工作区文件登记为成果：文件本来就在 workspace 里，publish_artifact 物理可达。 */
+    /** 将工作区真实文件直接登记为成果快照。 */
     public Object publish(String sessionId, String id, String title, String summary) throws IOException {
         FileAsset asset = asset(sessionId, id);
-        return products.publish(sessionId, null, asset.path(),
-            title == null || title.isBlank() ? asset.filename() : title.trim(),
-            summary == null || summary.isBlank() ? "从文件工作台发布的 " + asset.filename() : summary.trim(), List.of());
+        return products.publish(sessionId, null, asset.path(), Copies.trimmedOr(title, asset.filename()),
+            Copies.trimmedOr(summary, "从文件工作台发布的 " + asset.filename()), List.of());
     }
 
     public List<Version> versions(String sessionId, String id) {
-        return readMetadata(VERSION_KIND, key(sessionId, id, ""), Version.class).values().stream()
-            .sorted(Comparator.comparingLong(Version::version)).toList();
+        return versionStore.list(sessionId, id);
     }
 
-    /** 快照是 copy-on-write：只复制一份到运行期目录，工作区文件始终原地可编辑。 */
+    /** 创建 copy-on-write 快照；工作区文件始终原地可编辑。 */
     public Version snapshot(String sessionId, String id, String label) throws IOException {
-        synchronized (versionLock(sessionId, id)) {
-            Path file = resolve(sessionId, id);
-            List<Version> existing = versions(sessionId, id);
-            return snapshotFile(sessionId, id, file, label, nextVersion(existing));
-        }
+        return versionStore.snapshot(sessionId, id, label, this::resolve);
     }
 
-    private Version snapshotFile(String sessionId, String id, Path file, String label, long next) throws IOException {
-        Path saved = snapshotPath(sessionId, id, next, file);
-        Files.createDirectories(saved.getParent());
-        // CREATE_NEW 同时保护磁盘上未登记的旧快照，任何冲突都明确失败。
-        var output = Files.newOutputStream(saved, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-        boolean committed = false;
-        try {
-            try (output; InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                input.transferTo(output);
-            }
-            Version version = new Version(next, Sha256.hex(saved, LinkOption.NOFOLLOW_LINKS), Instant.now().toString(),
-                label == null || label.isBlank() ? "快照 " + next : label.trim());
-            Checks.isTrue(store.put(VERSION_KIND, key(sessionId, id, String.valueOf(next)), 0, write(version)),
-                () -> new IOException("快照版本冲突，请刷新后重试：v" + next));
-            committed = true;
-            return version;
-        } finally {
-            if (!committed) {
-                Files.deleteIfExists(saved);
-            }
-        }
-    }
-
-    private static long nextVersion(List<Version> versions) {
-        return versions.isEmpty() ? 1L : versions.getLast().version() + 1;
-    }
-
-    /**
-     * 回退先把当前状态另存为新快照，再覆盖工作区文件，不丢失任何历史。
-     *
-     * <p>两次登记都在覆盖文件之前完成；任一次失败都会撤销本次已登记的快照，工作区保持原样。
-     * 覆盖本身用临时文件 + 原子替换，替换失败时同样撤销登记，避免「索引说有回退记录、文件却没变」。
-     */
+    /** 回退至指定快照版本：先保存当前现场再原子替换，不丢失任何历史。 */
     public Version revert(String sessionId, String id, long version) throws IOException {
-        synchronized (versionLock(sessionId, id)) {
-            Path file = resolve(sessionId, id);
-            Path saved = snapshotPath(sessionId, id, version, file);
-            List<Version> existing = versions(sessionId, id);
-            Checks.isTrue(
-                Files.isRegularFile(saved, LinkOption.NOFOLLOW_LINKS)
-                    && existing.stream().anyMatch(item -> item.version() == version),
-                () -> new IllegalArgumentException("快照 v" + version + " 不存在，无法回退"));
-            long next = nextVersion(existing);
-            // 1) 回退前的现场另存一份，回退失败时这条记录也能保住原内容
-            Version backup = snapshotFile(sessionId, id, file, "回退前的当前版本", next);
-            Version target;
-            try {
-                // 2) 直接从目标版本快照登记回退结果，不依赖已经覆盖的工作区文件
-                target = snapshotFile(sessionId, id, saved, "回退到 v" + version, next + 1);
-            } catch (IOException | RuntimeException failure) {
-                discardVersion(sessionId, id, backup, file);
-                throw failure;
-            }
-            try {
-                replaceFile(saved, file);
-            } catch (IOException failure) {
-                discardVersion(sessionId, id, target, file);
-                discardVersion(sessionId, id, backup, file);
-                throw failure;
-            }
-            return target;
-        }
-    }
-
-    /** 原子替换：同目录临时文件写完再 move，避免覆盖到一半留下半截文件。 */
-    private static void replaceFile(Path source, Path target) throws IOException {
-        Path temp = Files.createTempFile(target.getParent(), ".revert-", ".tmp");
-        try {
-            Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING);
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
-    }
-
-    /** 撤销一次已登记但未能兑现的快照（记录 + 快照文件），用于回退失败时恢复原状。 */
-    private void discardVersion(String sessionId, String id, Version version, Path file) {
-        String key = key(sessionId, id, String.valueOf(version.version()));
-        store.get(VERSION_KIND, key).ifPresent(row -> store.delete(VERSION_KIND, key, row.version()));
-        try {
-            Files.deleteIfExists(snapshotPath(sessionId, id, version.version(), file));
-        } catch (IOException ignored) {
-            // 快照文件删不掉不影响索引一致性，下次回退会因 CREATE_NEW 冲突而明确失败
-        }
-    }
-
-    /** 快照文件名保留原扩展名大小写，兼容大小写敏感文件系统（如 Linux）上已有历史快照。 */
-    private Path snapshotPath(String sessionId, String id, long version, Path file) {
-        String name = file == null || file.getFileName() == null ? "" : file.getFileName().toString();
-        int dot = name.lastIndexOf('.');
-        String suffix = dot < 0 ? "" : name.substring(dot);
-        return dataDir.file("file-versions", sessionId, id).resolve("v" + version + suffix);
-    }
-
-    private Object versionLock(String sessionId, String id) {
-        return versionLocks[Math.floorMod(key(sessionId, id, "").hashCode(), versionLocks.length)];
+        return versionStore.revert(sessionId, id, version, this::resolve);
     }
 
     public List<Annotation> annotations(String sessionId, String id) {
-        return readMetadata(ANNOTATION_KIND, key(sessionId, id, ""), Annotation.class).values().stream()
-            .sorted(Comparator.comparing(Annotation::createdAt)).toList();
+        return versionStore.readMetadata(ANNOTATION_KIND, FileWorkbenchVersions.key(sessionId, id, ""), Annotation.class)
+            .values().stream().sorted(Comparator.comparing(Annotation::createdAt)).toList();
     }
 
     public Annotation annotate(String sessionId, String id, int page, String anchor, String text) throws IOException {
-        Checks.isNotBlank(text, () -> new IllegalArgumentException("批注内容不能为空"));
+        String trimmedText = Checks.isNotBlank(text, "批注内容不能为空");
         PreviewInfo preview = preview(sessionId, id);
         int boundedPage = Math.max(1, Math.min(page, Math.max(1, preview.pages())));
-        Annotation annotation = new Annotation("ann_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
-            id, boundedPage, anchor == null ? "" : anchor.trim(), text.trim(), Instant.now().toString(), "OPEN");
-        store.put(ANNOTATION_KIND, key(sessionId, id, annotation.id()), 0, write(annotation));
-        // 建一次快照，便于用户用本机应用改完后感知「外部已修改」。
+        String annotationId = "ann_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        Annotation annotation = new Annotation(annotationId, id, boundedPage, Copies.trimmed(anchor), trimmedText,
+            Instant.now().toString(), "OPEN");
+        store.put(ANNOTATION_KIND, FileWorkbenchVersions.key(sessionId, id, annotation.id()), 0,
+            versionStore.write(annotation));
+        // 首次批注前自动留存快照，便于本机应用改完后感知外部修改
         if (versions(sessionId, id).isEmpty()) {
             snapshot(sessionId, id, "批注前自动快照");
         }
         return annotation;
     }
 
-    /** 把批注翻译成可直接发给模型的「审阅指导」，要求最小改动范围。 */
+    /** 把审阅批注翻译成可直接发送给模型的最小改动修订指令。 */
     public String changeRequest(String sessionId, String id, String annotationId) throws IOException {
         FileAsset asset = asset(sessionId, id);
         Annotation annotation = annotations(sessionId, id).stream().filter(item -> item.id().equals(annotationId))
@@ -338,48 +217,36 @@ public class FileWorkbenchService {
         return prompt.toString();
     }
 
-    /** PDF 页面级操作是确定性动作：结果另存为新文件，绝不覆盖可编辑源。 */
+    /** PDF 页面级确定性操作：输出另存为新文件，绝不覆盖源文件。 */
     public FileAsset pdfOperations(String sessionId, String id, JsonNode operations) throws IOException {
         Path source = resolve(sessionId, id);
         Checks.isTrue(source.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".pdf"),
-            () -> new IllegalArgumentException("页面级操作只支持 PDF，可编辑源请用本机应用修改"));
-        Checks.isTrue(operations != null && operations.size() > 0, () -> new IllegalArgumentException("请至少选择一个页面操作"));
+            "页面级操作只支持 PDF，可编辑源请用本机应用修改");
+        Checks.isTrue(operations != null && operations.size() > 0, "请至少选择一个页面操作");
         Path root = root(sessionId);
         String name = FileNames.stem(source.getFileName().toString()) + "-页面操作-"
             + UUID.randomUUID().toString().substring(0, 8) + ".pdf";
         Path target = source.getParent().resolve(name).normalize();
-        Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("输出路径越界"));
+        Checks.isTrue(target.startsWith(root), "输出路径越界");
         DocumentRenderer.editPdf(source, target, operations, new PathValidator(root), source.getParent());
-        return assetByPath(sessionId, root, target);
+        String relative = FileWorkbenchScanner.relativePath(root, target);
+        return FileWorkbenchScanner.describe(sessionId, target, relative, null);
     }
 
-    /** 会话结束时只清理运行期元数据与预览缓存，工作区文件由用户保留。 */
+    /** 会话清理时只删除运行期元数据与预览缓存，保留用户工作区中的真实文件。 */
     public void deleteBySession(String sessionId) {
-        for (String kind : List.of(ANNOTATION_KIND, VERSION_KIND)) {
-            for (AutomationStore.Document document : store.list(kind, sessionId + ":")) {
-                store.delete(kind, document.id(), document.version());
-            }
+        for (AutomationStore.Document document : store.list(ANNOTATION_KIND, sessionId + ":")) {
+            store.delete(ANNOTATION_KIND, document.id(), document.version());
         }
-        for (String folder : List.of("file-workbench", "file-versions")) {
-            Path cache = dataDir.file(folder, sessionId);
-            if (Files.exists(cache)) {
-                FileTrees.deleteBestEffort(cache);
-            }
+        Path previewCache = dataDir.file("file-workbench", sessionId);
+        if (Files.exists(previewCache)) {
+            FileTrees.deleteBestEffort(previewCache);
         }
+        versionStore.deleteBySession(sessionId);
     }
 
-    private FileAsset assetByPath(String sessionId, Path root, Path file) throws IOException {
-        String relative = root.relativize(file).toString().replace('\\', '/');
-        return describe(sessionId, file, relative, null);
-    }
-
-    private static FileAsset describe(String sessionId, Path file, String relative, Version latest) throws IOException {
-        String sha = Sha256.hex(file, LinkOption.NOFOLLOW_LINKS);
-        BasicFileAttributes attributes =
-            Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        return new FileAsset(assetId(relative), sessionId, relative, file.getFileName().toString(),
-            format(relative).orElseThrow(), attributes.size(), sha,
-            attributes.lastModifiedTime().toInstant().toString(), latest != null && !latest.sha256().equals(sha));
+    private Path previewDirectory(String sessionId, String id, Path file) throws IOException {
+        return dataDir.file("file-workbench", sessionId, id, Sha256.hex(file, LinkOption.NOFOLLOW_LINKS), "pages");
     }
 
     private Path root(String sessionId) throws IOException {
@@ -387,109 +254,5 @@ public class FileWorkbenchService {
             sessions.find(sessionId).orElseThrow(() -> new IllegalArgumentException(SessionLookup.MISSING)).workspace();
         Path root = workspaces.resolve(workspace);
         return Files.isDirectory(root) ? root.toRealPath() : root.toAbsolutePath().normalize();
-    }
-
-    private static String key(String sessionId, String id, String suffix) {
-        return sessionId + ":" + id + ":" + suffix;
-    }
-
-    private static String assetId(String relative) {
-        return "fil_" + Sha256.hex(relative).substring(0, 32);
-    }
-
-    private static Optional<String> format(String relative) {
-        String extension = FileNames.dotExtension(relative);
-        return FORMATS.contains(extension) ? Optional.of(extension.substring(1)) : Optional.empty();
-    }
-
-    private static boolean hidden(Path file) {
-        String name = file.getFileName().toString();
-        return name.startsWith(".") || SKIP_DIRECTORIES.contains(name);
-    }
-
-    private static List<Path> scan(Path root) throws IOException {
-        if (!Files.isDirectory(root)) {
-            return List.of();
-        }
-        PathValidator validator = new PathValidator(root);
-        List<Path> files = new ArrayList<>();
-        Files.walkFileTree(root, Set.of(), MAX_DEPTH, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attrs) {
-                return !directory.equals(root) && hidden(directory) ? FileVisitResult.SKIP_SUBTREE
-                    : FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                // 不跟随文件或目录链接；每次操作重新校验，旧列表不能授予文件读取权限。
-                if (attrs.isRegularFile() && !hidden(file) && format(file.toString()).isPresent() && attrs.size() > 0
-                    && attrs.size() <= MAX_FILE_BYTES) {
-                    try {
-                        files.add(validator.resolve(file.toString()));
-                    } catch (RuntimeException ignored) {
-                        // 扫描期间被移动/替换成工作区外链接的文件不可访问。
-                    }
-                }
-                return files.size() >= MAX_FILES ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFileFailed(Path file, IOException error) {
-                log.warn("跳过无法访问的工作区文件 {}: {}", file, error.toString());
-                return FileVisitResult.CONTINUE;
-            }
-        });
-        return files;
-    }
-
-    /** 列表一次读取版本元数据，避免每个文件都扫描全部历史。 */
-    private Map<String, Version> latestVersions(String sessionId) {
-        Map<String, Version> latest = new HashMap<>();
-        String prefix = sessionId + ":";
-        readMetadata(VERSION_KIND, prefix, Version.class).forEach((key, version) -> {
-            int end = key.lastIndexOf(':');
-            if (end >= prefix.length()) {
-                String id = key.substring(prefix.length(), end);
-                latest.merge(id, version, (left, right) -> left.version() > right.version() ? left : right);
-            }
-        });
-        return latest;
-    }
-
-    private <T> Map<String, T> readMetadata(String kind, String prefix, Class<T> type) {
-        Map<String, T> result = new LinkedHashMap<>();
-        for (AutomationStore.Document document : store.list(kind, prefix)) {
-            try {
-                T value = mapper.readValue(document.payload(), type);
-                if (value != null) {
-                    result.put(document.id(), value);
-                }
-            } catch (RuntimeException ignored) {
-                // 单条损坏的元数据不影响其他记录及工作区文件。
-            }
-        }
-        return result;
-    }
-
-    private String write(Object value) throws IOException {
-        return mapper.writeValueAsString(value);
-    }
-
-    private static String contentType(String filename) {
-        String lower = filename.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".pdf")) {
-            return "application/pdf";
-        }
-        if (lower.endsWith(".docx")) {
-            return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-        }
-        if (lower.endsWith(".xlsx")) {
-            return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-        }
-        if (lower.endsWith(".pptx")) {
-            return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-        }
-        return "application/octet-stream";
     }
 }
