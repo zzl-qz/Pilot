@@ -8,23 +8,24 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.pilot.kit.util.Checks;
+
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Rust 项目验证命令提示：识别根 {@code Cargo.toml} 的 {@code [workspace]} 成员与根级 {@code tests/} 集成测试。
- *
- * <p>{@code cargo test -p <crate>} 只跑单个成员，既不会覆盖依赖它的其他 crate，也不会运行根 package 的
- * {@code tests/} 集成测试；只给泛化的「cargo test」提示时，模型改完底层 crate 往往用窄范围测试收尾而漏掉跨 crate 回归。
+ * Rust 项目验证命令提示：识别根 Cargo.toml 的 [workspace] 成员与根级 tests/ 集成测试，
+ * 避免模型仅跑单 crate 窄范围测试而漏掉跨 crate 或根集成测试回归。
  */
 @Slf4j
 final class CargoProjectHint {
-    static final String MANIFEST = "Cargo.toml";
-    private static final String INTEGRATION_TESTS_DIR = "tests";
-    private static final String WORKSPACE_TABLE = "[workspace]";
-    private static final String WORKSPACE_SUBTABLE_PREFIX = "[workspace.";
-    private static final String MEMBERS_KEY = "members";
-    private static final int MAX_MANIFEST_BYTES = 64 * 1024;
-    private static final int MAX_LISTED_MEMBERS = 6;
+
+    static final String MANIFEST = "Cargo.toml"; // Rust 根清单文件名
+    private static final String INTEGRATION_TESTS_DIR = "tests"; // 根集成测试目录名
+    private static final String WORKSPACE_TABLE = "[workspace]"; // workspace 主表头
+    private static final String WORKSPACE_SUBTABLE_PREFIX = "[workspace."; // workspace 子表前缀
+    private static final String MEMBERS_KEY = "members"; // workspace 成员列表键名
+    private static final int MAX_MANIFEST_BYTES = 64 * 1024; // 清单最大读取字节数
+    private static final int MAX_LISTED_MEMBERS = 6; // 提示语中最多展开的成员数量
 
     record Layout(boolean workspace, List<String> members, boolean rootIntegrationTests) {
     }
@@ -49,8 +50,9 @@ final class CargoProjectHint {
     }
 
     static Layout detect(Path root) {
-        boolean rootTests = Files.isDirectory(root.resolve(INTEGRATION_TESTS_DIR));
-        List<String> lines = readManifestLines(root.resolve(MANIFEST));
+        Path checkedRoot = Checks.isNotNull(root, "root 不能为空");
+        boolean rootTests = Files.isDirectory(checkedRoot.resolve(INTEGRATION_TESTS_DIR));
+        List<String> lines = readManifestLines(checkedRoot.resolve(MANIFEST));
         boolean workspace = false;
         int membersStart = -1;
         for (int i = 0; i < lines.size() && membersStart < 0; i++) {
@@ -66,7 +68,7 @@ final class CargoProjectHint {
         return new Layout(workspace, members, rootTests);
     }
 
-    /** 只解析 {@code [workspace]} 表内的 members 数组（支持单行与多行写法），遇到下一个表头即停止。 */
+    /** 只解析 [workspace] 表内的 members 数组（支持单行与多行写法），遇到下一个表头即停止。 */
     private static List<String> parseMembers(List<String> lines, int start) {
         List<String> members = new ArrayList<>();
         boolean inMembers = false;
@@ -111,8 +113,8 @@ final class CargoProjectHint {
         }
     }
 
-    /** 去掉 TOML 行尾注释；成员路径里不会出现 #，按首个 # 截断即可。 */
     private static String stripComment(String line) {
+        // 成员路径里不会出现 #，按首个 # 截断行尾注释即可
         int hash = line.indexOf('#');
         return (hash >= 0 ? line.substring(0, hash) : line).strip();
     }

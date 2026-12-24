@@ -65,4 +65,18 @@ class RepositoryBriefCacheTest {
 
         assertNull(cache.cached("abc", "fp-1"), "数据目录缺失时静默当作未命中");
     }
+
+    @Test
+    void failedMoveCleansUpStagingTempFile() throws Exception {
+        RepositoryBriefCache cache = new RepositoryBriefCache(dir);
+        Path blockingDir = Files.createDirectories(dir.resolve("blocked.txt"));
+        Files.writeString(blockingDir.resolve("keep.txt"), "x");
+
+        cache.store("blocked", "fp-1", "正文");
+
+        try (var entries = Files.list(dir)) {
+            long leftoverTmp = entries.filter(p -> p.getFileName().toString().endsWith(".tmp")).count();
+            assertEquals(0, leftoverTmp, "落盘失败时必须清理 staging 临时文件");
+        }
+    }
 }

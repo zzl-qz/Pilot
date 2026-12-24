@@ -7,34 +7,34 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 仓库快照的跨会话缓存：按工作区存放「指纹 + 快照正文」，指纹没变就不再重新生成。
- *
- * <p>快照本身仍要进每个新会话（模型没有跨会话记忆），省下的是重复的 git 调用、
- * 目录遍历与 lint 发现；指纹覆盖分支、未提交改动和顶层条目，这些一变就重新生成。
- * 缓存读不出来只当作未命中，不影响正常注入。
+ * 仓库快照的跨会话磁盘缓存：按工作区存放「指纹 + 快照正文」，指纹未变时跳过重复扫描。
+ * 缓存读失败一律按未命中处理，不影响正常注入。
  */
 @Slf4j
-final class RepositoryBriefCache {
-    private static final int KEY_LENGTH = 16;
+class RepositoryBriefCache {
 
-    private final Path dir;
+    private static final int KEY_LENGTH = 16; // 工作区路径摘要前缀长度
+
+    private final Path dir; // 缓存落盘目录（允许为 null，表示禁用磁盘缓存）
 
     RepositoryBriefCache(Path dir) {
         this.dir = dir;
     }
 
-    /** 工作区绝对路径的短摘要，避免把长路径直接当文件名。 */
+    /** 计算工作区绝对路径的短摘要，避免直接把长路径当作文件名。 */
     static String key(Path workspace) {
-        return Sha256.hex(workspace.toAbsolutePath().normalize().toString()).substring(0, KEY_LENGTH);
+        Path checked = Checks.isNotNull(workspace, "workspace 不能为空");
+        return Sha256.hex(checked.toAbsolutePath().normalize().toString()).substring(0, KEY_LENGTH);
     }
 
     /** 指纹一致时返回上次的快照正文；文件缺失、损坏或不一致都返回 null。 */
     String cached(String key, String fingerprint) {
-        if (dir == null) {
+        if (dir == null || key == null || fingerprint == null) {
             return null;
         }
         Path file = file(key);
@@ -52,18 +52,28 @@ final class RepositoryBriefCache {
     }
 
     void store(String key, String fingerprint, String text) {
-        if (dir == null) {
+        if (dir == null || key == null || fingerprint == null || text == null) {
             return;
         }
         Path file = file(key);
+        Path staging = null;
         try {
             Files.createDirectories(dir);
-            Path staging = Files.createTempFile(dir, key, ".tmp");
+            staging = Files.createTempFile(dir, key, ".tmp");
             Files.writeString(staging, fingerprint + "\n" + text, StandardCharsets.UTF_8);
             Files.move(staging, file, StandardCopyOption.REPLACE_EXISTING);
+            staging = null;
         } catch (IOException e) {
             // 缓存写失败不影响本轮注入，下一轮会重新生成
             log.debug("仓库快照缓存写入失败", e);
+        } finally {
+            if (staging != null) {
+                try {
+                    Files.deleteIfExists(staging);
+                } catch (IOException ignored) {
+                    // 临时文件清理失败不阻断主流程
+                }
+            }
         }
     }
 

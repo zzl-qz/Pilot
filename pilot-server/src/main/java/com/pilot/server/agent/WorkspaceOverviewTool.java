@@ -7,27 +7,27 @@ import java.util.stream.Collectors;
 
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.multi.WorkspaceOverviewService;
 
 /**
- * 监督会话用的只读汇总：当前工作区里谁在跑、卡在哪、哪些文件撞在一起。
- *
- * <p>只读，不返回文件正文，也不提供任何改代码或接受变更的通道；
- * 它给出的只是建议，最终仍由用户决定。
+ * 监督会话用的只读汇总：当前工作区里谁在跑、卡在哪、哪些独立 worktree 活跃。
+ * 只读，不返回文件正文，也不提供任何改代码或接受变更的通道。
  */
 @ToolMeta(name = "workspace_overview",
-    description = "汇总当前工作区里所有会话在跑什么：谁占着运行、哪些后台命令还在跑、活跃的独立 worktree。" + "只读，不返回文件正文，不改任何文件；只给建议，由用户决定怎么处理。",
+    description = "汇总当前工作区里所有会话在跑什么：谁占着运行、哪些后台命令还在跑、活跃的独立 worktree。只读，不返回文件正文，不改任何文件；只给建议，由用户决定怎么处理。",
     readOnly = true)
-public final class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.EmptyArgs> {
-    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+public class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.EmptyArgs> {
 
-    private final WorkspaceOverviewService overviews;
-    private final Path workspace;
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"); // 汇总时间格式
+
+    private final WorkspaceOverviewService overviews; // 工作区活跃会话与 worktree 聚合服务
+    private final Path workspace; // 绑定的本地工作区根目录
 
     public WorkspaceOverviewTool(WorkspaceOverviewService overviews, Path workspace) {
         super(EmptyArgs.class);
-        this.overviews = overviews;
-        this.workspace = workspace;
+        this.overviews = Checks.isNotNull(overviews, "overviews 不能为空");
+        this.workspace = Checks.isNotNull(workspace, "workspace 不能为空");
     }
 
     @Override

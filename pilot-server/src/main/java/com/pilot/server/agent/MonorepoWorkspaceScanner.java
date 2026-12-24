@@ -1,7 +1,6 @@
 package com.pilot.server.agent;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -17,51 +16,26 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
-
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Monorepo 与多语言子项目发现辅助：解析 {@code pnpm-workspace.yaml}、{@code package.json#workspaces}、
- * 浅层子项目目录以及关键验证 scripts，供 {@link RepositoryContext} 组装仓库摘要。
+ * Monorepo 与多语言子项目发现辅助：解析 pnpm-workspace.yaml、package.json#workspaces、
+ * 浅层子项目目录以及关键验证脚本，供仓库摘要与预定位模块复用。
  */
 @Slf4j
 final class MonorepoWorkspaceScanner {
-    private static final JsonMapper JSON = JsonMapper.builder().build();
-    static final int MAX_BASE_SCRIPTS = 8;
-    static final int MAX_TARGETED_SCRIPTS = 20;
-    private static final int MAX_PACKAGE_SCRIPTS = MAX_BASE_SCRIPTS + MAX_TARGETED_SCRIPTS;
-    static final int MAX_CHILD_NODE_PROJECTS = 16;
-    private static final int MAX_STANDALONE_CHECK_SCRIPTS = 8;
-    private static final int MAX_OTHER_SUBPROJECTS = 8;
-    private static final int MAX_PACKAGE_JSON_BYTES = 64 * 1024;
-    private static final int PRIORITY_TYPECHECK = 10;
-    private static final int PRIORITY_TYPECHECK_VARIANT = 15;
-    private static final int PRIORITY_LINT = 20;
-    private static final int PRIORITY_LINT_VARIANT = 25;
-    private static final int PRIORITY_TEST = 30;
-    private static final int PRIORITY_BUILD = 40;
-    private static final int PRIORITY_BUILD_VARIANT = 45;
-    private static final int PRIORITY_DOMAIN_CHECK = 50;
-    private static final int PRIORITY_DOMAIN_VERIFY = 52;
-    private static final int PRIORITY_DOMAIN_TEST = 55;
-    private static final int PRIORITY_OTHER_KEY = 60;
-    private static final List<String> PRIORITY_APP_PREFIXES = List.of("apps/", "services/", "web/");
+
+    static final int MAX_BASE_SCRIPTS = MonorepoWorkspaceScripts.MAX_BASE_SCRIPTS; // 基础门禁脚本上限
+    static final int MAX_TARGETED_SCRIPTS = MonorepoWorkspaceScripts.MAX_TARGETED_SCRIPTS; // 定向检查脚本上限
+    static final int MAX_CHILD_NODE_PROJECTS = 16; // 摘要中最多展示的 Node 子项目数量
+    private static final int MAX_STANDALONE_CHECK_SCRIPTS = 8; // 单包独立检查脚本展示上限
+    private static final int MAX_OTHER_SUBPROJECTS = 8; // 其他语言子项目展示上限
+    private static final Pattern LEADING_DOT_OR_TRAILING_SLASH = Pattern.compile("^(?:\\./)++|/++$");
+
+    private static final List<String> PRIORITY_APP_PREFIXES = List.of("apps/", "services/", "web/"); // 业务应用优先前缀
     private static final Set<String> MONOREPO_CONTAINER_DIRS =
         Set.of("apps", "packages", "services", "libs", "modules", "workspaces", "frontend", "backend", "web", "server");
-    private static final List<String> KEY_SCRIPT_PREFIXES = List.of("test", "lint", "tsc", "typecheck", "type-check",
-        "vue-tsc", "eslint", "vitest", "jest", "biome", "check", "build", "verify");
-    private static final Set<String> TYPECHECK_SCRIPTS =
-        Set.of("tsc", "typecheck", "type-check", "check-types", "check:types", "vue-tsc");
-    private static final List<String> TYPECHECK_PREFIXES =
-        List.of("tsc", "typecheck", "type-check", "check-types", "vue-tsc");
-    private static final Set<String> LINT_SCRIPTS = Set.of("lint", "biome:lint", "biome:check", "eslint");
-    private static final List<String> LINT_PREFIXES = List.of("lint", "eslint", "biome");
-    private static final Set<String> TEST_SCRIPTS = Set.of("test", "vitest", "jest");
-    private static final Set<String> BUILD_SCRIPTS = Set.of("build");
-    private static final Pattern STANDALONE_CHECK_FILE =
-        Pattern.compile("^check-.+\\.(?:cjs|mjs|js|sh)$", Pattern.CASE_INSENSITIVE);
     private static final List<String> ROOT_FINGERPRINT_FILES =
         List.of("package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
             "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "pyproject.toml",
@@ -72,12 +46,35 @@ final class MonorepoWorkspaceScanner {
     private static final Set<String> IGNORED_ENTRIES = Set.of(".git", ".pilot", ".idea", ".vscode", ".gradle", ".venv",
         "__pycache__", "node_modules", "target", "build", "dist", "out");
 
-    record NodeSubprojectDiscovery(List<Path> shown, int totalCount) {
+    @Getter
+    static class NodeSubprojectDiscovery {
+
+        private final List<Path> shown; // 截断后的展示子包路径列表
+        private final int totalCount; // 发现的子包总数
+
+        NodeSubprojectDiscovery(List<Path> shown, int totalCount) {
+            this.shown = shown;
+            this.totalCount = totalCount;
+        }
     }
 
-    record PackageScriptsSummary(List<String> baseScripts, List<String> targetedScripts, int omittedCount,
-        boolean slowFullTest) {
+    @Getter
+    static class PackageScriptsSummary {
+
         static final PackageScriptsSummary EMPTY = new PackageScriptsSummary(List.of(), List.of(), 0, false);
+
+        private final List<String> baseScripts; // 基础门禁脚本（typecheck / lint / test / build）
+        private final List<String> targetedScripts; // 领域定向脚本（check:* / verify:* / test:*）
+        private final int omittedCount; // 超配额被省略的关键脚本数量
+        private final boolean slowFullTest; // test 脚本是否含慢速全量套件
+
+        PackageScriptsSummary(List<String> baseScripts, List<String> targetedScripts, int omittedCount,
+            boolean slowFullTest) {
+            this.baseScripts = baseScripts;
+            this.targetedScripts = targetedScripts;
+            this.omittedCount = omittedCount;
+            this.slowFullTest = slowFullTest;
+        }
 
         List<String> allScripts() {
             return Stream.concat(baseScripts.stream(), targetedScripts.stream()).toList();
@@ -91,9 +88,9 @@ final class MonorepoWorkspaceScanner {
     private MonorepoWorkspaceScanner() {
     }
 
-    /** 发现 monorepo（pnpm-workspace.yaml / package.json#workspaces，含 !negation）及容器目录中的 Node 子包。 */
+    /** 发现 monorepo（含 !negation）及容器目录中的 Node 子包。 */
     static List<Path> discoverNodeSubprojects(Path root) {
-        return discoverNodeSubprojectsWithTotal(root).shown();
+        return discoverNodeSubprojectsWithTotal(root).getShown();
     }
 
     static NodeSubprojectDiscovery discoverNodeSubprojectsWithTotal(Path root) {
@@ -103,13 +100,13 @@ final class MonorepoWorkspaceScanner {
         return new NodeSubprojectDiscovery(shown, sorted.size());
     }
 
-    /** 全量发现并按 apps/services/web 优先排序的 Node 子包相对路径（供 PreFlightLocator 复用）。 */
+    /** 全量发现并按 apps/services/web 优先排序的 Node 子包相对路径。 */
     static List<String> discoverAllNodeSubprojectRelPaths(Path root) {
         Path normalizedRoot = root.toAbsolutePath().normalize();
         List<String> includes = new ArrayList<>();
         List<String> excludes = new ArrayList<>();
-        splitPatterns(readPnpmWorkspacePatterns(normalizedRoot), includes, excludes);
-        splitPatterns(readPackageJsonWorkspaces(normalizedRoot), includes, excludes);
+        splitPatterns(MonorepoWorkspaceScripts.readPnpmWorkspacePatterns(normalizedRoot), includes, excludes);
+        splitPatterns(MonorepoWorkspaceScripts.readPackageJsonWorkspaces(normalizedRoot), includes, excludes);
 
         Set<String> relPaths = new TreeSet<>();
         for (String pattern : includes) {
@@ -124,7 +121,7 @@ final class MonorepoWorkspaceScanner {
     static String formatChildNodeProjectsHint(Path root) {
         Path normalizedRoot = root.toAbsolutePath().normalize();
         NodeSubprojectDiscovery discovery = discoverNodeSubprojectsWithTotal(normalizedRoot);
-        List<Path> subprojects = discovery.shown();
+        List<Path> subprojects = discovery.getShown();
         if (subprojects.isEmpty()) {
             return "";
         }
@@ -133,34 +130,10 @@ final class MonorepoWorkspaceScanner {
             String rel = normalizedRoot.relativize(sub).toString().replace('\\', '/');
             entries.add(formatSingleNodeSubproject(rel, sub));
         }
-        String totalSuffix = discovery.totalCount() > subprojects.size() ? "等共 " + discovery.totalCount() + " 个子包" : "";
+        String totalSuffix =
+            discovery.getTotalCount() > subprojects.size() ? "等共 " + discovery.getTotalCount() + " 个子包" : "";
         return "；Node 子项目：" + String.join("、", entries) + totalSuffix
             + "（在子项目 workdir 运行脚本；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化）";
-    }
-
-    private static String formatSingleNodeSubproject(String rel, Path sub) {
-        PackageScriptsSummary summary = inspectPackageScripts(sub.resolve("package.json"));
-        List<String> standalone = discoverStandaloneCheckScripts(sub);
-        if (summary.isEmpty() && standalone.isEmpty()) {
-            return rel;
-        }
-        List<String> parts = new ArrayList<>();
-        List<String> scripts = summary.allScripts();
-        if (!scripts.isEmpty()) {
-            String joined = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-            if (summary.omittedCount() > 0) {
-                joined = joined + "、+" + summary.omittedCount() + " 条见 " + rel + "/package.json";
-            }
-            parts.add(joined);
-        }
-        if (!standalone.isEmpty()) {
-            int show = Math.min(standalone.size(), MAX_STANDALONE_CHECK_SCRIPTS);
-            String joinedFiles =
-                standalone.subList(0, show).stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-            String extra = standalone.size() > show ? "、+" + (standalone.size() - show) : "";
-            parts.add("独立脚本 " + joinedFiles + extra);
-        }
-        return rel + "（" + String.join("；", parts) + "）";
     }
 
     static String formatOtherSubprojectsHint(Path root, boolean hasRootMaven, boolean hasRootGradle,
@@ -194,93 +167,28 @@ final class MonorepoWorkspaceScanner {
         return "；其他语言子项目：" + listed;
     }
 
-    private static String detectOtherStack(Path dir, boolean skipMaven, boolean skipGradle, boolean skipPython,
-        boolean skipRust, boolean skipGo) {
-        if (!skipPython && (hasFile(dir, "pyproject.toml") || hasFile(dir, "requirements.txt"))) {
-            return "Python";
-        }
-        if (!skipRust && hasFile(dir, CargoProjectHint.MANIFEST)) {
-            return "Rust";
-        }
-        if (!skipGo && hasFile(dir, "go.mod")) {
-            return "Go";
-        }
-        if (!skipMaven && hasFile(dir, "pom.xml")) {
-            return "Maven";
-        }
-        if (!skipGradle && (hasFile(dir, "build.gradle") || hasFile(dir, "build.gradle.kts"))) {
-            return "Gradle";
-        }
-        return null;
-    }
-
-    private static boolean hasFile(Path dir, String name) {
-        return Files.isRegularFile(dir.resolve(name));
-    }
-
     static List<String> extractKeyPackageScripts(Path packageJson) {
-        return extractKeyPackageScripts(packageJson, MAX_PACKAGE_SCRIPTS);
+        return MonorepoWorkspaceScripts.extractKeyPackageScripts(packageJson,
+            MonorepoWorkspaceScripts.MAX_PACKAGE_SCRIPTS);
     }
 
     static List<String> extractKeyPackageScripts(Path packageJson, int maxCount) {
-        if (maxCount <= 0) {
-            return List.of();
-        }
-        List<String> all = inspectPackageScripts(packageJson).allScripts();
-        return all.size() <= maxCount ? all : List.copyOf(all.subList(0, maxCount));
+        return MonorepoWorkspaceScripts.extractKeyPackageScripts(packageJson, maxCount);
     }
 
-    /** 双配额抽取关键 scripts：基础门禁 ≤8 条 + 定向检查 check:* / verify:* / test:* ≤20 条，同优先级字典序 tie-break。 */
     static PackageScriptsSummary inspectPackageScripts(Path packageJson) {
-        String raw = readSmallUtf8(packageJson);
-        if (raw.isEmpty()) {
-            return PackageScriptsSummary.EMPTY;
-        }
-        try {
-            JsonNode scripts = JSON.readTree(raw).path("scripts");
-            if (!scripts.isObject()) {
-                return PackageScriptsSummary.EMPTY;
-            }
-            String testBody = scripts.path("test").asString("").toLowerCase(Locale.ROOT);
-            boolean slowFullTest = testBody.contains("--runinband") || testBody.contains("playwright")
-                || testBody.contains("cypress") || testBody.contains("jest");
-            List<String> base = new ArrayList<>();
-            List<String> targeted = new ArrayList<>();
-            for (String name : scripts.propertyNames()) {
-                if (isKeyNodeScript(name)) {
-                    (isTargetedCheckScript(name) ? targeted : base).add(name);
-                }
-            }
-            Comparator<String> order =
-                Comparator.comparingInt(MonorepoWorkspaceScanner::scriptPriority).thenComparing(String::compareTo);
-            List<String> keptBase = base.stream().sorted(order).limit(MAX_BASE_SCRIPTS).toList();
-            List<String> keptTargeted = targeted.stream().sorted(order).limit(MAX_TARGETED_SCRIPTS).toList();
-            return new PackageScriptsSummary(keptBase, keptTargeted,
-                (base.size() - keptBase.size()) + (targeted.size() - keptTargeted.size()), slowFullTest);
-        } catch (RuntimeException e) {
-            log.debug("解析 package.json scripts 失败 ({}): {}", packageJson, e.getMessage());
-            return PackageScriptsSummary.EMPTY;
-        }
+        return MonorepoWorkspaceScripts.inspectPackageScripts(packageJson);
     }
 
-    /** 轻探测项目 {@code scripts/check-*.{cjs,mjs,js,sh}} 独立定向检查脚本。 */
     static List<String> discoverStandaloneCheckScripts(Path projectDir) {
-        Path scriptsDir = projectDir == null ? null : projectDir.resolve("scripts");
-        if (scriptsDir == null || !Files.isDirectory(scriptsDir) || Files.isSymbolicLink(scriptsDir)) {
-            return List.of();
-        }
-        try (Stream<Path> files = Files.list(scriptsDir)) {
-            return files.filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p))
-                .map(p -> p.getFileName().toString()).filter(MonorepoWorkspaceScanner::isStandaloneCheckFileName)
-                .sorted().map(name -> "scripts/" + name).toList();
-        } catch (IOException e) {
-            log.debug("探测 scripts/check-* 失败 ({}): {}", scriptsDir, e.getMessage());
-            return List.of();
-        }
+        return MonorepoWorkspaceScripts.discoverStandaloneCheckScripts(projectDir);
     }
 
-    /** 仅基于 stat 元数据（mtime+size，不读文件内容）计算根与子包清单指纹，供 RepositoryBriefCache 快速命中跳过全盘扫描。 */
+    /** 基于 stat 元数据（mtime+size，不读文件内容）计算根与子包清单指纹，供缓存快速命中。 */
     static String manifestMtimeSignature(Path root, boolean includeTopDirMtime) {
+        if (root == null) {
+            return "";
+        }
         Path normalized = root.toAbsolutePath().normalize();
         StringBuilder sb = new StringBuilder(256);
         if (includeTopDirMtime) {
@@ -309,6 +217,55 @@ final class MonorepoWorkspaceScanner {
         return sb.toString();
     }
 
+    private static String formatSingleNodeSubproject(String rel, Path sub) {
+        PackageScriptsSummary summary = inspectPackageScripts(sub.resolve("package.json"));
+        List<String> standalone = discoverStandaloneCheckScripts(sub);
+        if (summary.isEmpty() && standalone.isEmpty()) {
+            return rel;
+        }
+        List<String> parts = new ArrayList<>();
+        List<String> scripts = summary.allScripts();
+        if (!scripts.isEmpty()) {
+            String joined = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+            if (summary.getOmittedCount() > 0) {
+                joined = joined + "、+" + summary.getOmittedCount() + " 条见 " + rel + "/package.json";
+            }
+            parts.add(joined);
+        }
+        if (!standalone.isEmpty()) {
+            int show = Math.min(standalone.size(), MAX_STANDALONE_CHECK_SCRIPTS);
+            String joinedFiles =
+                standalone.subList(0, show).stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+            String extra = standalone.size() > show ? "、+" + (standalone.size() - show) : "";
+            parts.add("独立脚本 " + joinedFiles + extra);
+        }
+        return rel + "（" + String.join("；", parts) + "）";
+    }
+
+    private static String detectOtherStack(Path dir, boolean skipMaven, boolean skipGradle, boolean skipPython,
+        boolean skipRust, boolean skipGo) {
+        if (!skipPython && (hasFile(dir, "pyproject.toml") || hasFile(dir, "requirements.txt"))) {
+            return "Python";
+        }
+        if (!skipRust && hasFile(dir, CargoProjectHint.MANIFEST)) {
+            return "Rust";
+        }
+        if (!skipGo && hasFile(dir, "go.mod")) {
+            return "Go";
+        }
+        if (!skipMaven && hasFile(dir, "pom.xml")) {
+            return "Maven";
+        }
+        if (!skipGradle && (hasFile(dir, "build.gradle") || hasFile(dir, "build.gradle.kts"))) {
+            return "Gradle";
+        }
+        return null;
+    }
+
+    private static boolean hasFile(Path dir, String name) {
+        return Files.isRegularFile(dir.resolve(name));
+    }
+
     private static void appendChildManifestStats(StringBuilder sb, String relDir, Path dir) {
         for (String manifest : SUBPROJECT_MANIFESTS) {
             appendFileStat(sb, relDir + "/" + manifest, dir.resolve(manifest));
@@ -329,19 +286,6 @@ final class MonorepoWorkspaceScanner {
         }
     }
 
-    private static String readSmallUtf8(Path file) {
-        if (file == null || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            return "";
-        }
-        try {
-            byte[] all = Files.readAllBytes(file);
-            return new String(all, 0, Math.min(all.length, MAX_PACKAGE_JSON_BYTES), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            log.debug("读取清单文件失败 ({}): {}", file, e.getMessage());
-            return "";
-        }
-    }
-
     private static List<Path> listCleanSubdirs(Path dir) {
         if (dir == null || !Files.isDirectory(dir) || Files.isSymbolicLink(dir)) {
             return List.of();
@@ -351,57 +295,6 @@ final class MonorepoWorkspaceScanner {
                 .toList();
         } catch (IOException e) {
             log.debug("列举子目录失败 ({}): {}", dir, e.getMessage());
-            return List.of();
-        }
-    }
-
-    private static List<String> readPnpmWorkspacePatterns(Path root) {
-        String text = readSmallUtf8(root.resolve("pnpm-workspace.yaml"));
-        if (text.isEmpty()) {
-            return List.of();
-        }
-        List<String> patterns = new ArrayList<>();
-        boolean inPackages = false;
-        for (String rawLine : text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
-            String stripped = rawLine.strip();
-            if (stripped.isEmpty() || stripped.startsWith("#")) {
-                continue;
-            }
-            if (!Character.isWhitespace(rawLine.charAt(0))) {
-                inPackages = stripped.startsWith("packages:");
-                continue;
-            }
-            if (inPackages && stripped.startsWith("-")) {
-                String item = stripYamlValue(stripped.substring(1));
-                if (!item.isEmpty()) {
-                    patterns.add(item);
-                }
-            }
-        }
-        return patterns;
-    }
-
-    private static List<String> readPackageJsonWorkspaces(Path root) {
-        String raw = readSmallUtf8(root.resolve("package.json"));
-        if (raw.isEmpty()) {
-            return List.of();
-        }
-        try {
-            JsonNode workspaces = JSON.readTree(raw).path("workspaces");
-            JsonNode array =
-                workspaces.isArray() ? workspaces : (workspaces.isObject() ? workspaces.path("packages") : null);
-            if (array == null || !array.isArray()) {
-                return List.of();
-            }
-            List<String> patterns = new ArrayList<>();
-            for (JsonNode item : array) {
-                String val = item.asString("").strip();
-                if (!val.isEmpty()) {
-                    patterns.add(val);
-                }
-            }
-            return patterns;
-        } catch (RuntimeException ignored) {
             return List.of();
         }
     }
@@ -461,20 +354,6 @@ final class MonorepoWorkspaceScanner {
         return name.isEmpty() || name.startsWith(".") || IGNORED_ENTRIES.contains(name);
     }
 
-    private static String stripYamlValue(String raw) {
-        String s = raw.strip();
-        if (s.isEmpty()) {
-            return "";
-        }
-        char first = s.charAt(0);
-        if (first == '\'' || first == '"') {
-            int end = s.indexOf(first, 1);
-            return end > 0 ? s.substring(1, end).strip() : s.substring(1).strip();
-        }
-        int comment = s.indexOf(" #");
-        return (comment >= 0 ? s.substring(0, comment) : s).strip();
-    }
-
     private static void splitPatterns(List<String> rawPatterns, List<String> includes, List<String> excludes) {
         for (String raw : rawPatterns) {
             String trimmed = raw == null ? "" : raw.strip();
@@ -493,7 +372,7 @@ final class MonorepoWorkspaceScanner {
     }
 
     private static String normalizePattern(String raw) {
-        String s = raw.replace('\\', '/').strip().replaceAll("^(?:\\./)++|/++$", "");
+        String s = LEADING_DOT_OR_TRAILING_SLASH.matcher(raw.replace('\\', '/').strip()).replaceAll("");
         return s.contains("..") ? "" : s;
     }
 
@@ -531,59 +410,5 @@ final class MonorepoWorkspaceScanner {
     private static int subprojectTier(String relPath) {
         String lower = relPath.toLowerCase(Locale.ROOT);
         return PRIORITY_APP_PREFIXES.stream().anyMatch(lower::startsWith) ? 0 : 1;
-    }
-
-    private static boolean isStandaloneCheckFileName(String fileName) {
-        return STANDALONE_CHECK_FILE.matcher(fileName).matches();
-    }
-
-    private static boolean isTargetedCheckScript(String name) {
-        String lower = name.strip().toLowerCase(Locale.ROOT);
-        return !TYPECHECK_SCRIPTS.contains(lower)
-            && (hasPrefixDelim(lower, "check") || hasPrefixDelim(lower, "verify") || hasPrefixDelim(lower, "test"));
-    }
-
-    private static boolean hasPrefixDelim(String lower, String prefix) {
-        return lower.startsWith(prefix + ":") || lower.startsWith(prefix + "-") || lower.startsWith(prefix + "_");
-    }
-
-    private static int scriptPriority(String name) {
-        String lower = name.strip().toLowerCase(Locale.ROOT);
-        if (TYPECHECK_SCRIPTS.contains(lower)) {
-            return PRIORITY_TYPECHECK;
-        }
-        if (TYPECHECK_PREFIXES.stream().anyMatch(p -> hasPrefixDelim(lower, p))) {
-            return PRIORITY_TYPECHECK_VARIANT;
-        }
-        if (LINT_SCRIPTS.contains(lower)) {
-            return PRIORITY_LINT;
-        }
-        if (LINT_PREFIXES.stream().anyMatch(p -> hasPrefixDelim(lower, p))) {
-            return PRIORITY_LINT_VARIANT;
-        }
-        if (TEST_SCRIPTS.contains(lower)) {
-            return PRIORITY_TEST;
-        }
-        if (BUILD_SCRIPTS.contains(lower)) {
-            return PRIORITY_BUILD;
-        }
-        if (hasPrefixDelim(lower, "build")) {
-            return PRIORITY_BUILD_VARIANT;
-        }
-        if (hasPrefixDelim(lower, "check")) {
-            return PRIORITY_DOMAIN_CHECK;
-        }
-        if (hasPrefixDelim(lower, "verify")) {
-            return PRIORITY_DOMAIN_VERIFY;
-        }
-        return hasPrefixDelim(lower, "test") ? PRIORITY_DOMAIN_TEST : PRIORITY_OTHER_KEY;
-    }
-
-    private static boolean isKeyNodeScript(String name) {
-        if (name == null || name.isBlank()) {
-            return false;
-        }
-        String lower = name.strip().toLowerCase(Locale.ROOT);
-        return KEY_SCRIPT_PREFIXES.stream().anyMatch(p -> lower.equals(p) || hasPrefixDelim(lower, p));
     }
 }

@@ -1,0 +1,208 @@
+package com.pilot.server.agent;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import com.pilot.core.exec.ProjectToolchainResolver;
+import com.pilot.core.runtime.ExecutablePath;
+import com.pilot.core.util.HostOs;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 仓库多语言构建方式与工具链提示生成器：识别根清单、Node/Python 细节、目标 JDK 与静态质量约束。
+ */
+@Slf4j
+final class RepositoryContextBuildHints {
+
+    private static final int MAX_ROOT_STANDALONE_SCRIPTS = 6; // 根 Node 项目最多列出的独立检查脚本数
+
+    private RepositoryContextBuildHints() {
+    }
+
+    static String buildHint(Path root) {
+        return buildHint(root, HostOs.isWindows(), RepositoryContextBuildHints::isCommandInstalled);
+    }
+
+    static String buildHint(Path root, boolean windows, Predicate<String> commandExists) {
+        List<String> rootHints = new ArrayList<>();
+
+        // 1. 逐一识别根目录声明的各类语言/构建清单（多语言混排不短路）
+        boolean hasRootMaven = Files.isRegularFile(root.resolve("pom.xml"));
+        if (hasRootMaven) {
+            boolean hasWrapper =
+                Files.isRegularFile(root.resolve("mvnw")) || Files.isRegularFile(root.resolve("mvnw.cmd"));
+            rootHints.add(hasWrapper ? "Maven 项目：优先用工作区的 `mvnw`" : "Maven 项目：工作区无 `mvnw`，直接使用系统 `mvn`");
+        }
+        boolean hasRootGradle =
+            Files.isRegularFile(root.resolve("build.gradle")) || Files.isRegularFile(root.resolve("build.gradle.kts"));
+        if (hasRootGradle) {
+            boolean hasWrapper =
+                Files.isRegularFile(root.resolve("gradlew")) || Files.isRegularFile(root.resolve("gradlew.bat"));
+            rootHints.add(hasWrapper ? "Gradle 项目：优先用工作区的 `gradlew`" : "Gradle 项目：工作区无 `gradlew`，直接使用系统 `gradle`");
+        }
+        if (Files.isRegularFile(root.resolve("package.json"))) {
+            rootHints.add(buildNodeHint(root));
+        }
+        boolean hasRootPython = Files.isRegularFile(root.resolve("pyproject.toml"))
+            || Files.isRegularFile(root.resolve("requirements.txt"));
+        if (hasRootPython) {
+            rootHints.add(buildPythonHint(root, windows, commandExists));
+        }
+        boolean hasRootRust = Files.isRegularFile(root.resolve(CargoProjectHint.MANIFEST));
+        if (hasRootRust) {
+            rootHints.add(CargoProjectHint.describe(root));
+        }
+        boolean hasRootGo = Files.isRegularFile(root.resolve("go.mod"));
+        if (hasRootGo) {
+            rootHints.add("Go 项目：`go build ./...` / `go test ./...`");
+        }
+        appendSecondaryEcosystemHints(root, rootHints);
+
+        // 2. 拼接工具链约束、Monorepo Node 子包及其他语言子项目提示
+        String primary = rootHints.isEmpty() ? "未识别到根目录构建文件，改动后按项目实际情况验证" : String.join("；", rootHints);
+        String toolchainSuffix = detectToolchainAndRuleHint(root);
+        String nodeHint = MonorepoWorkspaceScanner.formatChildNodeProjectsHint(root);
+        String otherSubHint = MonorepoWorkspaceScanner.formatOtherSubprojectsHint(root, hasRootMaven, hasRootGradle,
+            hasRootPython, hasRootRust, hasRootGo);
+        return primary + toolchainSuffix + nodeHint + otherSubHint;
+    }
+
+    static boolean isCommandOnPath(String command, String pathEnv, String homeDir, boolean windows) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        String augmented = ExecutablePath.augmentDeveloperPath(pathEnv, homeDir, windows);
+        List<Path> dirs = new ArrayList<>();
+        for (String entry : augmented.split(Pattern.quote(windows ? ";" : ":"))) {
+            String clean = entry.strip();
+            if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
+                clean = clean.substring(1, clean.length() - 1);
+            }
+            if (!clean.isEmpty()) {
+                try {
+                    dirs.add(Path.of(clean));
+                } catch (RuntimeException e) {
+                    log.debug("忽略非法 PATH 条目 ({}): {}", clean, e.getMessage());
+                }
+            }
+        }
+        return ExecutablePath.executableCandidates(dirs.stream(), command, windows).anyMatch(Files::isRegularFile);
+    }
+
+    private static void appendSecondaryEcosystemHints(Path root, List<String> rootHints) {
+        if (Files.isRegularFile(root.resolve("pubspec.yaml"))) {
+            rootHints.add("Flutter/Dart 项目：`flutter test` / `dart test`");
+        }
+        if (Files.isRegularFile(root.resolve("Package.swift"))) {
+            rootHints.add("Swift 项目：`swift test` / `swift build`");
+        }
+        if (Files.isRegularFile(root.resolve("BUILD.bazel")) || Files.isRegularFile(root.resolve("WORKSPACE"))
+            || Files.isRegularFile(root.resolve("MODULE.bazel"))) {
+            rootHints.add("Bazel 项目：`bazel test //...` / `bazel build //...`");
+        }
+        if (rootHints.isEmpty()
+            && (Files.isRegularFile(root.resolve("CMakeLists.txt")) || Files.isRegularFile(root.resolve("Makefile")))) {
+            rootHints.add("C/C++ / Make 项目：先检查 Makefile / CMakeLists.txt 目标后构建测试");
+        }
+    }
+
+    private static String buildNodeHint(Path root) {
+        String pm = Files.isRegularFile(root.resolve("pnpm-lock.yaml")) ? "pnpm"
+            : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
+                : (Files.isRegularFile(root.resolve("bun.lock")) || Files.isRegularFile(root.resolve("bun.lockb")))
+                    ? "bun" : "npm";
+        MonorepoWorkspaceScanner.PackageScriptsSummary summary =
+            MonorepoWorkspaceScanner.inspectPackageScripts(root.resolve("package.json"));
+        List<String> scripts = summary.allScripts();
+        List<String> standalone = MonorepoWorkspaceScanner.discoverStandaloneCheckScripts(root);
+        boolean hasTsOrBiome = Files.isRegularFile(root.resolve("tsconfig.json"))
+            || Files.isRegularFile(root.resolve("biome.json")) || Files.isRegularFile(root.resolve("biome.jsonc"))
+            || scripts.stream().anyMatch(s -> s.contains("tsc") || s.contains("typecheck") || s.contains("type-check")
+                || s.contains("check-types") || s.contains("biome"));
+        String safetyNote = hasTsOrBiome ? "；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化" : "";
+        String slowNote = summary.isSlowFullTest() ? "；全量 `test` 含慢速套件（如 `jest --runInBand`），优先跑定向脚本或单文件过滤" : "";
+        if (!scripts.isEmpty() || !standalone.isEmpty()) {
+            List<String> sections = new ArrayList<>();
+            if (!summary.getTargetedScripts().isEmpty() || !standalone.isEmpty()) {
+                List<String> fastItems = new ArrayList<>();
+                summary.getTargetedScripts().forEach(s -> fastItems.add("`" + s + "`"));
+                standalone.stream().limit(MAX_ROOT_STANDALONE_SCRIPTS).forEach(s -> fastItems.add("`" + s + "`"));
+                sections.add("快定向脚本优先（" + String.join("、", fastItems) + "）");
+            }
+            if (!summary.getBaseScripts().isEmpty()) {
+                String baseList =
+                    summary.getBaseScripts().stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+                sections.add("基础门禁（" + baseList + "）");
+            }
+            String omittedNote =
+                summary.getOmittedCount() > 0 ? "（+" + summary.getOmittedCount() + " 条见 package.json）" : "";
+            return "Node 项目（" + pm + "）：" + String.join("；", sections) + omittedNote + "，优先用 `" + pm
+                + " run <script>`（避免盲跑 `" + pm + " exec`" + slowNote + safetyNote + "）";
+        }
+        return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
+            + (safetyNote.isEmpty() ? "" : "（" + safetyNote.substring(1) + "）");
+    }
+
+    private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists) {
+        boolean hasUvLock = Files.isRegularFile(root.resolve("uv.lock"));
+        boolean uvInstalled = hasUvLock && commandExists.test("uv");
+        boolean poetryInstalled = Files.isRegularFile(root.resolve("poetry.lock")) && commandExists.test("poetry");
+        Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(root, windows);
+        String venvPytest = null;
+        String venvPython = null;
+        List<String> venvBins = new ArrayList<>();
+        if (venv.isPresent()) {
+            String sep = windows ? "\\" : "/";
+            String binName = windows ? "Scripts" : "bin";
+            String venvRel =
+                root.toAbsolutePath().normalize().relativize(venv.get()).toString().replace('/', windows ? '\\' : '/');
+            Path binDir = venv.get().resolve(binName);
+            String pytestExe = windows ? "pytest.exe" : "pytest";
+            if (Files.isRegularFile(binDir.resolve(pytestExe))) {
+                venvPytest = venvRel + sep + binName + sep + pytestExe;
+                venvBins.add("`" + venvPytest + "`");
+            }
+            String pyExe =
+                windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
+            if (Files.isRegularFile(binDir.resolve(pyExe))) {
+                venvPython = venvRel + sep + binName + sep + pyExe;
+                venvBins.add("`" + venvPython + "`");
+            }
+        }
+        String primary = uvInstalled ? "uv run pytest" : venvPytest != null ? venvPytest
+            : venvPython != null ? venvPython + " -m pytest" : poetryInstalled ? "poetry run pytest" : "pytest";
+        List<String> notes = new ArrayList<>();
+        if (hasUvLock && !uvInstalled) {
+            notes.add("检测到 uv.lock 但本机未安装 uv，勿执行 uv run");
+        }
+        if (!venvBins.isEmpty()) {
+            notes.add("已检测到虚拟环境：" + String.join("、", venvBins));
+        }
+        String noteText = notes.isEmpty() ? "" : "（" + String.join("；", notes) + "）";
+        return "Python 项目：优先用 `" + primary + "` 或项目声明的测试命令" + noteText;
+    }
+
+    private static boolean isCommandInstalled(String command) {
+        return isCommandOnPath(command, System.getenv("PATH"), System.getProperty("user.home", ""), HostOs.isWindows());
+    }
+
+    private static String detectToolchainAndRuleHint(Path root) {
+        StringBuilder sb = new StringBuilder();
+        var requiredJava = ProjectToolchainResolver.detectRequiredJavaMajor(root);
+        if (requiredJava.isPresent()) {
+            sb.append("；声明目标 JDK ").append(requiredJava.getAsInt()).append("（命令运行期自动匹配本机同版本 JDK）");
+        }
+        String constraints = ProjectToolchainResolver.detectQualityConstraints(root);
+        if (!constraints.isEmpty()) {
+            sb.append("；静态约束：").append(constraints);
+        }
+        return sb.toString();
+    }
+}

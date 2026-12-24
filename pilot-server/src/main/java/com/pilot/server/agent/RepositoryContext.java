@@ -9,7 +9,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
@@ -21,49 +20,52 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import com.pilot.core.exec.ProcessSupport;
-import com.pilot.core.exec.ProjectToolchainResolver;
 import com.pilot.core.lint.ProjectLint;
 import com.pilot.core.message.Message;
 import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.core.prompt.PromptLibrary;
-import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.tool.code.RepoMapBuilder;
-import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 采集工作区状态，并在状态变化时把仓库快照注入运行历史。
- *
- * <p>快照以 user 消息保存，避免动态 Git 状态破坏 system 前缀缓存；正文按工作区指纹缓存，
- * 会话内只在分支、提交或改动数量变化后追加。
+ * 采集工作区状态，并在状态实质变化时把仓库快照注入运行历史。
+ * 快照以 user 消息保存以避免动态 Git 状态破坏 system 前缀缓存，正文按工作区指纹落盘复用。
  */
 @Slf4j
-final class RepositoryContext {
-    private static final PromptLibrary PROMPTS = PromptLibrary.standard();
-    private static final int MAX_TREE_ENTRIES = 30;
-    private static final int MAX_GIT_CHANGES = 12;
-    private static final int COMPACT_REPO_MAP_CHARS = 2_000;
-    private static final long GIT_TIMEOUT_MS = 2_000L;
-    private static final String NON_GIT = "<no-git>";
-    private static final String REPO_MAP_HEADER_PREFIX = "# Repo Map (";
+class RepositoryContext {
+
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准仓库摘要模板库
+    private static final int MAX_TREE_ENTRIES = 30; // 详细模式下顶层目录展示上限
+    private static final int MAX_GIT_CHANGES = 12; // 详细模式下未提交改动展示上限
+    private static final int COMPACT_REPO_MAP_CHARS = 2_000; // 紧凑 Repo Map 字符上限
+    private static final long GIT_TIMEOUT_MS = 2_000L; // 单次 git 探测超时（毫秒）
+    private static final int MAX_GIT_OUTPUT_BYTES = 256 * 1024; // git 输出截断上限
+    private static final String NON_GIT = "<no-git>"; // 非 Git 工作区指纹标记
+    private static final String BRIEF_HEADER_PREFIX = "## 仓库现状"; // 历史摘要识别前缀
+    private static final String REPO_MAP_HEADER_PREFIX = "# Repo Map ("; // 紧凑 Repo Map 标题前缀
+    private static final Pattern VOLATILE_GIT_COUNT =
+        Pattern.compile("，(?:工作区干净|(?:有 )?\\d+ 个文件未提交[：:]?(?:\\n- [^\\n]*+)*+)");
     private static final Set<String> IGNORED_ENTRIES = Set.of(".git", ".pilot", ".idea", ".vscode", ".gradle", ".venv",
         "__pycache__", "node_modules", "target", "build", "dist", "out");
 
-    private final AgentProperties properties;
-    private final WorkspaceToolFactory toolFactory;
-    private final RepositoryBriefCache repositoryBriefs;
-    private final BooleanSupplier lintGateEnabled;
-    private final Function<Path, String> compactRepoMapProvider;
-    private final Map<String, String> sessionBriefs = new ConcurrentHashMap<>();
+    private final AgentProperties properties; // Agent 配置项（控制摘要开关与详略程度）
+    private final WorkspaceToolFactory toolFactory; // 工作区路径解析器
+    private final RepositoryBriefCache repositoryBriefs; // 跨会话仓库摘要磁盘缓存
+    private final BooleanSupplier lintGateEnabled; // 规范收尾门禁实时开关读取器
+    private final Function<Path, String> compactRepoMapProvider; // 确定性紧凑 Repo Map 生成函数
+    private final Map<String, String> sessionBriefs = new ConcurrentHashMap<>(); // 会话级已注入指纹表
 
     RepositoryContext(AgentProperties properties, WorkspaceToolFactory toolFactory,
         RepositoryBriefCache repositoryBriefs) {
-        this(properties, toolFactory, repositoryBriefs, properties::lintGateEnabledValue,
+        this(properties, toolFactory, repositoryBriefs,
+            Checks.isNotNull(properties, "properties 不能为空")::lintGateEnabledValue,
             RepositoryContext::compactRepoMap);
     }
 
@@ -75,15 +77,13 @@ final class RepositoryContext {
     RepositoryContext(AgentProperties properties, WorkspaceToolFactory toolFactory,
         RepositoryBriefCache repositoryBriefs, BooleanSupplier lintGateEnabled,
         Function<Path, String> compactRepoMapProvider) {
-        this.properties = properties;
-        this.toolFactory = toolFactory;
-        this.repositoryBriefs = repositoryBriefs;
-        this.lintGateEnabled = lintGateEnabled == null ? properties::lintGateEnabledValue : lintGateEnabled;
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+        this.toolFactory = Checks.isNotNull(toolFactory, "toolFactory 不能为空");
+        this.repositoryBriefs = Checks.isNotNull(repositoryBriefs, "repositoryBriefs 不能为空");
+        this.lintGateEnabled = lintGateEnabled == null ? this.properties::lintGateEnabledValue : lintGateEnabled;
         this.compactRepoMapProvider =
             compactRepoMapProvider == null ? RepositoryContext::compactRepoMap : compactRepoMapProvider;
     }
-
-    private static final String BRIEF_HEADER_PREFIX = "## 仓库现状";
 
     List<Message> withRepositoryBrief(List<Message> history, String workspace, String sessionId) {
         if (!properties.repositoryBriefEnabled()) {
@@ -98,17 +98,22 @@ final class RepositoryContext {
         if (!Files.isDirectory(root)) {
             return history;
         }
+
+        // 1. 先比对会话内稳定指纹（不含易变的未提交文件数），未变化直接复用原历史
         boolean lintEnabled = lintGateEnabled.getAsBoolean();
         RepoState state = repoState(root);
         String fingerprint = sessionFingerprint(root, state, lintEnabled);
         if (fingerprint.equals(sessionBriefs.get(sessionId))) {
             return history;
         }
+
+        // 2. 生成或从磁盘缓存读取最新仓库现状
         String brief = repositoryBrief(root, state, lintEnabled);
         if (brief.isEmpty()) {
             return history;
         }
-        // 服务重启后内存 sessionBriefs 为空：检查历史中是否已注入结构等价的仓库现状，避免跨重启/多轮重复追加破坏 KV 前缀缓存。
+
+        // 3. 服务重启后内存指纹为空：检查历史中是否已有结构等价快照，避免重复追加破坏 KV 前缀缓存
         String latestExisting = latestBriefInHistory(history);
         if (latestExisting != null && sameStructuralBrief(latestExisting, brief)) {
             sessionBriefs.put(sessionId, fingerprint);
@@ -118,6 +123,26 @@ final class RepositoryContext {
         List<Message> seeded = new ArrayList<>(history);
         seeded.add(Message.user(brief));
         return List.copyOf(seeded);
+    }
+
+    static String buildHint(Path root, boolean windows, Predicate<String> commandExists) {
+        return RepositoryContextBuildHints.buildHint(root, windows, commandExists);
+    }
+
+    static List<Path> discoverNodeSubprojects(Path root) {
+        return MonorepoWorkspaceScanner.discoverNodeSubprojects(root);
+    }
+
+    static List<String> extractKeyPackageScripts(Path packageJson) {
+        return MonorepoWorkspaceScanner.extractKeyPackageScripts(packageJson);
+    }
+
+    static List<String> extractKeyPackageScripts(Path packageJson, int maxCount) {
+        return MonorepoWorkspaceScanner.extractKeyPackageScripts(packageJson, maxCount);
+    }
+
+    static boolean isCommandOnPath(String command, String pathEnv, String homeDir, boolean windows) {
+        return RepositoryContextBuildHints.isCommandOnPath(command, pathEnv, homeDir, windows);
     }
 
     private static String latestBriefInHistory(List<Message> history) {
@@ -134,7 +159,7 @@ final class RepositoryContext {
         return null;
     }
 
-    /** 忽略未提交文件数量与代码骨架增量漂移，仅在分支、构建方式或规范门禁状态实质变化时才视为需要重新注入。 */
+    /** 忽略未提交文件数与代码骨架增量漂移，仅在分支、构建方式或规范门禁实质变化时重注。 */
     private static boolean sameStructuralBrief(String existing, String candidate) {
         if (existing.equals(candidate)) {
             return true;
@@ -149,22 +174,22 @@ final class RepositoryContext {
     }
 
     private static String normalizeVolatileGitCount(String brief) {
-        return brief.replaceAll("，(?:工作区干净|(?:有 )?\\d+ 个文件未提交[：:]?(?:\\n- [^\\n]*+)*+)", "");
+        return VOLATILE_GIT_COUNT.matcher(brief).replaceAll("");
     }
 
-    /** 仓库现状包括 Git、构建方式、规范检查与确定性紧凑 Repo Map；先按轻量元数据指纹查缓存，命中时直接跳过目录与 RepoMap 扫描。 */
+    /** 按轻量元数据指纹先查磁盘缓存，命中时直接跳过目录遍历与 Repo Map 扫描。 */
     private String repositoryBrief(Path root, RepoState state, boolean lintEnabled) {
         boolean detailed = properties.repositoryBriefDetailed();
         String key = RepositoryBriefCache.key(root);
         String manifestSig = MonorepoWorkspaceScanner.manifestMtimeSignature(root, detailed);
-        String fingerprint = Sha256.hex(state.branch() + "\u0000" + state.head() + "\u0000" + state.status() + "\u0000"
-            + detailed + "\u0000" + lintEnabled + "\u0000" + manifestSig);
+        String fingerprint = Sha256.hex(state.getBranch() + "\u0000" + state.getHead() + "\u0000" + state.getStatus()
+            + "\u0000" + detailed + "\u0000" + lintEnabled + "\u0000" + manifestSig);
         String cached = repositoryBriefs.cached(key, fingerprint);
         if (cached != null) {
             return cached;
         }
         String tree = detailed ? workspaceTree(root) : "";
-        String build = buildHint(root);
+        String build = RepositoryContextBuildHints.buildHint(root);
         String repoMap = compactRepoMapProvider.apply(root);
         try {
             String base = PROMPTS.render(detailed ? "context/repository" : "context/repository-brief", Map.of("tree",
@@ -191,7 +216,7 @@ final class RepositoryContext {
         }
     }
 
-    /** 单文件/空仓库保持极简，仅在具备多模块/入口/路由/前端信号或至少 2 个核心符号文件时附带确定性 Repo Map。 */
+    /** 单文件/空仓库保持极简，仅在具备多模块/入口/路由/前端信号或至少 2 个核心符号文件时附带 Repo Map。 */
     private static boolean hasSubstantialRepoMap(String map) {
         if (map.contains("\nModules:") || map.contains("\nEntrypoints:") || map.contains("\nRoutes:")
             || map.contains("\nFrontend:")) {
@@ -218,9 +243,6 @@ final class RepositoryContext {
             pos = nl + 1;
         }
         return false;
-    }
-
-    private record RepoState(boolean git, String branch, String status, String head) {
     }
 
     private static RepoState repoState(Path root) {
@@ -254,11 +276,11 @@ final class RepositoryContext {
 
     private static String sessionFingerprint(Path root, RepoState state, boolean lintEnabled) {
         String manifestSig = MonorepoWorkspaceScanner.manifestMtimeSignature(root, false);
-        if (!state.git()) {
+        if (!state.isGit()) {
             return NON_GIT + "\u0000" + manifestSig + "\u0000" + lintEnabled;
         }
-        // 不把易变的 dirty 文件数纳入会话指纹，仅在分支、HEAD、门禁或清单变更时刷新。
-        return state.branch() + "\u0000" + state.head() + "\u0000" + manifestSig + "\u0000" + lintEnabled;
+        // 不把易变的 dirty 文件数纳入会话指纹，仅在分支、HEAD、门禁或清单变更时刷新
+        return state.getBranch() + "\u0000" + state.getHead() + "\u0000" + manifestSig + "\u0000" + lintEnabled;
     }
 
     private String lintNote(Path root, boolean lintEnabled) {
@@ -319,20 +341,20 @@ final class RepositoryContext {
     }
 
     private static String gitState(RepoState state, boolean detailed) {
-        if (state.status() == null) {
-            return state.git() ? "分支 `" + state.branch() + "`（无法读取未提交改动）" : "不是 git 仓库";
+        if (state.getStatus() == null) {
+            return state.isGit() ? "分支 `" + state.getBranch() + "`（无法读取未提交改动）" : "不是 git 仓库";
         }
-        List<String> lines = state.status().lines().filter(line -> !line.isBlank()).toList();
+        List<String> lines = state.getStatus().lines().filter(line -> !line.isBlank()).toList();
         if (lines.isEmpty()) {
-            return "分支 `" + state.branch() + "`，工作区干净";
+            return "分支 `" + state.getBranch() + "`，工作区干净";
         }
         if (!detailed) {
-            return "分支 `" + state.branch() + "`，" + lines.size() + " 个文件未提交";
+            return "分支 `" + state.getBranch() + "`，" + lines.size() + " 个文件未提交";
         }
         String listed =
             lines.stream().limit(MAX_GIT_CHANGES).map(line -> "- " + line.strip()).collect(Collectors.joining("\n"));
         String more = lines.size() > MAX_GIT_CHANGES ? "\n- …（还有 " + (lines.size() - MAX_GIT_CHANGES) + " 个）" : "";
-        return "分支 `" + state.branch() + "`，有 " + lines.size() + " 个文件未提交：\n" + listed + more;
+        return "分支 `" + state.getBranch() + "`，有 " + lines.size() + " 个文件未提交：\n" + listed + more;
     }
 
     private static String branchName(Path root) {
@@ -395,7 +417,7 @@ final class RepositoryContext {
         builder.directory(root.toFile());
         builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
         try {
-            var captured = ProcessSupport.captureUtf8(builder, Duration.ofMillis(GIT_TIMEOUT_MS), 256 * 1024);
+            var captured = ProcessSupport.captureUtf8(builder, Duration.ofMillis(GIT_TIMEOUT_MS), MAX_GIT_OUTPUT_BYTES);
             return captured.exitCode() == 0 ? captured.output() : null;
         } catch (IOException | TimeoutException e) {
             return null;
@@ -405,188 +427,19 @@ final class RepositoryContext {
         }
     }
 
-    private static String buildHint(Path root) {
-        return buildHint(root, HostOs.isWindows(), RepositoryContext::isCommandInstalled);
-    }
+    @Getter
+    private static class RepoState {
 
-    static String buildHint(Path root, boolean windows, Predicate<String> commandExists) {
-        List<String> rootHints = new ArrayList<>();
-        boolean hasRootMaven = Files.isRegularFile(root.resolve("pom.xml"));
-        if (hasRootMaven) {
-            boolean hasWrapper =
-                Files.isRegularFile(root.resolve("mvnw")) || Files.isRegularFile(root.resolve("mvnw.cmd"));
-            rootHints.add(hasWrapper ? "Maven 项目：优先用工作区的 `mvnw`" : "Maven 项目：工作区无 `mvnw`，直接使用系统 `mvn`");
-        }
-        boolean hasRootGradle =
-            Files.isRegularFile(root.resolve("build.gradle")) || Files.isRegularFile(root.resolve("build.gradle.kts"));
-        if (hasRootGradle) {
-            boolean hasWrapper =
-                Files.isRegularFile(root.resolve("gradlew")) || Files.isRegularFile(root.resolve("gradlew.bat"));
-            rootHints.add(hasWrapper ? "Gradle 项目：优先用工作区的 `gradlew`" : "Gradle 项目：工作区无 `gradlew`，直接使用系统 `gradle`");
-        }
-        boolean hasRootNode = Files.isRegularFile(root.resolve("package.json"));
-        if (hasRootNode) {
-            rootHints.add(buildNodeHint(root));
-        }
-        boolean hasRootPython = Files.isRegularFile(root.resolve("pyproject.toml"))
-            || Files.isRegularFile(root.resolve("requirements.txt"));
-        if (hasRootPython) {
-            rootHints.add(buildPythonHint(root, windows, commandExists));
-        }
-        boolean hasRootRust = Files.isRegularFile(root.resolve(CargoProjectHint.MANIFEST));
-        if (hasRootRust) {
-            rootHints.add(CargoProjectHint.describe(root));
-        }
-        boolean hasRootGo = Files.isRegularFile(root.resolve("go.mod"));
-        if (hasRootGo) {
-            rootHints.add("Go 项目：`go build ./...` / `go test ./...`");
-        }
-        if (Files.isRegularFile(root.resolve("pubspec.yaml"))) {
-            rootHints.add("Flutter/Dart 项目：`flutter test` / `dart test`");
-        }
-        if (Files.isRegularFile(root.resolve("Package.swift"))) {
-            rootHints.add("Swift 项目：`swift test` / `swift build`");
-        }
-        if (Files.isRegularFile(root.resolve("BUILD.bazel")) || Files.isRegularFile(root.resolve("WORKSPACE"))
-            || Files.isRegularFile(root.resolve("MODULE.bazel"))) {
-            rootHints.add("Bazel 项目：`bazel test //...` / `bazel build //...`");
-        }
-        if (rootHints.isEmpty()
-            && (Files.isRegularFile(root.resolve("CMakeLists.txt")) || Files.isRegularFile(root.resolve("Makefile")))) {
-            rootHints.add("C/C++ / Make 项目：先检查 Makefile / CMakeLists.txt 目标后构建测试");
-        }
-        String primary = rootHints.isEmpty() ? "未识别到根目录构建文件，改动后按项目实际情况验证" : String.join("；", rootHints);
-        String toolchainSuffix = detectToolchainAndRuleHint(root);
-        String nodeHint = MonorepoWorkspaceScanner.formatChildNodeProjectsHint(root);
-        String otherSubHint = MonorepoWorkspaceScanner.formatOtherSubprojectsHint(root, hasRootMaven, hasRootGradle,
-            hasRootPython, hasRootRust, hasRootGo);
-        return primary + toolchainSuffix + nodeHint + otherSubHint;
-    }
+        private final boolean git; // 是否为 Git 仓库
+        private final String branch; // 当前分支名或 detached 短提交号
+        private final String status; // porcelain 未提交状态原文（读取失败时为 null）
+        private final String head; // 当前 HEAD 提交 SHA
 
-    private static String buildNodeHint(Path root) {
-        String pm = Files.isRegularFile(root.resolve("pnpm-lock.yaml")) ? "pnpm"
-            : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
-                : (Files.isRegularFile(root.resolve("bun.lock")) || Files.isRegularFile(root.resolve("bun.lockb")))
-                    ? "bun" : "npm";
-        MonorepoWorkspaceScanner.PackageScriptsSummary summary =
-            MonorepoWorkspaceScanner.inspectPackageScripts(root.resolve("package.json"));
-        List<String> scripts = summary.allScripts();
-        List<String> standalone = MonorepoWorkspaceScanner.discoverStandaloneCheckScripts(root);
-        boolean hasTsOrBiome = Files.isRegularFile(root.resolve("tsconfig.json"))
-            || Files.isRegularFile(root.resolve("biome.json")) || Files.isRegularFile(root.resolve("biome.jsonc"))
-            || scripts.stream().anyMatch(s -> s.contains("tsc") || s.contains("typecheck") || s.contains("type-check")
-                || s.contains("check-types") || s.contains("biome"));
-        String safetyNote = hasTsOrBiome ? "；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化" : "";
-        String slowNote = summary.slowFullTest() ? "；全量 `test` 含慢速套件（如 `jest --runInBand`），优先跑定向脚本或单文件过滤" : "";
-        if (!scripts.isEmpty() || !standalone.isEmpty()) {
-            List<String> sections = new ArrayList<>();
-            if (!summary.targetedScripts().isEmpty() || !standalone.isEmpty()) {
-                List<String> fastItems = new ArrayList<>();
-                summary.targetedScripts().forEach(s -> fastItems.add("`" + s + "`"));
-                standalone.stream().limit(6).forEach(s -> fastItems.add("`" + s + "`"));
-                sections.add("快定向脚本优先（" + String.join("、", fastItems) + "）");
-            }
-            if (!summary.baseScripts().isEmpty()) {
-                String baseList =
-                    summary.baseScripts().stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-                sections.add("基础门禁（" + baseList + "）");
-            }
-            String omittedNote = summary.omittedCount() > 0 ? "（+" + summary.omittedCount() + " 条见 package.json）" : "";
-            return "Node 项目（" + pm + "）：" + String.join("；", sections) + omittedNote + "，优先用 `" + pm
-                + " run <script>`（避免盲跑 `" + pm + " exec`" + slowNote + safetyNote + "）";
+        private RepoState(boolean git, String branch, String status, String head) {
+            this.git = git;
+            this.branch = branch;
+            this.status = status;
+            this.head = head;
         }
-        return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
-            + (safetyNote.isEmpty() ? "" : "（" + safetyNote.substring(1) + "）");
-    }
-
-    /** 发现 monorepo（pnpm-workspace.yaml / package.json#workspaces）及浅层子目录中的 Node 子包并附带关键验证脚本。 */
-    static List<Path> discoverNodeSubprojects(Path root) {
-        return MonorepoWorkspaceScanner.discoverNodeSubprojects(root);
-    }
-
-    static List<String> extractKeyPackageScripts(Path packageJson) {
-        return MonorepoWorkspaceScanner.extractKeyPackageScripts(packageJson);
-    }
-
-    static List<String> extractKeyPackageScripts(Path packageJson, int maxCount) {
-        return MonorepoWorkspaceScanner.extractKeyPackageScripts(packageJson, maxCount);
-    }
-
-    private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists) {
-        boolean hasUvLock = Files.isRegularFile(root.resolve("uv.lock"));
-        boolean uvInstalled = hasUvLock && commandExists.test("uv");
-        boolean poetryInstalled = Files.isRegularFile(root.resolve("poetry.lock")) && commandExists.test("poetry");
-        Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(root, windows);
-        String venvPytest = null;
-        String venvPython = null;
-        List<String> venvBins = new ArrayList<>();
-        if (venv.isPresent()) {
-            String sep = windows ? "\\" : "/";
-            String binName = windows ? "Scripts" : "bin";
-            String venvRel =
-                root.toAbsolutePath().normalize().relativize(venv.get()).toString().replace('/', windows ? '\\' : '/');
-            Path binDir = venv.get().resolve(binName);
-            String pytestExe = windows ? "pytest.exe" : "pytest";
-            if (Files.isRegularFile(binDir.resolve(pytestExe))) {
-                venvPytest = venvRel + sep + binName + sep + pytestExe;
-                venvBins.add("`" + venvPytest + "`");
-            }
-            String pyExe =
-                windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
-            if (Files.isRegularFile(binDir.resolve(pyExe))) {
-                venvPython = venvRel + sep + binName + sep + pyExe;
-                venvBins.add("`" + venvPython + "`");
-            }
-        }
-        String primary = uvInstalled ? "uv run pytest" : venvPytest != null ? venvPytest
-            : venvPython != null ? venvPython + " -m pytest" : poetryInstalled ? "poetry run pytest" : "pytest";
-        List<String> notes = new ArrayList<>();
-        if (hasUvLock && !uvInstalled) {
-            notes.add("检测到 uv.lock 但本机未安装 uv，勿执行 uv run");
-        }
-        if (!venvBins.isEmpty()) {
-            notes.add("已检测到虚拟环境：" + String.join("、", venvBins));
-        }
-        String noteText = notes.isEmpty() ? "" : "（" + String.join("；", notes) + "）";
-        return "Python 项目：优先用 `" + primary + "` 或项目声明的测试命令" + noteText;
-    }
-
-    private static boolean isCommandInstalled(String command) {
-        return isCommandOnPath(command, System.getenv("PATH"), System.getProperty("user.home", ""), HostOs.isWindows());
-    }
-
-    static boolean isCommandOnPath(String command, String pathEnv, String homeDir, boolean windows) {
-        if (command == null || command.isBlank()) {
-            return false;
-        }
-        String augmented = ExecutablePath.augmentDeveloperPath(pathEnv, homeDir, windows);
-        List<Path> dirs = new ArrayList<>();
-        for (String entry : augmented.split(Pattern.quote(windows ? ";" : ":"))) {
-            String clean = entry.strip();
-            if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
-                clean = clean.substring(1, clean.length() - 1);
-            }
-            if (!clean.isEmpty()) {
-                try {
-                    dirs.add(Path.of(clean));
-                } catch (RuntimeException e) {
-                    log.debug("忽略非法 PATH 条目 ({}): {}", clean, e.getMessage());
-                }
-            }
-        }
-        return ExecutablePath.executableCandidates(dirs.stream(), command, windows).anyMatch(Files::isRegularFile);
-    }
-
-    private static String detectToolchainAndRuleHint(Path root) {
-        StringBuilder sb = new StringBuilder();
-        var requiredJava = ProjectToolchainResolver.detectRequiredJavaMajor(root);
-        if (requiredJava.isPresent()) {
-            sb.append("；声明目标 JDK ").append(requiredJava.getAsInt()).append("（命令运行期自动匹配本机同版本 JDK）");
-        }
-        String constraints = ProjectToolchainResolver.detectQualityConstraints(root);
-        if (!constraints.isEmpty()) {
-            sb.append("；静态约束：").append(constraints);
-        }
-        return sb.toString();
     }
 }

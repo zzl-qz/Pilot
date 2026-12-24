@@ -17,5 +17,8 @@ class ReadTaskHistoryToolTest {
         assertTrue(rest.contains("eof=true"));
         assertTrue(tool.execute(Map.of("offset", original.length() + 1)).startsWith("ERROR:"));
         assertTrue(tool.execute(Map.of("limit", 16001)).startsWith("ERROR:"));
+        assertTrue(tool.execute((ReadTaskHistoryTool.Args)null).endsWith(original));
+        assertTrue(tool.execute(new ReadTaskHistoryTool.Args(-1, 10)).startsWith("ERROR:"));
+        assertTrue(tool.execute(new ReadTaskHistoryTool.Args(0, 0)).startsWith("ERROR:"));
     }
 }
