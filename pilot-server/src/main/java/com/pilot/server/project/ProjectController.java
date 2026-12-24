@@ -1,18 +1,12 @@
 package com.pilot.server.project;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -37,28 +31,26 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.SessionCleanupService;
-import com.pilot.server.workspace.ProjectRulesFile;
 import com.pilot.server.workspace.WorkspaceService;
 
 /**
- * 项目：对话的上级容器，绑定一个或多个本地文件夹。
- *
- * <p>前端先建项目，再在项目下新建对话；文件夹允许随时增删，
- * 已经存在的对话保留它自己的当前工作区，不会被改写。
+ * 项目 REST 接口：承接项目生命周期、绑定目录调整、项目级安全预设与根目录 AGENTS.md 维护。
  */
 @RestController
 @RequestMapping("/api/projects")
 public class ProjectController {
-    private static final int MAX_FOLDERS = 12;
 
-    private final ProjectRepository projects;
-    private final SessionService sessions;
-    private final SessionCleanupService cleanup;
-    private final WorkspaceService workspaces;
-    private final AgentProperties agentProperties;
-    private final Clock clock;
+    private static final String PROJECT_ID_PREFIX = "prj_"; // 项目主键前缀
+    private static final String DEFAULT_PROJECT_NAME = "未命名项目"; // 缺省项目名称
 
-    @org.springframework.beans.factory.annotation.Autowired
+    private final ProjectRepository projects; // 项目元数据仓储
+    private final SessionService sessions; // 项目关联对话查询服务
+    private final SessionCleanupService cleanup; // 删除项目时的对话级联清理服务
+    private final ProjectWorkspaceSupport workspaceSupport; // 目录校验、Git 基线与 AGENTS.md 读写协作器
+    private final AgentProperties agentProperties; // 默认工作区配置
+    private final Clock clock; // 时间源（支持单测注入固定时钟）
+
+    @Autowired
     public ProjectController(ProjectRepository projects, SessionService sessions, SessionCleanupService cleanup,
         WorkspaceService workspaces, AgentProperties agentProperties) {
         this(projects, sessions, cleanup, workspaces, agentProperties, Clock.systemUTC());
@@ -66,12 +58,12 @@ public class ProjectController {
 
     ProjectController(ProjectRepository projects, SessionService sessions, SessionCleanupService cleanup,
         WorkspaceService workspaces, AgentProperties agentProperties, Clock clock) {
-        this.projects = projects;
-        this.sessions = sessions;
-        this.cleanup = cleanup;
-        this.workspaces = workspaces;
-        this.agentProperties = agentProperties;
-        this.clock = clock;
+        this.projects = Checks.isNotNull(projects, "projects 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.cleanup = Checks.isNotNull(cleanup, "cleanup 不能为空");
+        this.workspaceSupport = new ProjectWorkspaceSupport(workspaces);
+        this.agentProperties = Checks.isNotNull(agentProperties, "agentProperties 不能为空");
+        this.clock = Checks.isNotNull(clock, "clock 不能为空");
     }
 
     @GetMapping
@@ -88,26 +80,30 @@ public class ProjectController {
     public ProjectResponse create(@RequestBody(required = false) CreateProjectRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         String permissionMode = normalizePermissionMode(request.permissionMode());
-        List<String> folders = folders(request.folders());
+
+        // 1. 校验绑定目录；未显式传入时退回默认工作区，避免建出无目录可用的项目
+        List<String> folders = workspaceSupport.resolveFolders(request.folders());
         if (folders.isEmpty()) {
-            // 没显式绑定文件夹时退化成默认工作区，避免建出「无目录可用」的项目
             folders = List.of(agentProperties.workspace());
         }
+
+        // 2. 落库项目记录，并按需写入初始安全预设与根目录 AGENTS.md
         Instant now = clock.instant();
-        Project project =
-            projects.create("prj_" + UUID.randomUUID(), name(request.name()), folders, gitHead(folders.get(0)), now);
+        Project project = projects.create(PROJECT_ID_PREFIX + UUID.randomUUID(),
+            Copies.trimmedOr(request.name(), DEFAULT_PROJECT_NAME), folders,
+            workspaceSupport.readGitHead(folders.get(0)), now);
         if (permissionMode != null || request.sandboxEnabled() != null || request.sandboxMode() != null) {
             projects.updateSecurityPreset(project.id(), permissionMode,
                 sandboxMode(request.sandboxMode(), request.sandboxEnabled()), now);
             project = require(project.id());
         }
         if (request.agents() != null && !request.agents().isBlank()) {
-            writeAgents(folders.get(0), request.agents());
+            workspaceSupport.writeAgents(folders.get(0), request.agents());
         }
         return response(project);
     }
 
-    /** 更新项目名称和/或项目级安全预设（permissionMode / sandboxEnabled）；仅传 name 时保留原安全预设。 */
+    /** 更新项目名称和/或项目级安全预设；仅传 name 时保留原安全预设。 */
     @PatchMapping("/{id}")
     public ProjectResponse rename(@PathVariable String id,
         @RequestBody(required = false) RenameProjectRequest request) {
@@ -123,6 +119,8 @@ public class ProjectController {
             Checks.isTrue(!request.name().isBlank(),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
         }
+
+        // 1. 解析待更新的安全预设，未携带的字段维持原值
         String nextMode = existing.permissionMode();
         SandboxMode nextSandbox = existing.sandboxMode();
         if (hasPreset) {
@@ -133,6 +131,8 @@ public class ProjectController {
                 nextSandbox = sandboxMode(request.sandboxMode(), request.sandboxEnabled());
             }
         }
+
+        // 2. 按需落库新名称与安全预设
         Instant now = clock.instant();
         if (hasName) {
             projects.rename(id, request.name().strip(), now);
@@ -160,35 +160,29 @@ public class ProjectController {
     public ProjectResponse updateFolders(@PathVariable String id,
         @RequestBody(required = false) FoldersRequest request) {
         require(id);
-        List<String> folders = folders(request == null ? null : request.folders());
+        List<String> folders = workspaceSupport.resolveFolders(request == null ? null : request.folders());
         Checks.isTrue(!folders.isEmpty(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "至少保留一个文件夹"));
         boolean updated = projects.updateFolders(id, folders, clock.instant());
         Checks.isTrue(updated, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
         return response(require(id));
     }
 
-    /** 读第一个绑定文件夹根目录的 AGENTS.md。没有文件时文本为空。 */
+    /** 读取第一个绑定文件夹根目录的 AGENTS.md；文件不存在时文本为空。 */
     @GetMapping("/{id}/agents")
     public AgentsFile agents(@PathVariable String id) {
-        return readAgents(requirePrimaryFolder(require(id)));
+        return workspaceSupport.readAgents(workspaceSupport.requirePrimaryFolder(require(id)));
     }
 
-    /**
-     * 把界面上的约定写进第一个绑定文件夹根目录的 AGENTS.md。
-     * 空文本会删掉这个文件。
-     */
+    /** 写入第一个绑定文件夹根目录的 AGENTS.md；空文本会删掉该文件。 */
     @PutMapping("/{id}/agents")
     public ProjectResponse updateAgents(@PathVariable String id, @RequestBody(required = false) AgentsRequest request) {
         Project project = require(id);
-        writeAgents(requirePrimaryFolder(project), request == null ? null : request.text());
+        workspaceSupport.writeAgents(workspaceSupport.requirePrimaryFolder(project),
+            request == null ? null : request.text());
         return response(project);
     }
 
-    /**
-     * 删除项目。
-     *
-     * @param deleteSessions 默认 true：项目下的对话一并删除；false 时对话改为未分组
-     */
+    /** 删除项目；deleteSessions 默认 true 会一并删除下属对话，false 则保留对话并改为未分组。 */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable String id,
         @RequestParam(name = "deleteSessions", defaultValue = "true") boolean deleteSessions) {
@@ -201,131 +195,17 @@ public class ProjectController {
         return ResponseEntity.noContent().build();
     }
 
-    /** 文件夹路径逐个校验：必须是存在的目录，否则整个请求拒绝，避免建出一个点不开的项目。 */
-    private List<String> folders(List<String> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        Checks.isTrue(raw.size() <= MAX_FOLDERS,
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "一个项目最多绑定 " + MAX_FOLDERS + " 个文件夹"));
-        List<String> resolved = new ArrayList<>();
-        for (String folder : raw) {
-            if (folder == null || folder.isBlank()) {
-                continue;
-            }
-            try {
-                Path path = workspaces.requireDirectory(folder);
-                String text = path.toString();
-                if (!resolved.contains(text)) {
-                    resolved.add(text);
-                }
-            } catch (IllegalArgumentException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-            }
-        }
-        return List.copyOf(resolved);
-    }
-
-    private static String name(String raw) {
-        return Copies.trimmedOr(raw, "未命名项目");
-    }
-
-    /**
-     * 读取仓库当前 HEAD 作为项目基线。
-     *
-     * <p>只读 {@code .git/HEAD} 与对应的 ref 文件，不启动 git 进程：
-     * 建项目是同步请求，多 fork 一次进程不值得。拿不到就返回 null（不是 git 仓库也不算错）。
-     */
-    private static String gitHead(String folder) {
-        try {
-            Path root = Path.of(folder);
-            Path dotGit = root.resolve(".git");
-            // 工作区可能在子目录里：向上找到仓库根
-            for (int depth = 0; depth < 6 && !Files.isDirectory(dotGit); depth++) {
-                root = root.getParent();
-                if (root == null) {
-                    return null;
-                }
-                dotGit = root.resolve(".git");
-            }
-            if (!Files.isDirectory(dotGit)) {
-                return null;
-            }
-            String head = Files.readString(dotGit.resolve("HEAD")).strip();
-            String prefix = "ref: ";
-            if (!head.startsWith(prefix)) {
-                return head.isEmpty() ? null : head;
-            }
-            Path ref = dotGit.resolve(head.substring(prefix.length()));
-            return Files.isRegularFile(ref) ? Files.readString(ref).strip() : null;
-        } catch (IOException | RuntimeException e) {
-            return null;
-        }
-    }
-
-    private AgentsFile readAgents(String folder) {
-        Path file = agentsFile(folder);
-        try {
-            var preview = ProjectRulesFile.read(file);
-            return new AgentsFile(file.getParent().toString(), preview.text(), preview.truncated(),
-                ProjectRulesFile.MAX_CHARS);
-        } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "读不了 AGENTS.md：" + e.getMessage());
-        }
-    }
-
-    private void writeAgents(String folder, String text) {
-        Path file = agentsFile(folder);
-        Checks.isTrue(!Files.isSymbolicLink(file),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 是符号链接，请在仓库里直接改"));
-        String body = text == null ? "" : text.replace("\r\n", "\n");
-        if (body.strip().isEmpty()) {
-            try {
-                Files.deleteIfExists(file);
-            } catch (IOException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "删不掉 AGENTS.md：" + e.getMessage());
-            }
-            return;
-        }
-        Checks.isTrue(body.length() <= ProjectRulesFile.MAX_CHARS,
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "AGENTS.md 最多 " + ProjectRulesFile.MAX_CHARS + " 字，这和模型读到的上限一致"));
-        try {
-            Files.writeString(file, body, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
-        } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "写不了 AGENTS.md：" + e.getMessage());
-        }
-    }
-
-    private Path agentsFile(String folder) {
-        try {
-            return ProjectRulesFile.path(workspaces.requireDirectory(folder));
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
-    }
-
-    private static String requirePrimaryFolder(Project project) {
-        Checks.isTrue(!project.folders().isEmpty(),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目还没有文件夹"));
-        return project.folders().get(0);
-    }
-
     private Project require(String id) {
         return Checks.isNotNull(projects.find(id).orElse(null),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
     }
 
-    /** 解析项目沙箱模式：优先 mode，其次兼容旧布尔；都为空表示继承全局。 */
+    /** 解析项目沙箱模式：优先 mode，其次兼容旧布尔；均为空表示继承全局。 */
     private static SandboxMode sandboxMode(String raw, Boolean enabled) {
         if (raw != null && !raw.isBlank()) {
             SandboxMode parsed = SandboxMode.parse(raw, null);
-            if (parsed == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "不支持的沙箱模式：" + raw.strip() + "（仅支持 READ_ONLY / WORKSPACE_WRITE / DANGER_FULL_ACCESS 或留空继承全局）");
-            }
-            return parsed;
+            return Checks.isNotNull(parsed, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "不支持的沙箱模式：" + raw.strip() + "（仅支持 READ_ONLY / WORKSPACE_WRITE / DANGER_FULL_ACCESS 或留空继承全局）"));
         }
         return enabled == null ? null : enabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
@@ -343,11 +223,11 @@ public class ProjectController {
     }
 
     private ProjectResponse response(Project project) {
-        // 侧边对话是主对话的临时分叉：不算进项目的对话数量，也不该顶替「最近活跃」
+        // 侧边对话是主对话的临时分叉：不计入项目对话总数，也不顶替最近活跃时间
         List<Session> owned =
             sessions.listByProject(project.id()).stream().filter(session -> !session.isSide()).toList();
         Instant lastActive = owned.isEmpty() ? project.updatedAt() : owned.get(0).createdAt();
-        // 空白对话单列：它不进历史列表，但界面要靠它决定「新建对话」按钮的行为
+        // 空白对话单独暴露，便于前端决定新建对话时的复用或替换交互
         Session blank =
             owned.stream().filter(session -> session.isBlank() && !session.archived()).findFirst().orElse(null);
         return new ProjectResponse(project.id(), project.name(), project.folders(), project.baseCommit(), owned.size(),

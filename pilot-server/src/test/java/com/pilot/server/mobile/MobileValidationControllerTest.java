@@ -2,6 +2,7 @@ package com.pilot.server.mobile;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -73,5 +74,14 @@ class MobileValidationControllerTest {
         assertEquals("unverified", view.status());
         assertEquals(ValidationReason.NO_EVIDENCE, view.code());
         assertTrue(view.reason().contains("不存在"));
+    }
+
+    @Test
+    void rejectsNullDependenciesOnConstruction() {
+        ValidationStatusService validations =
+            new ValidationStatusService(new ValidationLedger(new PilotDataDir(root.toString()),
+                JsonMapper.builder().build()));
+        assertThrows(IllegalArgumentException.class, () -> new MobileValidationController(null, validations));
+        assertThrows(IllegalArgumentException.class, () -> new MobileValidationController(new SessionService(), null));
     }
 }

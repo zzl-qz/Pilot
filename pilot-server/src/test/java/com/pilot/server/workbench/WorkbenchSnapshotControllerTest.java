@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.workbench;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -12,9 +11,13 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.server.project.ProjectController;
 import com.pilot.server.project.ProjectController.ProjectResponse;
+import com.pilot.server.session.SessionController;
 import com.pilot.server.session.SessionController.SessionResponse;
+import com.pilot.server.settings.HealthController;
 import com.pilot.server.settings.HealthController.HealthResponse;
+import com.pilot.server.settings.SettingsController;
 import com.pilot.server.settings.SettingsController.SettingsResponse;
 
 class WorkbenchSnapshotControllerTest {
@@ -52,6 +55,33 @@ class WorkbenchSnapshotControllerTest {
         assertThrows(NullPointerException.class, () -> new WorkbenchSnapshotController(null));
         assertThrows(NullPointerException.class,
             () -> new WorkbenchSnapshotResponse(null, settings, List.of(), List.of()));
+        assertThrows(NullPointerException.class,
+            () -> new WorkbenchSnapshotResponse(health, null, List.of(), List.of()));
+    }
+
+    @Test
+    void controllerWiredServiceBridgesQueriesAndValidatesDependenciesEagerly() {
+        HealthController healthController = mock(HealthController.class);
+        SettingsController settingsController = mock(SettingsController.class);
+        ProjectController projectController = mock(ProjectController.class);
+        SessionController sessionController = mock(SessionController.class);
+        HealthResponse health = new HealthResponse("ok", "gpt-5", List.of(), "AUTO", "/local", false, null);
+        SettingsResponse settings = mock(SettingsResponse.class);
+        when(healthController.health()).thenReturn(health);
+        when(settingsController.get()).thenReturn(settings);
+        when(projectController.list()).thenReturn(List.of());
+        when(sessionController.list(null)).thenReturn(List.of());
+
+        WorkbenchSnapshotService service = new WorkbenchSnapshotService(healthController, settingsController,
+            projectController, sessionController);
+        WorkbenchSnapshotResponse remote = service.captureSnapshot(false);
+        assertEquals("", remote.health().workspace());
+        assertEquals(settings, remote.settings());
+
+        assertThrows(IllegalArgumentException.class,
+            () -> new WorkbenchSnapshotService(healthController, settingsController, projectController, null));
+        assertThrows(IllegalArgumentException.class,
+            () -> new WorkbenchSnapshotService(null, () -> settings, List::of, List::of));
     }
 
     private static HttpServletRequest mockRequestWithRemoteAddr(String remoteAddr) {

@@ -1,15 +1,20 @@
 package com.pilot.server.project;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -18,8 +23,10 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.project.InMemoryProjectRepository;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.SessionCleanupService;
+import com.pilot.server.workspace.ProjectRulesFile;
 import com.pilot.server.workspace.WorkspaceService;
 
 class ProjectControllerTest {
@@ -27,9 +34,11 @@ class ProjectControllerTest {
     Path projectDir;
 
     private ProjectController controller() {
+        return controller(new SessionService(), mock(SessionCleanupService.class));
+    }
+
+    private ProjectController controller(SessionService sessions, SessionCleanupService cleanup) {
         InMemoryProjectRepository projects = new InMemoryProjectRepository();
-        SessionService sessions = new SessionService();
-        SessionCleanupService cleanup = mock(SessionCleanupService.class);
         AgentProperties properties =
             new AgentProperties(projectDir.toString(), PermissionMode.AUTO, 120, 3, 5, 300, 4, 120_000, true);
         Clock clock = Clock.fixed(Instant.parse("2026-12-11T00:00:00Z"), ZoneOffset.UTC);
@@ -126,5 +135,82 @@ class ProjectControllerTest {
         ResponseStatusException putErr = assertThrows(ResponseStatusException.class, () -> controller
             .updateSecurityPreset(created.id(), new ProjectController.SecurityPresetRequest("INVALID", false, null)));
         assertEquals(400, putErr.getStatusCode().value());
+    }
+
+    @Test
+    void foldersAgentsGitHeadAndDeleteLifecycleWorkAsExpected() throws Exception {
+        Path secondDir = Files.createDirectory(projectDir.resolve("extra"));
+        Path gitRefs = Files.createDirectories(projectDir.resolve(".git/refs/heads"));
+        Files.writeString(projectDir.resolve(".git/HEAD"), "ref: refs/heads/main\n");
+        Files.writeString(gitRefs.resolve("main"), "0123456789abcdef\n");
+
+        SessionService sessions = new SessionService();
+        SessionCleanupService cleanup = mock(SessionCleanupService.class);
+        ProjectController controller = controller(sessions, cleanup);
+
+        // 1. 缺省目录回退默认工作区，读取 .git/HEAD 并写入初始 AGENTS.md
+        ProjectController.ProjectResponse created =
+            controller.create(new ProjectController.CreateProjectRequest("  ", List.of(), "规则一\r\n规则二"));
+        assertEquals("未命名项目", created.name());
+        assertEquals(List.of(projectDir.toString()), created.folders());
+        assertEquals("0123456789abcdef", created.baseCommit());
+
+        ProjectController.AgentsFile agents = controller.agents(created.id());
+        assertEquals("规则一\n规则二", agents.text());
+        assertFalse(agents.truncated());
+
+        // 2. 更新与清空 AGENTS.md，超长文本拒绝
+        controller.updateAgents(created.id(), new ProjectController.AgentsRequest("   "));
+        assertFalse(Files.exists(projectDir.resolve("AGENTS.md")));
+        String oversized = "a".repeat(ProjectRulesFile.MAX_CHARS + 1);
+        ResponseStatusException tooLong = assertThrows(ResponseStatusException.class,
+            () -> controller.updateAgents(created.id(), new ProjectController.AgentsRequest(oversized)));
+        assertEquals(400, tooLong.getStatusCode().value());
+
+        // 3. 目录替换校验：支持去重，拒绝空列表与超过上限
+        ProjectController.ProjectResponse updatedFolders = controller.updateFolders(created.id(),
+            new ProjectController.FoldersRequest(List.of(secondDir.toString(), secondDir.toString(), "  ")));
+        assertEquals(List.of(secondDir.toRealPath().toString()), updatedFolders.folders());
+        assertEquals(400, assertThrows(ResponseStatusException.class,
+            () -> controller.updateFolders(created.id(), new ProjectController.FoldersRequest(List.of())))
+            .getStatusCode().value());
+        List<String> tooMany = IntStream.range(0, 13).mapToObj(i -> projectDir.toString()).toList();
+        assertEquals(400, assertThrows(ResponseStatusException.class,
+            () -> controller.updateFolders(created.id(), new ProjectController.FoldersRequest(tooMany)))
+            .getStatusCode().value());
+
+        // 4. 对话统计忽略侧边对话并追踪空白对话；deleteSessions=true 级联清理，false 保留
+        Session main = sessions.createSession("主对话", projectDir.toString(), created.id(), true);
+        sessions.createSession("侧边对话", projectDir.toString(), created.id(), false, main.id());
+        ProjectController.ProjectResponse snapshot = controller.get(created.id());
+        assertEquals(1, snapshot.sessionCount());
+        assertEquals(main.id(), snapshot.blankSessionId());
+        assertEquals(1, snapshot.blankCount());
+
+        ProjectController.ProjectResponse keepProject =
+            controller.create(new ProjectController.CreateProjectRequest("保留会话", List.of(projectDir.toString()), null));
+        Session kept = sessions.createSession("保留对话", projectDir.toString(), keepProject.id(), true);
+        controller.delete(keepProject.id(), false);
+        verify(cleanup, never()).delete(kept.id());
+
+        controller.delete(created.id(), true);
+        verify(cleanup).delete(main.id());
+    }
+
+    @Test
+    void rejectsNullDependenciesOnConstruction() {
+        InMemoryProjectRepository projects = new InMemoryProjectRepository();
+        SessionService sessions = new SessionService();
+        SessionCleanupService cleanup = mock(SessionCleanupService.class);
+        WorkspaceService workspaces = new WorkspaceService();
+        AgentProperties properties =
+            new AgentProperties(projectDir.toString(), PermissionMode.AUTO, 120, 3, 5, 300, 4, 120_000, true);
+        Clock clock = Clock.systemUTC();
+        assertThrows(IllegalArgumentException.class,
+            () -> new ProjectController(null, sessions, cleanup, workspaces, properties, clock));
+        assertThrows(IllegalArgumentException.class,
+            () -> new ProjectController(projects, sessions, cleanup, null, properties, clock));
+        assertThrows(IllegalArgumentException.class,
+            () -> new ProjectController(projects, sessions, cleanup, workspaces, properties, null));
     }
 }

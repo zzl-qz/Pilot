@@ -3,6 +3,7 @@ package com.pilot.server.mobile;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -150,5 +151,20 @@ class MobileWorkbenchControllerTest {
         assertEquals(3, capabilities.get("attachmentsMaxFiles"));
         assertEquals(100L, capabilities.get("attachmentsMaxFileBytes"));
         assertEquals(200L, capabilities.get("attachmentsMaxBytes"));
+    }
+
+    @Test
+    void rejectsNullDependenciesOnConstruction() {
+        SessionController sessions = mock(SessionController.class);
+        ProjectController projects = mock(ProjectController.class);
+        ApprovalBroker approvals = mock(ApprovalBroker.class);
+        SessionRepository repository = mock(SessionRepository.class);
+        ResultInboxService results = mock(ResultInboxService.class);
+        ObjectMapper mapper = new ObjectMapper();
+        AttachmentLimits limits = AttachmentLimits.defaults();
+        assertThrows(IllegalArgumentException.class,
+            () -> new MobileWorkbenchController(null, projects, approvals, repository, results, mapper, limits));
+        assertThrows(IllegalArgumentException.class,
+            () -> new MobileWorkbenchController(sessions, projects, approvals, repository, results, mapper, null));
     }
 }

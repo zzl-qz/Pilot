@@ -1,13 +1,12 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.workbench;
 
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Supplier;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.project.ProjectController;
 import com.pilot.server.project.ProjectController.ProjectResponse;
 import com.pilot.server.session.SessionController;
@@ -18,58 +17,42 @@ import com.pilot.server.settings.SettingsController;
 import com.pilot.server.settings.SettingsController.SettingsResponse;
 
 /**
- * 工作台首屏聚合服务：通过纯查询端口聚合健康状态、配置设置、项目与会话列表，
- * 不耦合 Servlet 传输层，并对非回环调用强制执行失败关闭的工作区脱敏策略。
+ * 工作台首屏聚合服务：通过查询端口汇总健康状态、配置设置、项目与会话列表，并对非回环访问强制剥离本机工作区路径。
  */
 @Service
 public class WorkbenchSnapshotService {
-    private final Supplier<HealthResponse> healthQuery;
-    private final Supplier<SettingsResponse> settingsQuery;
-    private final Supplier<List<ProjectResponse>> projectsQuery;
-    private final Supplier<List<SessionResponse>> sessionsQuery;
 
-    /**
-     * Spring 装配构造器：桥接现有领域装配端口，保持 DTO 结构单一真相。
-     *
-     * <p>示例：{@code new WorkbenchSnapshotService(health, settings, projects, sessions);}
-     */
+    private final Supplier<HealthResponse> healthQuery; // 健康状态查询端口
+    private final Supplier<SettingsResponse> settingsQuery; // 全局设置查询端口
+    private final Supplier<List<ProjectResponse>> projectsQuery; // 项目列表查询端口
+    private final Supplier<List<SessionResponse>> sessionsQuery; // 会话列表查询端口
+
     @Autowired
     public WorkbenchSnapshotService(HealthController healthController, SettingsController settingsController,
         ProjectController projectController, SessionController sessionController) {
-        this(
-            Objects.requireNonNull(healthController,
-                "healthController null is invalid: expected HealthController")::health,
-            Objects.requireNonNull(settingsController,
-                "settingsController null is invalid: expected SettingsController")::get,
-            Objects.requireNonNull(projectController,
-                "projectController null is invalid: expected ProjectController")::list,
-            () -> Objects
-                .requireNonNull(sessionController, "sessionController null is invalid: expected SessionController")
-                .list(null));
+        this(Checks.isNotNull(healthController, "healthController 不能为空")::health,
+            Checks.isNotNull(settingsController, "settingsController 不能为空")::get,
+            Checks.isNotNull(projectController, "projectController 不能为空")::list,
+            sessionListQuery(sessionController));
     }
 
-    /**
-     * 面向测试与解耦调用的纯查询端口构造器（零 Spring / Servlet / Mock 依赖）。
-     *
-     * <p>示例：{@code new WorkbenchSnapshotService(() -> health, () -> settings, List::of, List::of);}
-     */
     public WorkbenchSnapshotService(Supplier<HealthResponse> healthQuery, Supplier<SettingsResponse> settingsQuery,
         Supplier<List<ProjectResponse>> projectsQuery, Supplier<List<SessionResponse>> sessionsQuery) {
-        this.healthQuery = Objects.requireNonNull(healthQuery, "healthQuery null is invalid: expected Supplier");
-        this.settingsQuery = Objects.requireNonNull(settingsQuery, "settingsQuery null is invalid: expected Supplier");
-        this.projectsQuery = Objects.requireNonNull(projectsQuery, "projectsQuery null is invalid: expected Supplier");
-        this.sessionsQuery = Objects.requireNonNull(sessionsQuery, "sessionsQuery null is invalid: expected Supplier");
+        this.healthQuery = Checks.isNotNull(healthQuery, "healthQuery 不能为空");
+        this.settingsQuery = Checks.isNotNull(settingsQuery, "settingsQuery 不能为空");
+        this.projectsQuery = Checks.isNotNull(projectsQuery, "projectsQuery 不能为空");
+        this.sessionsQuery = Checks.isNotNull(sessionsQuery, "sessionsQuery 不能为空");
     }
 
-    /**
-     * 采集当前工作台完整首屏快照；非回环访问强制剥离本机工作区绝对路径。
-     *
-     * <p>示例：{@code WorkbenchSnapshotResponse snapshot = service.captureSnapshot(true);}
-     */
+    /** 采集工作台完整首屏快照；非回环调用强制剥离本机工作区绝对路径。 */
     public WorkbenchSnapshotResponse captureSnapshot(boolean isLoopbackClient) {
-        HealthResponse rawHealth = healthQuery.get();
-        HealthResponse safeHealth = redactWorkspaceIfRemote(rawHealth, isLoopbackClient);
+        HealthResponse safeHealth = redactWorkspaceIfRemote(healthQuery.get(), isLoopbackClient);
         return new WorkbenchSnapshotResponse(safeHealth, settingsQuery.get(), projectsQuery.get(), sessionsQuery.get());
+    }
+
+    private static Supplier<List<SessionResponse>> sessionListQuery(SessionController sessionController) {
+        SessionController controller = Checks.isNotNull(sessionController, "sessionController 不能为空");
+        return () -> controller.list(null);
     }
 
     private static HealthResponse redactWorkspaceIfRemote(HealthResponse health, boolean isLoopbackClient) {

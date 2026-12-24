@@ -1,0 +1,139 @@
+package com.pilot.server.project;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+import com.pilot.core.project.Project;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.project.ProjectController.AgentsFile;
+import com.pilot.server.workspace.ProjectRulesFile;
+import com.pilot.server.workspace.WorkspaceService;
+
+/**
+ * 项目工作区协作器：负责绑定目录校验、轻量 .git/HEAD 基线读取与项目根目录 AGENTS.md 读写。
+ */
+class ProjectWorkspaceSupport {
+
+    private static final int MAX_FOLDERS = 12; // 单项目最多绑定的目录数
+    private static final int GIT_SEARCH_MAX_DEPTH = 6; // 向上查找 .git 目录的最大层数
+    private static final String GIT_REF_PREFIX = "ref: "; // .git/HEAD 符号引用前缀
+
+    private final WorkspaceService workspaces; // 本地工作区目录校验服务
+
+    ProjectWorkspaceSupport(WorkspaceService workspaces) {
+        this.workspaces = Checks.isNotNull(workspaces, "workspaces 不能为空");
+    }
+
+    /** 校验并去重项目绑定的目录列表；任一目录不合法时拒绝整个请求，避免建出不可用的项目。 */
+    List<String> resolveFolders(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        Checks.isTrue(raw.size() <= MAX_FOLDERS,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "一个项目最多绑定 " + MAX_FOLDERS + " 个文件夹"));
+        List<String> resolved = new ArrayList<>();
+        for (String folder : raw) {
+            if (folder == null || folder.isBlank()) {
+                continue;
+            }
+            try {
+                Path path = workspaces.requireDirectory(folder);
+                String text = path.toString();
+                if (!resolved.contains(text)) {
+                    resolved.add(text);
+                }
+            } catch (IllegalArgumentException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+            }
+        }
+        return List.copyOf(resolved);
+    }
+
+    /** 读取仓库当前 HEAD 作为项目基线：直接读 .git/HEAD 与 ref 文件，避免建项目同步请求 fork git 进程。 */
+    String readGitHead(String folder) {
+        try {
+            Path root = Path.of(folder);
+            Path dotGit = root.resolve(".git");
+            // 绑定目录可能在仓库子目录内：向上逐层探测仓库根
+            for (int depth = 0; depth < GIT_SEARCH_MAX_DEPTH && !Files.isDirectory(dotGit); depth++) {
+                root = root.getParent();
+                if (root == null) {
+                    return null;
+                }
+                dotGit = root.resolve(".git");
+            }
+            if (!Files.isDirectory(dotGit)) {
+                return null;
+            }
+            String head = Files.readString(dotGit.resolve("HEAD"), StandardCharsets.UTF_8).strip();
+            if (!head.startsWith(GIT_REF_PREFIX)) {
+                return head.isEmpty() ? null : head;
+            }
+            Path ref = dotGit.resolve(head.substring(GIT_REF_PREFIX.length()));
+            return Files.isRegularFile(ref) ? Files.readString(ref, StandardCharsets.UTF_8).strip() : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 读取指定根目录下的 AGENTS.md 预览内容；文件不存在时返回空文本。 */
+    AgentsFile readAgents(String folder) {
+        Path file = agentsFile(folder);
+        try {
+            var preview = ProjectRulesFile.read(file);
+            return new AgentsFile(file.getParent().toString(), preview.text(), preview.truncated(),
+                ProjectRulesFile.MAX_CHARS);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "读不了 AGENTS.md：" + e.getMessage());
+        }
+    }
+
+    /** 写入项目根目录的 AGENTS.md；空白内容视为删除，拒绝写入符号链接或超长文本。 */
+    void writeAgents(String folder, String text) {
+        Path file = agentsFile(folder);
+        Checks.isTrue(!Files.isSymbolicLink(file),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 是符号链接，请在仓库里直接改"));
+        String body = text == null ? "" : text.replace("\r\n", "\n");
+        if (body.strip().isEmpty()) {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "删不掉 AGENTS.md：" + e.getMessage());
+            }
+            return;
+        }
+        Checks.isTrue(body.length() <= ProjectRulesFile.MAX_CHARS,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "AGENTS.md 最多 " + ProjectRulesFile.MAX_CHARS + " 字，这和模型读到的上限一致"));
+        try {
+            Files.writeString(file, body, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "写不了 AGENTS.md：" + e.getMessage());
+        }
+    }
+
+    /** 获取项目绑定的第一个主目录；未绑定任何目录时返回 400。 */
+    String requirePrimaryFolder(Project project) {
+        Checks.isTrue(!project.folders().isEmpty(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目还没有文件夹"));
+        return project.folders().get(0);
+    }
+
+    private Path agentsFile(String folder) {
+        try {
+            return ProjectRulesFile.path(workspaces.requireDirectory(folder));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+}
