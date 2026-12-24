@@ -44,12 +44,14 @@ final class WorkspaceDirectoryDiff {
     private WorkspaceDirectoryDiff() {
     }
 
-    /** 计算两个工作区目录的文件级差异并写入 out，返回是否触发数量或字符截断。 */
+    /** 把已确认的差异写入 out。目录没扫完或补丁被截断时，返回 true 提醒调用方。 */
     static boolean compute(Path leftDir, Path rightDir, List<SessionCompareController.FileDiff> out) {
         Map<String, Path> leftFiles = new TreeMap<>();
         Map<String, Path> rightFiles = new TreeMap<>();
-        // 左边超过 4,000 个文件时，|| 会跳过右边的扫描。此时列出的删除项可能仍在右边。
-        boolean truncated = scanFiles(leftDir, leftFiles) || scanFiles(rightDir, rightFiles);
+        // 两边各有自己的扫描上限。左边超限后，右边仍要照常扫描。
+        boolean leftIncomplete = scanFiles(leftDir, leftFiles);
+        boolean rightIncomplete = scanFiles(rightDir, rightFiles);
+        boolean truncated = leftIncomplete || rightIncomplete;
         // 按相对路径合并两边的文件名，只在一边出现的也要列出。
         TreeSet<String> allPaths = new TreeSet<>(leftFiles.keySet());
         allPaths.addAll(rightFiles.keySet());
@@ -59,6 +61,13 @@ final class WorkspaceDirectoryDiff {
         for (String relPath : allPaths) {
             Path leftFile = leftFiles.get(relPath);
             Path rightFile = rightFiles.get(relPath);
+            // 文件系统的遍历顺序可能不同。没扫到的路径要去另一边核实，才能报新增或删除。
+            if (leftFile == null && leftIncomplete && !confirmedMissing(leftDir, rightDir.relativize(rightFile))) {
+                continue;
+            }
+            if (rightFile == null && rightIncomplete && !confirmedMissing(rightDir, leftDir.relativize(leftFile))) {
+                continue;
+            }
             // 同名文件先比较实际内容，完全一样的不用生成差异。
             if (leftFile != null && rightFile != null && sameFileContent(leftFile, rightFile)) {
                 continue;
@@ -78,6 +87,18 @@ final class WorkspaceDirectoryDiff {
                 bounded));
         }
         return truncated;
+    }
+
+    /** 只核对同一相对路径是否缺失，不继续遍历目录，也不跟着符号链接走出工作区。 */
+    private static boolean confirmedMissing(Path root, Path relative) {
+        Path current = root;
+        for (Path part : relative) {
+            if (!Files.isDirectory(current, LinkOption.NOFOLLOW_LINKS)) return false;
+            current = current.resolve(part);
+            // 父目录已不存在时，下面的文件也一定不存在。权限不足等无法判断的情况不算缺失。
+            if (Files.notExists(current, LinkOption.NOFOLLOW_LINKS)) return true;
+        }
+        return false;
     }
 
     /** 以左边为原版，右边多出的算新增，少了的算删除。 */
@@ -196,12 +217,14 @@ final class WorkspaceDirectoryDiff {
 
                 @Override
                 public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    truncated[0] = true;
                     log.debug("跳过不可读取文件 {}: {}", file, exc.getMessage());
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException e) {
             log.debug("扫描工作区 {} 失败: {}", root, e.getMessage());
+            return true;
         }
         return truncated[0];
     }

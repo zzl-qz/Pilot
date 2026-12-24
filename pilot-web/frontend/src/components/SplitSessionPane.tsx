@@ -520,7 +520,7 @@ function WorktreeDiffView({
   if (!compareData.diffAvailable) {
     filesBody = <EmptyState borderless title={compareData.sameWorkspace ? '当前共用同一工作区' : '暂不可进行跨目录差异对比'} description={compareData.diffNote} />;
   } else if (compareData.files.length === 0) {
-    filesBody = <EmptyState borderless title="两个 Worktree 内容一致" description="未检测到存在差异的文本或源码文件。" />;
+    filesBody = <EmptyState borderless title="已对比的文件中未发现差异" />;
   } else {
     filesBody = (
       <div className="split-pane-diff-list">

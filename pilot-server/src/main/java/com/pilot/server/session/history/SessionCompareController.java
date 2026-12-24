@@ -88,8 +88,12 @@ public class SessionCompareController {
         // 只有两个目录都还在时才比较文件，否则不能把空结果解释成内容相同。
         List<FileDiff> files = new ArrayList<>();
         boolean truncated = WorkspaceDirectoryDiff.compute(leftDir, rightDir, files);
-        String note = files.isEmpty() ? "两个工作区文件内容完全一致，暂无差异。"
-            : "共发现 " + files.size() + " 个差异文件" + (truncated ? "（部分过长或超出上限的内容已截断）。" : "。");
+        String note;
+        if (files.isEmpty()) {
+            note = truncated ? "目录未扫描完，未检查的文件仍可能有差异。" : "两个工作区文件内容完全一致，暂无差异。";
+        } else {
+            note = "已发现 " + files.size() + " 个差异文件" + (truncated ? "，部分文件或差异内容未显示。" : "。");
+        }
         return new CompareResponse(leftView, rightView, false, sharedForkOrigin, true, note, List.copyOf(files));
     }
 
