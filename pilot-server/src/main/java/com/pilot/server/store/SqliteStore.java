@@ -77,14 +77,13 @@ public class SqliteStore implements AutoCloseable {
         this.path = Checks.isNotNull(path, "数据库路径不能为空").toAbsolutePath().normalize();
         this.url = jdbcUrl(this.path);
         this.connectionPool = pooled ? new SqliteConnectionPool(this.url, SqliteConnectionPool.DEFAULT_MAX_IDLE) : null;
-        if (initialize) {
-            try {
-                initialize();
-            } catch (RuntimeException | Error initError) {
-                // 初始化或自检失败时立即关闭连接池，避免 Windows 下残留句柄阻断损坏库隔离搬迁
-                close();
-                throw initError;
-            }
+        if (!initialize) return;
+        try {
+            initialize();
+        } catch (RuntimeException | Error initError) {
+            // 初始化或自检失败时立即关闭连接池，避免 Windows 下残留句柄阻断损坏库隔离搬迁
+            close();
+            throw initError;
         }
     }
 
@@ -164,26 +163,7 @@ public class SqliteStore implements AutoCloseable {
 
     /** 查询多行并返回不可变列表；非共享事务读路径遇短暂 SQLITE_BUSY 自动退避重试 */
     public <T> List<T> query(String sql, Binder binder, RowMapper<T> mapper, String failure) {
-        int maxAttempts = transactions.isActive() ? 1 : SqliteTransactionManager.WRITE_RETRY_ATTEMPTS;
-        SQLException last = null;
-        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-            try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
-                binder.bind(statement);
-                try (ResultSet rows = statement.executeQuery()) {
-                    ArrayList<T> result = new ArrayList<>();
-                    while (rows.next()) {
-                        result.add(mapper.map(rows));
-                    }
-                    return List.copyOf(result);
-                }
-            } catch (SQLException e) {
-                last = e;
-                if (!isBusy(e) || attempt >= maxAttempts || !sleepBeforeRetry(attempt)) {
-                    break;
-                }
-            }
-        }
-        throw new IllegalStateException(failure, last);
+        return executeWithBusyRetry(() -> queryOnce(sql, binder, mapper), failure);
     }
 
     /** 查询多行（无参数）并返回不可变列表 */
@@ -199,19 +179,11 @@ public class SqliteStore implements AutoCloseable {
 
     /** 执行一条写语句并返回影响行数；非共享事务写路径遇短暂 SQLITE_BUSY 自动退避重试 */
     public int update(String sql, Binder binder, String failure) {
-        int maxAttempts = transactions.isActive() ? 1 : SqliteTransactionManager.WRITE_RETRY_ATTEMPTS;
-        SQLException last = null;
-        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+        return executeWithBusyRetry(() -> {
             try (Connection connection = open()) {
                 return exec(connection, sql, binder);
-            } catch (SQLException e) {
-                last = e;
-                if (!isBusy(e) || attempt >= maxAttempts || !sleepBeforeRetry(attempt)) {
-                    break;
-                }
             }
-        }
-        throw new IllegalStateException(failure, last);
+        }, failure);
     }
 
     /** 执行一条无参写语句并返回影响行数 */
@@ -372,18 +344,48 @@ public class SqliteStore implements AutoCloseable {
         return SqliteConnectionPool.openConfiguredConnection(url);
     }
 
+    private <T> T executeWithBusyRetry(SqlAction<T> action, String failure) {
+        int maxAttempts = transactions.isActive() ? 1 : SqliteTransactionManager.WRITE_RETRY_ATTEMPTS;
+        SQLException last = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return action.run();
+            } catch (SQLException e) {
+                last = e;
+                rethrowOrWaitForRetry(e, attempt, maxAttempts, failure);
+            }
+        }
+        throw new IllegalStateException(failure, last);
+    }
+
+    private static void rethrowOrWaitForRetry(SQLException e, int attempt, int maxAttempts, String failure) {
+        if (!isBusy(e) || attempt >= maxAttempts || !sleepBeforeRetry(attempt)) {
+            throw new IllegalStateException(failure, e);
+        }
+    }
+
+    private <T> List<T> queryOnce(String sql, Binder binder, RowMapper<T> mapper) throws SQLException {
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            binder.bind(statement);
+            try (ResultSet rows = statement.executeQuery()) {
+                return mapRows(rows, mapper);
+            }
+        }
+    }
+
+    private static <T> List<T> mapRows(ResultSet rows, RowMapper<T> mapper) throws SQLException {
+        ArrayList<T> result = new ArrayList<>();
+        while (rows.next()) {
+            result.add(mapper.map(rows));
+        }
+        return List.copyOf(result);
+    }
+
     private void initialize() {
         try {
             SqliteRecoveryHelper.prepareDirectoryAndVerifyFiles(path);
             boolean existing = SqliteRecoveryHelper.hasExistingDatabaseFiles(path);
-            try (Connection connection = open(); Statement statement = connection.createStatement()) {
-                if (existing) {
-                    SqliteRecoveryHelper.verifyQuickCheck(statement);
-                }
-                statement.execute("PRAGMA journal_mode = WAL");
-                SqliteSchema.bootstrap(statement);
-                SqliteSchemaMigrator.applyMigrations(statement);
-            }
+            bootstrapDatabase(existing);
             SqliteRecoveryHelper.restrictDatabasePermissions(path);
             log.info("SQLite 存储已就绪: {}", path);
         } catch (IllegalStateException e) {
@@ -391,5 +393,19 @@ public class SqliteStore implements AutoCloseable {
         } catch (Exception e) {
             throw new IllegalStateException("初始化 SQLite 存储失败: " + path, e);
         }
+    }
+
+    private void bootstrapDatabase(boolean existing) throws SQLException {
+        try (Connection connection = open(); Statement statement = connection.createStatement()) {
+            if (existing) SqliteRecoveryHelper.verifyQuickCheck(statement);
+            statement.execute("PRAGMA journal_mode = WAL");
+            SqliteSchema.bootstrap(statement);
+            SqliteSchemaMigrator.applyMigrations(statement);
+        }
+    }
+
+    @FunctionalInterface
+    private interface SqlAction<T> {
+        T run() throws SQLException;
     }
 }

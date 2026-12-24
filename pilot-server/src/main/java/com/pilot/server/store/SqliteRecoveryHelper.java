@@ -8,6 +8,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -21,6 +22,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import com.pilot.kit.util.Checks;
 
@@ -75,16 +77,7 @@ final class SqliteRecoveryHelper {
     /** 判断主库或其 WAL/SHM/Journal 附属文件是否已有非空数据 */
     static boolean hasExistingDatabaseFiles(Path dbFile) {
         try {
-            if (Files.isRegularFile(dbFile) && Files.size(dbFile) > 0) {
-                return true;
-            }
-            for (String suffix : SIDECAR_SUFFIXES) {
-                Path sidecar = sidecarPath(dbFile, suffix);
-                if (Files.isRegularFile(sidecar) && Files.size(sidecar) > 0) {
-                    return true;
-                }
-            }
-            return false;
+            return isNonEmptyRegularFile(dbFile) || hasNonEmptySidecar(dbFile, SIDECAR_SUFFIXES);
         } catch (IOException ignored) {
             return false;
         }
@@ -113,17 +106,8 @@ final class SqliteRecoveryHelper {
     static boolean isBusy(Throwable error) {
         Throwable cursor = error;
         for (int depth = 0; cursor != null && depth < 12; depth++, cursor = cursor.getCause()) {
-            if (cursor instanceof SQLException sql) {
-                int primary = sql.getErrorCode() & 0xFF;
-                if (primary == 5 || primary == 6) {
-                    return true;
-                }
-                String message = sql.getMessage();
-                if (message != null && (message.contains("SQLITE_BUSY") || message.contains("SQLITE_LOCKED")
-                    || message.contains("database is locked") || message.contains("database table is locked"))) {
-                    return true;
-                }
-            }
+            if (!(cursor instanceof SQLException sql)) continue;
+            if (isBusySqlException(sql)) return true;
         }
         return false;
     }
@@ -141,35 +125,14 @@ final class SqliteRecoveryHelper {
         boolean corrupt = false;
         Throwable cursor = error;
         for (int depth = 0; cursor != null && depth < 16; depth++, cursor = cursor.getCause()) {
-            if (cursor instanceof AccessDeniedException) {
-                return false;
-            }
+            if (cursor instanceof AccessDeniedException) return false;
             if (cursor instanceof CorruptDatabaseException) {
                 corrupt = true;
                 continue;
             }
-            if (cursor instanceof SQLException sql) {
-                int code = sql.getErrorCode();
-                int primary = code & 0xFF;
-                // 3=PERM, 5=BUSY, 6=LOCKED, 7=NOMEM, 8=READONLY, 13=FULL, 14=CANTOPEN
-                if (primary == 3 || primary == 5 || primary == 6 || primary == 7 || primary == 8 || primary == 13
-                    || primary == 14) {
-                    return false;
-                }
-                String lower = sql.getMessage() == null ? "" : sql.getMessage().toLowerCase(Locale.ROOT);
-                if (lower.contains("readonly") || lower.contains("permission denied") || lower.contains("disk is full")
-                    || lower.contains("unable to open database file") || lower.contains("database is locked")) {
-                    return false;
-                }
-                // 11=SQLITE_CORRUPT, 26=SQLITE_NOTADB, 522=SQLITE_IOERR_SHORT_READ
-                // 注意：778 为 SQLITE_IOERR_WRITE（磁盘满/写入失败），266 为 SQLITE_IOERR_READ，均不得误判为库损坏
-                if (primary == 11 || primary == 26 || code == 522 || lower.contains("sqlite_corrupt")
-                    || lower.contains("sqlite_notadb") || lower.contains("file is not a database")
-                    || lower.contains("database disk image is malformed")
-                    || lower.contains("malformed database schema")) {
-                    corrupt = true;
-                }
-            }
+            if (!(cursor instanceof SQLException sql)) continue;
+            if (isNonCorruptionSqlError(sql)) return false;
+            if (isCorruptionSqlError(sql)) corrupt = true;
         }
         return corrupt;
     }
@@ -178,12 +141,9 @@ final class SqliteRecoveryHelper {
     static String corruptionSummary(Throwable error) {
         Throwable cursor = error;
         for (int depth = 0; cursor != null && depth < 16; depth++, cursor = cursor.getCause()) {
-            if (cursor instanceof CorruptDatabaseException || cursor instanceof SQLException) {
-                String message = cursor.getMessage();
-                if (message != null && !message.isBlank()) {
-                    return message;
-                }
-            }
+            if (!(cursor instanceof CorruptDatabaseException) && !(cursor instanceof SQLException)) continue;
+            String message = cursor.getMessage();
+            if (message != null && !message.isBlank()) return message;
         }
         return error.getMessage() == null || error.getMessage().isBlank() ? "数据库完整性校验失败" : error.getMessage();
     }
@@ -193,24 +153,9 @@ final class SqliteRecoveryHelper {
         Path backupBase = allocateCorruptBackupPath(dbFile);
         List<Map.Entry<Path, Path>> moved = new ArrayList<>();
         try {
-            for (String suffix : QUARANTINE_SUFFIXES) {
-                Path source = sidecarPath(dbFile, suffix);
-                if (!Files.exists(source)) {
-                    continue;
-                }
-                Path target = sidecarPath(backupBase, suffix);
-                moveWithRetry(source, target);
-                moved.add(Map.entry(source, target));
-            }
+            moveCorruptGroup(dbFile, backupBase, moved);
         } catch (IOException moveFailure) {
-            for (int i = moved.size() - 1; i >= 0; i--) {
-                Map.Entry<Path, Path> pair = moved.get(i);
-                try {
-                    moveWithRetry(pair.getValue(), pair.getKey());
-                } catch (IOException rollbackFailure) {
-                    moveFailure.addSuppressed(rollbackFailure);
-                }
-            }
+            rollbackQuarantineMoves(moved, moveFailure);
             moveFailure.addSuppressed(cause);
             throw new IllegalStateException("检测到 SQLite 数据库损坏，但隔离备份失败，已保留原文件现场: " + dbFile, moveFailure);
         }
@@ -222,14 +167,9 @@ final class SqliteRecoveryHelper {
     static void restrictDatabasePermissions(Path dbFile) {
         try {
             var ownerOnly = PosixFilePermissions.fromString("rw-------");
-            if (Files.isRegularFile(dbFile)) {
-                Files.setPosixFilePermissions(dbFile, ownerOnly);
-            }
+            setOwnerOnlyIfRegularFile(dbFile, ownerOnly);
             for (String suffix : SIDECAR_SUFFIXES) {
-                Path sidecar = sidecarPath(dbFile, suffix);
-                if (Files.isRegularFile(sidecar)) {
-                    Files.setPosixFilePermissions(sidecar, ownerOnly);
-                }
+                setOwnerOnlyIfRegularFile(sidecarPath(dbFile, suffix), ownerOnly);
             }
         } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
             // Windows 或不支持 POSIX 权限的文件系统跳过
@@ -238,27 +178,17 @@ final class SqliteRecoveryHelper {
 
     /** 在打开原生 SQLite 连接前预检 16 字节魔数与最小页头长度 */
     private static void verifySqliteHeaderIfNonEmpty(Path dbFile) throws IOException {
-        if (!Files.isRegularFile(dbFile)) {
-            return;
-        }
+        if (!Files.isRegularFile(dbFile)) return;
         long size = Files.size(dbFile);
-        if (size == 0) {
-            return;
-        }
+        if (size == 0) return;
         if (size < SQLITE_MIN_HEADER_BYTES) {
             throw new CorruptDatabaseException("SQLite 数据库文件已截断（仅 " + size + " 字节）");
         }
 
         byte[] header = new byte[SQLITE_MAGIC.length];
-        int read = 0;
+        int read;
         try (InputStream in = Files.newInputStream(dbFile)) {
-            while (read < header.length) {
-                int n = in.read(header, read, header.length - read);
-                if (n < 0) {
-                    break;
-                }
-                read += n;
-            }
+            read = in.readNBytes(header, 0, header.length);
         }
         if (read < SQLITE_MAGIC.length || !Arrays.equals(header, SQLITE_MAGIC)) {
             throw new CorruptDatabaseException("SQLite 数据库文件头无效（file is not a database）");
@@ -266,13 +196,76 @@ final class SqliteRecoveryHelper {
     }
 
     private static boolean hasNonEmptyRecoverySidecar(Path dbFile) throws IOException {
-        for (String suffix : RECOVERY_SIDECARS) {
-            Path sidecar = sidecarPath(dbFile, suffix);
-            if (Files.isRegularFile(sidecar) && Files.size(sidecar) > 0) {
-                return true;
-            }
+        return hasNonEmptySidecar(dbFile, RECOVERY_SIDECARS);
+    }
+
+    private static boolean hasNonEmptySidecar(Path dbFile, List<String> suffixes) throws IOException {
+        for (String suffix : suffixes) {
+            if (isNonEmptyRegularFile(sidecarPath(dbFile, suffix))) return true;
         }
         return false;
+    }
+
+    private static boolean isNonEmptyRegularFile(Path file) throws IOException {
+        return Files.isRegularFile(file) && Files.size(file) > 0;
+    }
+
+    private static boolean isBusySqlException(SQLException sql) {
+        int primary = sql.getErrorCode() & 0xFF;
+        if (primary == 5 || primary == 6) return true;
+        String message = sql.getMessage();
+        return message != null && (message.contains("SQLITE_BUSY") || message.contains("SQLITE_LOCKED")
+            || message.contains("database is locked") || message.contains("database table is locked"));
+    }
+
+    private static boolean isNonCorruptionSqlError(SQLException sql) {
+        int primary = sql.getErrorCode() & 0xFF;
+        // 3=PERM, 5=BUSY, 6=LOCKED, 7=NOMEM, 8=READONLY, 13=FULL, 14=CANTOPEN
+        if (primary == 3 || primary == 5 || primary == 6 || primary == 7 || primary == 8 || primary == 13
+            || primary == 14) {
+            return true;
+        }
+        String lower = sql.getMessage() == null ? "" : sql.getMessage().toLowerCase(Locale.ROOT);
+        return lower.contains("readonly") || lower.contains("permission denied") || lower.contains("disk is full")
+            || lower.contains("unable to open database file") || lower.contains("database is locked");
+    }
+
+    private static boolean isCorruptionSqlError(SQLException sql) {
+        int code = sql.getErrorCode();
+        int primary = code & 0xFF;
+        String lower = sql.getMessage() == null ? "" : sql.getMessage().toLowerCase(Locale.ROOT);
+        // 11=SQLITE_CORRUPT, 26=SQLITE_NOTADB, 522=SQLITE_IOERR_SHORT_READ
+        // 注意：778 为 SQLITE_IOERR_WRITE（磁盘满/写入失败），266 为 SQLITE_IOERR_READ，均不得误判为库损坏
+        return primary == 11 || primary == 26 || code == 522 || lower.contains("sqlite_corrupt")
+            || lower.contains("sqlite_notadb") || lower.contains("file is not a database")
+            || lower.contains("database disk image is malformed") || lower.contains("malformed database schema");
+    }
+
+    private static void moveCorruptGroup(Path dbFile, Path backupBase, List<Map.Entry<Path, Path>> moved)
+        throws IOException {
+        for (String suffix : QUARANTINE_SUFFIXES) {
+            Path source = sidecarPath(dbFile, suffix);
+            if (!Files.exists(source)) continue;
+            Path target = sidecarPath(backupBase, suffix);
+            moveWithRetry(source, target);
+            moved.add(Map.entry(source, target));
+        }
+    }
+
+    private static void rollbackQuarantineMoves(List<Map.Entry<Path, Path>> moved, IOException moveFailure) {
+        for (int i = moved.size() - 1; i >= 0; i--) {
+            Map.Entry<Path, Path> pair = moved.get(i);
+            try {
+                moveWithRetry(pair.getValue(), pair.getKey());
+            } catch (IOException rollbackFailure) {
+                moveFailure.addSuppressed(rollbackFailure);
+            }
+        }
+    }
+
+    private static void setOwnerOnlyIfRegularFile(Path file, Set<PosixFilePermission> permissions) throws IOException {
+        if (!Files.isRegularFile(file)) return;
+        Files.setPosixFilePermissions(file, permissions);
     }
 
     private static Path sidecarPath(Path dbFile, String suffix) {
@@ -308,26 +301,38 @@ final class SqliteRecoveryHelper {
     private static void moveWithRetry(Path source, Path target) throws IOException {
         IOException last = null;
         for (int attempt = 1; attempt <= QUARANTINE_MOVE_ATTEMPTS; attempt++) {
-            try {
-                try {
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException unsupported) {
-                    Files.move(source, target);
-                }
-                return;
-            } catch (IOException failure) {
-                last = failure;
-                if (attempt >= QUARANTINE_MOVE_ATTEMPTS) {
-                    break;
-                }
-                try {
-                    Thread.sleep(QUARANTINE_MOVE_DELAY_MS);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
+            IOException failure = tryMoveOnce(source, target);
+            if (failure == null) return;
+            last = failure;
+            if (attempt >= QUARANTINE_MOVE_ATTEMPTS || !sleepBeforeQuarantineRetry()) break;
         }
         throw last;
+    }
+
+    private static IOException tryMoveOnce(Path source, Path target) {
+        try {
+            moveAtomicOrFallback(source, target);
+            return null;
+        } catch (IOException failure) {
+            return failure;
+        }
+    }
+
+    private static void moveAtomicOrFallback(Path source, Path target) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+            Files.move(source, target);
+        }
+    }
+
+    private static boolean sleepBeforeQuarantineRetry() {
+        try {
+            Thread.sleep(QUARANTINE_MOVE_DELAY_MS);
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.pilot.server.store;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -61,68 +62,81 @@ public class JdbcConversationRepository implements ConversationRepository {
         List<SerializedRow> incoming = serializeRows(messages);
 
         store.inTransaction(connection -> {
-            int existingCount = 0;
-            int commonPrefix = 0;
-            boolean prefixBroken = false;
-            try (PreparedStatement query = connection.prepareStatement(
-                "SELECT seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content "
-                    + "FROM conversation_messages WHERE session_id = ? ORDER BY seq")) {
-                query.setString(1, sessionId);
-                try (ResultSet rows = query.executeQuery()) {
-                    while (rows.next()) {
-                        int index = existingCount++;
-                        if (!prefixBroken && index < incoming.size() && incoming.get(index).matches(rows)) {
-                            commonPrefix = index + 1;
-                        } else {
-                            prefixBroken = true;
-                        }
-                    }
-                }
-            }
-
+            PrefixMatch match = matchExistingPrefix(connection, sessionId, incoming);
             // 内容与库中完全一致时跳过全部写入
-            if (commonPrefix == existingCount && commonPrefix == incoming.size()) {
+            if (match.getCommonPrefix() == match.getExistingCount() && match.getCommonPrefix() == incoming.size()) {
                 return;
             }
-
             // 仅删除分叉点之后的旧行，保留未变化的前缀行
-            if (commonPrefix < existingCount) {
-                if (commonPrefix == 0) {
-                    store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ?",
-                        statement -> statement.setString(1, sessionId));
-                } else {
-                    int keepThrough = commonPrefix;
-                    store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ? AND seq > ?",
-                        statement -> {
-                            statement.setString(1, sessionId);
-                            statement.setInt(2, keepThrough);
-                        });
-                }
-            }
-
+            deleteSuffix(connection, sessionId, match.getExistingCount(), match.getCommonPrefix());
             // 批量追加新增或改写后的尾部消息
-            if (commonPrefix < incoming.size()) {
-                List<SqliteStore.Binder> tail = new ArrayList<>(incoming.size() - commonPrefix);
-                for (int i = commonPrefix; i < incoming.size(); i++) {
-                    SerializedRow row = incoming.get(i);
-                    tail.add(statement -> {
-                        statement.setString(1, sessionId);
-                        statement.setInt(2, row.getSeq());
-                        statement.setString(3, row.getRole());
-                        statement.setString(4, row.getContent());
-                        statement.setString(5, row.getToolCalls());
-                        statement.setString(6, row.getToolCallId());
-                        statement.setString(7, row.getAttachments());
-                        statement.setString(8, row.getImagePositions());
-                        statement.setString(9, row.getReasoning());
-                        statement.setString(10, now);
-                    });
-                }
-                store.batch(connection, "INSERT INTO conversation_messages "
-                    + "(session_id, seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content, created_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", tail);
-            }
+            appendTail(connection, sessionId, incoming, match.getCommonPrefix(), now);
         }, "保存对话记忆失败: " + sessionId);
+    }
+
+    private PrefixMatch matchExistingPrefix(Connection connection, String sessionId,
+        List<SerializedRow> incoming) throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement(
+            "SELECT seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content "
+                + "FROM conversation_messages WHERE session_id = ? ORDER BY seq")) {
+            query.setString(1, sessionId);
+            try (ResultSet rows = query.executeQuery()) {
+                return countPrefixMatch(rows, incoming);
+            }
+        }
+    }
+
+    private static PrefixMatch countPrefixMatch(ResultSet rows, List<SerializedRow> incoming) throws SQLException {
+        int existingCount = 0;
+        int commonPrefix = 0;
+        boolean prefixBroken = false;
+        while (rows.next()) {
+            int index = existingCount++;
+            if (!prefixBroken && index < incoming.size() && incoming.get(index).matches(rows)) {
+                commonPrefix = index + 1;
+            } else {
+                prefixBroken = true;
+            }
+        }
+        return new PrefixMatch(existingCount, commonPrefix);
+    }
+
+    private void deleteSuffix(Connection connection, String sessionId, int existingCount, int commonPrefix)
+        throws SQLException {
+        if (commonPrefix >= existingCount) return;
+        if (commonPrefix == 0) {
+            store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ?",
+                statement -> statement.setString(1, sessionId));
+            return;
+        }
+        store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ? AND seq > ?", statement -> {
+            statement.setString(1, sessionId);
+            statement.setInt(2, commonPrefix);
+        });
+    }
+
+    private void appendTail(Connection connection, String sessionId, List<SerializedRow> incoming,
+        int commonPrefix, String now) throws SQLException {
+        if (commonPrefix >= incoming.size()) return;
+        List<SqliteStore.Binder> tail = new ArrayList<>(incoming.size() - commonPrefix);
+        for (int i = commonPrefix; i < incoming.size(); i++) {
+            SerializedRow row = incoming.get(i);
+            tail.add(statement -> {
+                statement.setString(1, sessionId);
+                statement.setInt(2, row.getSeq());
+                statement.setString(3, row.getRole());
+                statement.setString(4, row.getContent());
+                statement.setString(5, row.getToolCalls());
+                statement.setString(6, row.getToolCallId());
+                statement.setString(7, row.getAttachments());
+                statement.setString(8, row.getImagePositions());
+                statement.setString(9, row.getReasoning());
+                statement.setString(10, now);
+            });
+        }
+        store.batch(connection, "INSERT INTO conversation_messages "
+            + "(session_id, seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content, created_at) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", tail);
     }
 
     @Override
@@ -152,6 +166,18 @@ public class JdbcConversationRepository implements ConversationRepository {
             return List.of();
         }
         return mapper.readValue(json, type);
+    }
+
+    @Getter
+    private static class PrefixMatch {
+
+        private final int existingCount; // 库中已有消息条数
+        private final int commonPrefix; // 公共未变前缀条数
+
+        private PrefixMatch(int existingCount, int commonPrefix) {
+            this.existingCount = existingCount;
+            this.commonPrefix = commonPrefix;
+        }
     }
 
     @Getter

@@ -94,15 +94,13 @@ class RemoteDeviceStore {
             }
             String nextIp = cleanIp.isEmpty() ? current.getRemoteIp() : cleanIp;
             String nextAgent = cleanAgent.isEmpty() ? current.getUserAgent() : cleanAgent;
-            if (shouldUpdateMetadata(current, now, nextIp, nextAgent)) {
-                StoredDevice updated = new StoredDevice(current.getDeviceId(), current.getName(),
-                    current.getTokenHash(), nextAgent, nextIp, current.getCreatedAt(), now, false);
-                List<StoredDevice> nextList = new ArrayList<>(devices);
-                nextList.set(matchedIndex, updated);
-                saveDevicesLocked(nextList);
-                return Optional.of(toView(updated));
-            }
-            return Optional.of(toView(current));
+            if (!shouldUpdateMetadata(current, now, nextIp, nextAgent)) return Optional.of(toView(current));
+            StoredDevice updated = new StoredDevice(current.getDeviceId(), current.getName(),
+                current.getTokenHash(), nextAgent, nextIp, current.getCreatedAt(), now, false);
+            List<StoredDevice> nextList = new ArrayList<>(devices);
+            nextList.set(matchedIndex, updated);
+            saveDevicesLocked(nextList);
+            return Optional.of(toView(updated));
         }
     }
 
@@ -136,23 +134,26 @@ class RemoteDeviceStore {
             boolean found = false;
             boolean changed = false;
             for (StoredDevice device : devices) {
-                if (deviceId.equals(device.getDeviceId())) {
-                    found = true;
-                    if (!device.isRevoked()) {
-                        updated.add(new StoredDevice(device.getDeviceId(), device.getName(), device.getTokenHash(),
-                            device.getUserAgent(), device.getRemoteIp(), device.getCreatedAt(), device.getLastSeenAt(),
-                            true));
-                        changed = true;
-                        continue;
-                    }
+                if (!deviceId.equals(device.getDeviceId())) {
+                    updated.add(device);
+                    continue;
                 }
-                updated.add(device);
+                found = true;
+                if (device.isRevoked()) {
+                    updated.add(device);
+                    continue;
+                }
+                updated.add(markRevoked(device));
+                changed = true;
             }
-            if (changed) {
-                saveDevicesLocked(updated);
-            }
+            if (changed) saveDevicesLocked(updated);
             return found;
         }
+    }
+
+    private static StoredDevice markRevoked(StoredDevice device) {
+        return new StoredDevice(device.getDeviceId(), device.getName(), device.getTokenHash(), device.getUserAgent(),
+            device.getRemoteIp(), device.getCreatedAt(), device.getLastSeenAt(), true);
     }
 
     private List<StoredDevice> loadDevicesLocked() {
@@ -228,15 +229,14 @@ class RemoteDeviceStore {
                 continue;
             }
             StoredDevice best = devices.get(candidate);
-            if (current.isRevoked() != best.isRevoked()) {
-                if (current.isRevoked()) {
-                    candidate = i;
-                }
-            } else if (compareInstant(current.getLastSeenAt(), best.getLastSeenAt()) < 0) {
-                candidate = i;
-            }
+            if (shouldDropBefore(current, best)) candidate = i;
         }
         return candidate;
+    }
+
+    private static boolean shouldDropBefore(StoredDevice current, StoredDevice best) {
+        if (current.isRevoked() != best.isRevoked()) return current.isRevoked();
+        return compareInstant(current.getLastSeenAt(), best.getLastSeenAt()) < 0;
     }
 
     private static int compareInstant(Instant a, Instant b) {

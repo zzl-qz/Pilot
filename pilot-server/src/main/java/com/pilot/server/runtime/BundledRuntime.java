@@ -101,15 +101,18 @@ public class BundledRuntime implements SmartLifecycle {
             launchProvisionInBackground();
             active = provisionThread.get();
         }
-        if (active != null && active != Thread.currentThread()) {
-            try {
-                active.join();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        }
+        if (active != null && active != Thread.currentThread() && !awaitThread(active)) return false;
         return BundledRuntimeInstaller.findBin(runtimeRoot.resolve("python"), "python3", "python.exe") != null;
+    }
+
+    private static boolean awaitThread(Thread thread) {
+        try {
+            thread.join();
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     @Override
@@ -163,27 +166,22 @@ public class BundledRuntime implements SmartLifecycle {
 
     private void provisionInBackground() {
         try {
-            if (!running) {
-                return;
-            }
-            if (!hasLocalNode()) {
-                synchronized (nodeLock) {
-                    if (running && !hasLocalNode()) {
-                        installer.managedNode(true);
-                    }
-                }
-            }
-            if (!running) {
-                return;
-            }
+            if (!running) return;
+            provisionNodeIfNeeded();
+            if (!running) return;
             installer.ensurePython(runtimeRoot.resolve("python"));
-            if (running) {
-                publish(runtimeRoot);
-            }
+            if (running) publish(runtimeRoot);
         } catch (RuntimeException e) {
             log.warn("后台准备内置运行时失败：{}", e.toString());
         } finally {
             provisionThread.set(null);
+        }
+    }
+
+    private void provisionNodeIfNeeded() {
+        if (hasLocalNode()) return;
+        synchronized (nodeLock) {
+            if (running && !hasLocalNode()) installer.managedNode(true);
         }
     }
 

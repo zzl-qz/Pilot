@@ -111,18 +111,9 @@ public class RemoteAccessController {
     }
 
     private static String resolveBaseUrl(HttpServletRequest request) {
-        if (request == null) {
-            return "";
-        }
-        String host = request.getHeader("Host");
-        if (host == null || host.isBlank()) {
-            String serverName = request.getServerName();
-            if (serverName == null || serverName.isBlank()) {
-                return "";
-            }
-            int port = request.getServerPort();
-            host = port > 0 && port != 80 && port != 443 ? serverName + ":" + port : serverName;
-        }
+        if (request == null) return "";
+        String host = resolveHost(request);
+        if (host.isEmpty()) return "";
         String scheme = resolveScheme(request);
         try {
             URI uri = URI.create(scheme + "://" + host.strip());
@@ -136,13 +127,21 @@ public class RemoteAccessController {
         }
     }
 
+    private static String resolveHost(HttpServletRequest request) {
+        String host = request.getHeader("Host");
+        if (host != null && !host.isBlank()) return host;
+        String serverName = request.getServerName();
+        if (serverName == null || serverName.isBlank()) return "";
+        int port = request.getServerPort();
+        return port > 0 && port != 80 && port != 443 ? serverName + ":" + port : serverName;
+    }
+
     private static String resolveScheme(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-Proto");
-        if (forwarded != null && !forwarded.isBlank()) {
-            String first = forwarded.split(",", 2)[0].strip();
-            if ("https".equalsIgnoreCase(first) || "http".equalsIgnoreCase(first)) {
-                return first.toLowerCase(Locale.ROOT);
-            }
+        if (forwarded == null || forwarded.isBlank()) return request.isSecure() ? "https" : "http";
+        String first = forwarded.split(",", 2)[0].strip();
+        if ("https".equalsIgnoreCase(first) || "http".equalsIgnoreCase(first)) {
+            return first.toLowerCase(Locale.ROOT);
         }
         return request.isSecure() ? "https" : "http";
     }

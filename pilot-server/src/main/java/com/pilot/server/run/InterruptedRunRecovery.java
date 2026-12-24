@@ -63,6 +63,17 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         }
     }
 
+    @Getter
+    private static class TrackerRecovery {
+        private final List<RunStateTracker.RecoveryEntry> entries; // 已接管的遗留运行清单
+        private final String failure; // 恢复失败说明（无异常时为 null）
+
+        TrackerRecovery(List<RunStateTracker.RecoveryEntry> entries, String failure) {
+            this.entries = entries;
+            this.failure = failure;
+        }
+    }
+
     private final RunRepository runs; // 运行表仓储
     private final SessionService sessions; // 会话事件与状态服务
     private final RunStateTracker tracker; // 可选运行检查点追踪器
@@ -212,24 +223,27 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         try {
             Instant now = clock.instant();
             for (Session session : sessions.list()) {
-                if (!inFlight(session) || registry.activeRun(session.id()).isPresent()) {
-                    continue;
-                }
-                Optional<RunCheckpoint> checkpoint = tracker.current(session.id());
-                if (checkpoint.isPresent() && checkpoint.get().leaseActive(now)) {
-                    continue;
-                }
-                String runId = checkpoint.map(RunCheckpoint::runId).orElse("run_recovered-" + UUID.randomUUID());
-                if (snapshots != null) {
-                    try {
-                        snapshots.recoverInterruptedRun(runId);
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-                closeSession(session.id(), runId, STALE_HEARTBEAT_MESSAGE);
+                sweepStaleSession(session, now);
             }
         } catch (RuntimeException e) {
             log.warn("运行期收敛失败", e);
+        }
+    }
+
+    private void sweepStaleSession(Session session, Instant now) {
+        if (!inFlight(session) || registry.activeRun(session.id()).isPresent()) return;
+        Optional<RunCheckpoint> checkpoint = tracker.current(session.id());
+        if (checkpoint.isPresent() && checkpoint.get().leaseActive(now)) return;
+        String runId = checkpoint.map(RunCheckpoint::runId).orElse("run_recovered-" + UUID.randomUUID());
+        recoverInterruptedSnapshotQuietly(runId);
+        closeSession(session.id(), runId, STALE_HEARTBEAT_MESSAGE);
+    }
+
+    private void recoverInterruptedSnapshotQuietly(String runId) {
+        if (snapshots == null) return;
+        try {
+            snapshots.recoverInterruptedRun(runId);
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -248,21 +262,22 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         convergeSnapshots(interruptedRunIds);
 
         // 释放遗留检查点租约并生成接管清单
-        List<RunStateTracker.RecoveryEntry> entries = List.of();
-        String trackerFailure = null;
-        if (tracker != null) {
-            try {
-                entries = tracker.recoverAfterRestart();
-            } catch (RuntimeException e) {
-                log.warn("启动恢复检查点失败", e);
-                trackerFailure = "检查点恢复失败：" + e.getMessage();
-            }
-        }
+        TrackerRecovery trackerRecovery = recoverTrackerAfterRestart();
 
         // 必须在租约、快照和会话状态全部收敛完成后，再评估是否触发有界 Goal 自动续跑
         AutoResumeSummary resumeSummary = isAutoResumeGoalsEnabled()
             ? autoResumeInterruptedGoals(runningInterruptedSessions, now) : AutoResumeSummary.NONE;
-        recordRecoveryReport(entries, trackerFailure, resumeSummary);
+        recordRecoveryReport(trackerRecovery.getEntries(), trackerRecovery.getFailure(), resumeSummary);
+    }
+
+    private TrackerRecovery recoverTrackerAfterRestart() {
+        if (tracker == null) return new TrackerRecovery(List.of(), null);
+        try {
+            return new TrackerRecovery(tracker.recoverAfterRestart(), null);
+        } catch (RuntimeException e) {
+            log.warn("启动恢复检查点失败", e);
+            return new TrackerRecovery(List.of(), "检查点恢复失败：" + e.getMessage());
+        }
     }
 
     private void convergeInterruptedSessions(Instant now, Set<String> interruptedRunIds,

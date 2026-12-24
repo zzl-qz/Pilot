@@ -56,18 +56,18 @@ final class McpConnectivityDiagnostics {
         if (!config.usable()) {
             return humanizeError(config.unsupported() == null ? "缺少 command" : config.unsupported(), null, config);
         }
-        if (config.isRemote()) {
-            String urlError = McpServerConfig.validateRemoteUrl(config.url());
-            if (urlError != null) {
-                return McpSecretRedactor.scrubDiagnosticText(urlError, config.url());
-            }
-            if (EndpointSecurity.isCloudMetadataUrl(config.url())) {
-                return "无法连接远程 MCP 服务器：地址指向云元数据服务，已出于安全原因拦截";
-            }
-            return null;
-        }
+        if (config.isRemote()) return preflightRemote(config);
         return preflightStdio(config, workspace, HostOs.isWindows(osName), bundledBinPath,
             systemEnv == null ? Map.of() : systemEnv);
+    }
+
+    private static String preflightRemote(McpServerConfig config) {
+        String urlError = McpServerConfig.validateRemoteUrl(config.url());
+        if (urlError != null) return McpSecretRedactor.scrubDiagnosticText(urlError, config.url());
+        if (EndpointSecurity.isCloudMetadataUrl(config.url())) {
+            return "无法连接远程 MCP 服务器：地址指向云元数据服务，已出于安全原因拦截";
+        }
+        return null;
     }
 
     /** 将运行时或探活异常翻译为脱敏中文诊断，无有效内容时返回兜底提示。 */
@@ -84,23 +84,8 @@ final class McpConnectivityDiagnostics {
                 rawUrl);
         }
 
-        if (remote) {
-            String httpHint = classifyRemoteHttpStatus(combined, lower.contains("oauth"));
-            if (httpHint != null) {
-                return McpSecretRedactor.scrubDiagnosticText(httpHint, rawUrl);
-            }
-            if (hasCause(cause, SSLException.class) || lower.contains("sslhandshake") || lower.contains("pkix path")
-                || lower.contains("certificate") || lower.contains("x509") || lower.contains("tls handshake")
-                || lower.contains("handshake_failure") || lower.contains("javax.net.ssl")) {
-                return "远程 MCP HTTPS 证书校验失败（TLS 握手异常）：请检查目标站点证书链、系统时间或本机代理证书配置";
-            }
-            if (hasCause(cause, UnknownHostException.class) || hasCause(cause, UnresolvedAddressException.class)
-                || lower.contains("unknownhost") || lower.contains("unresolvedaddress")
-                || lower.contains("nodename nor servname") || lower.contains("name or service not known")
-                || lower.contains("temporary failure in name resolution") || lower.contains("no such host")) {
-                return "无法解析远程 MCP 主机名：请检查 URL 域名拼写、本机网络连接或代理配置";
-            }
-        }
+        String remoteHint = remote ? classifyRemoteNetworkError(cause, combined, lower, rawUrl) : null;
+        if (remoteHint != null) return remoteHint;
 
         if (hasCause(cause, HttpTimeoutException.class) || hasCause(cause, SocketTimeoutException.class)
             || hasCause(cause, TimeoutException.class) || lower.contains("timed out") || lower.contains("timeout")
@@ -115,26 +100,47 @@ final class McpConnectivityDiagnostics {
             return "无法连接远程 MCP 服务器：目标主机拒绝连接、服务未启动或被防火墙拦截";
         }
 
-        if (!remote) {
-            if (lower.contains("python was not found") || lower.contains("microsoft store")
-                || lower.contains("error=1920") || combined.contains("应用商店")) {
-                return "无法启动 MCP 服务器：命中了 Windows 应用商店占位程序（实际运行时未安装），请在系统安装完整的对应运行时并配置到 PATH，或改用绝对路径";
-            }
-            if (lower.contains("cannot run program") || lower.contains("createprocess error=2")
-                || lower.contains("error=2,") || lower.contains("no such file or directory")
-                || combined.contains("系统找不到指定的文件")) {
-                return "无法启动 MCP 服务器：找不到可执行命令，请确认命令已安装并加入 PATH，或改用绝对路径";
-            }
-            if (lower.contains("error=13") || lower.contains("permission denied") || combined.contains("拒绝访问")) {
-                return "无法启动 MCP 服务器：目标可执行文件缺少运行权限，请检查文件权限（macOS/Linux 可执行 chmod +x）";
-            }
-        }
+        String localHint = remote ? null : classifyLocalProcessError(combined, lower);
+        if (localHint != null) return localHint;
 
         String cleaned = stripJavaNoise(rawMessage == null ? combined : rawMessage);
         if (cleaned.isBlank() || cleaned.endsWith("：null") || cleaned.endsWith(": null")) {
             return remote ? "无法连接远程 MCP 服务器：请检查服务地址、认证头与网络状态" : "无法启动 MCP 服务器：请检查命令配置与运行日志";
         }
         return McpSecretRedactor.scrubDiagnosticText(cleaned, rawUrl);
+    }
+
+    private static String classifyRemoteNetworkError(Throwable cause, String combined, String lower, String rawUrl) {
+        String httpHint = classifyRemoteHttpStatus(combined, lower.contains("oauth"));
+        if (httpHint != null) return McpSecretRedactor.scrubDiagnosticText(httpHint, rawUrl);
+        if (hasCause(cause, SSLException.class) || lower.contains("sslhandshake") || lower.contains("pkix path")
+            || lower.contains("certificate") || lower.contains("x509") || lower.contains("tls handshake")
+            || lower.contains("handshake_failure") || lower.contains("javax.net.ssl")) {
+            return "远程 MCP HTTPS 证书校验失败（TLS 握手异常）：请检查目标站点证书链、系统时间或本机代理证书配置";
+        }
+        if (hasCause(cause, UnknownHostException.class) || hasCause(cause, UnresolvedAddressException.class)
+            || lower.contains("unknownhost") || lower.contains("unresolvedaddress")
+            || lower.contains("nodename nor servname") || lower.contains("name or service not known")
+            || lower.contains("temporary failure in name resolution") || lower.contains("no such host")) {
+            return "无法解析远程 MCP 主机名：请检查 URL 域名拼写、本机网络连接或代理配置";
+        }
+        return null;
+    }
+
+    private static String classifyLocalProcessError(String combined, String lower) {
+        if (lower.contains("python was not found") || lower.contains("microsoft store") || lower.contains("error=1920")
+            || combined.contains("应用商店")) {
+            return "无法启动 MCP 服务器：命中了 Windows 应用商店占位程序（实际运行时未安装），请在系统安装完整的对应运行时并配置到 PATH，或改用绝对路径";
+        }
+        if (lower.contains("cannot run program") || lower.contains("createprocess error=2")
+            || lower.contains("error=2,") || lower.contains("no such file or directory")
+            || combined.contains("系统找不到指定的文件")) {
+            return "无法启动 MCP 服务器：找不到可执行命令，请确认命令已安装并加入 PATH，或改用绝对路径";
+        }
+        if (lower.contains("error=13") || lower.contains("permission denied") || combined.contains("拒绝访问")) {
+            return "无法启动 MCP 服务器：目标可执行文件缺少运行权限，请检查文件权限（macOS/Linux 可执行 chmod +x）";
+        }
+        return null;
     }
 
     /** 列表视图对可空 failure 字段做脱敏转译，保持 null 语义不变。 */
@@ -177,12 +183,7 @@ final class McpConnectivityDiagnostics {
         if (!target.isAbsolute() && workspace != null) {
             target = workspace.resolve(target).normalize();
         }
-        if (windows && !Files.exists(target)) {
-            Path resolved = resolveWindowsPathWithPathext(target, config.env(), systemEnv);
-            if (resolved != null) {
-                target = resolved;
-            }
-        }
+        target = resolveWindowsTargetIfMissing(target, config.env(), systemEnv, windows);
         if (!Files.exists(target)) {
             return McpSecretRedactor
                 .scrubDiagnosticText("无法启动 MCP 服务器（" + config.name() + "）：找不到可执行文件 " + command + "，请确认路径存在且命令已安装");
@@ -195,6 +196,13 @@ final class McpConnectivityDiagnostics {
             return "无法启动 MCP 服务器（" + config.name() + "）：可执行文件缺少运行权限，请执行 chmod +x 后重试";
         }
         return null;
+    }
+
+    private static Path resolveWindowsTargetIfMissing(Path target, Map<String, String> configEnv,
+        Map<String, String> systemEnv, boolean windows) {
+        if (!windows || Files.exists(target)) return target;
+        Path resolved = resolveWindowsPathWithPathext(target, configEnv, systemEnv);
+        return resolved == null ? target : resolved;
     }
 
     private static Path resolveWindowsPathWithPathext(Path target, Map<String, String> configEnv,
@@ -359,12 +367,9 @@ final class McpConnectivityDiagnostics {
         Throwable cursor = cause;
         for (int depth = 0; cursor != null && depth < 12; depth++, cursor = cursor.getCause()) {
             String message = cursor.getMessage();
-            if (message != null && !message.isBlank() && sb.indexOf(message) < 0) {
-                if (!sb.isEmpty()) {
-                    sb.append("；");
-                }
-                sb.append(message.strip());
-            }
+            if (message == null || message.isBlank() || sb.indexOf(message) >= 0) continue;
+            if (!sb.isEmpty()) sb.append("；");
+            sb.append(message.strip());
         }
         return sb.toString();
     }

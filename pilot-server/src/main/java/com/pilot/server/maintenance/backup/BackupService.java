@@ -117,21 +117,8 @@ public class BackupService {
             SqliteStore sqlite = store.getIfAvailable();
             Path attachmentRoot = attachments.root().toAbsolutePath().normalize();
             String attachmentEntry = BackupSnapshotCapturer.attachmentEntry(dataDir, attachmentRoot);
-            List<WorkspaceArchive.Workspace> workspaces;
-            // 在独占维护窗口内暂停数据库和手机授权写入，采集一致快照
-            try (var maintenance = dataDir.maintenance().exclusive(QUIESCE_TIMEOUT)) {
-                CommandTaskManager tasks = commandTasks == null ? null : commandTasks.getIfAvailable();
-                Checks.isTrue(tasks == null || !tasks.hasRunningTasks(),
-                    () -> new DataMaintenance.Busy("后台命令仍在运行，请等命令结束后备份"));
-                try (Connection reserved = BackupSnapshotCapturer.reserveDatabase(sqlite);
-                    FileChannel mobile = BackupSnapshotCapturer.reservePairing(dataDir)) {
-                    BackupSnapshotCapturer.capture(dataDir, staging, manifest, sqlite, attachmentRoot, attachmentEntry);
-                    Set<String> known = sqlite == null ? Set.of()
-                        : BackupDatabase.workspaces(staging.resolve(BackupManifest.DATABASE), defaultWorkspace);
-                    workspaces = WorkspaceArchive.capture(dataDir, staging, known, workspaceSelection, mapper);
-                    BackupSnapshotCapturer.appendArchivedWorkspaces(staging, manifest);
-                }
-            }
+            List<WorkspaceArchive.Workspace> workspaces = captureInMaintenanceWindow(staging, manifest, sqlite,
+                attachmentRoot, attachmentEntry, workspaceSelection);
             if (sqlite != null) {
                 BackupDatabase.check(staging.resolve(BackupManifest.DATABASE),
                     staging.resolve(BackupManifest.relative(attachmentEntry)), attachmentRoot.toString(), mapper);
@@ -165,14 +152,7 @@ public class BackupService {
 
     public Status status() {
         SqliteStore sqlite = store.getIfAvailable();
-        long databaseBytes = 0;
-        if (sqlite != null) {
-            try {
-                databaseBytes = Files.size(sqlite.path());
-            } catch (IOException e) {
-                storageHealth.markDegraded("database", e.getMessage());
-            }
-        }
+        long databaseBytes = databaseBytes(sqlite);
         List<Path> directories = listCompleteBackups();
         String last = directories.isEmpty() ? "" : directories.getLast().getFileName().toString();
         Path attachmentRoot = attachments.root().toAbsolutePath().normalize();
@@ -215,16 +195,51 @@ public class BackupService {
     public synchronized int purgeOlderThan(Instant cutoff) {
         int removed = 0;
         for (Path directory : listCompleteBackups()) {
-            try {
-                if (Files.getLastModifiedTime(directory).toInstant().isBefore(cutoff)) {
-                    BackupManifest.deleteTree(directory);
-                    removed++;
-                }
-            } catch (IOException e) {
-                log.warn("清理备份 {} 失败", directory, e);
-            }
+            if (purgeDirectoryIfExpired(directory, cutoff)) removed++;
         }
         return removed;
+    }
+
+    private List<WorkspaceArchive.Workspace> captureInMaintenanceWindow(Path staging,
+        List<Map<String, Object>> manifest, SqliteStore sqlite, Path attachmentRoot, String attachmentEntry,
+        List<Path> workspaceSelection) throws IOException, SQLException {
+        // 在独占维护窗口内暂停数据库和手机授权写入，采集一致快照
+        try (var maintenance = dataDir.maintenance().exclusive(QUIESCE_TIMEOUT)) {
+            CommandTaskManager tasks = commandTasks == null ? null : commandTasks.getIfAvailable();
+            Checks.isTrue(tasks == null || !tasks.hasRunningTasks(),
+                () -> new DataMaintenance.Busy("后台命令仍在运行，请等命令结束后备份"));
+            try (Connection reserved = BackupSnapshotCapturer.reserveDatabase(sqlite);
+                FileChannel mobile = BackupSnapshotCapturer.reservePairing(dataDir)) {
+                BackupSnapshotCapturer.capture(dataDir, staging, manifest, sqlite, attachmentRoot, attachmentEntry);
+                Set<String> known = sqlite == null ? Set.of()
+                    : BackupDatabase.workspaces(staging.resolve(BackupManifest.DATABASE), defaultWorkspace);
+                List<WorkspaceArchive.Workspace> workspaces =
+                    WorkspaceArchive.capture(dataDir, staging, known, workspaceSelection, mapper);
+                BackupSnapshotCapturer.appendArchivedWorkspaces(staging, manifest);
+                return workspaces;
+            }
+        }
+    }
+
+    private long databaseBytes(SqliteStore sqlite) {
+        if (sqlite == null) return 0;
+        try {
+            return Files.size(sqlite.path());
+        } catch (IOException e) {
+            storageHealth.markDegraded("database", e.getMessage());
+            return 0;
+        }
+    }
+
+    private boolean purgeDirectoryIfExpired(Path directory, Instant cutoff) {
+        try {
+            if (!Files.getLastModifiedTime(directory).toInstant().isBefore(cutoff)) return false;
+            BackupManifest.deleteTree(directory);
+            return true;
+        } catch (IOException e) {
+            log.warn("清理备份 {} 失败", directory, e);
+            return false;
+        }
     }
 
     private void publish(Path staging, Path target) throws IOException {

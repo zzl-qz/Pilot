@@ -7,6 +7,8 @@ import java.util.Set;
 
 import com.pilot.kit.util.Copies;
 
+import lombok.Getter;
+
 /** 斜杠命令前缀解析工具：忽略大小写且要求词边界，不匹配返回 null，并支持开头连续组合模式前缀。 */
 final class SlashPrefix {
 
@@ -45,22 +47,30 @@ final class SlashPrefix {
         String target = prefix.toLowerCase(Locale.ROOT);
         Set<String> matched = new LinkedHashSet<>();
         while (!remaining.isEmpty() && remaining.charAt(0) == '/') {
-            String nextRest = null;
-            String hit = null;
-            for (String mode : COMPOSABLE_MODES) {
-                String candidate = rest(remaining, mode, true);
-                if (candidate != null) {
-                    hit = mode;
-                    nextRest = candidate;
-                    break;
-                }
-            }
-            if (hit == null) {
-                break;
-            }
-            matched.add(hit);
-            remaining = nextRest;
+            MatchedPrefix hit = matchComposablePrefix(remaining);
+            if (hit == null) break;
+            matched.add(hit.getMode());
+            remaining = hit.getRest();
         }
         return matched.contains(target) ? remaining : null;
+    }
+
+    private static MatchedPrefix matchComposablePrefix(String remaining) {
+        for (String mode : COMPOSABLE_MODES) {
+            String candidate = rest(remaining, mode, true);
+            if (candidate != null) return new MatchedPrefix(mode, candidate);
+        }
+        return null;
+    }
+
+    @Getter
+    private static class MatchedPrefix {
+        private final String mode; // 命中的模式前缀
+        private final String rest; // 剥离前缀后的剩余正文
+
+        private MatchedPrefix(String mode, String rest) {
+            this.mode = mode;
+            this.rest = rest;
+        }
     }
 }

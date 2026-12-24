@@ -114,15 +114,18 @@ public class RunStateTracker {
             activeRuns.put(runId, sessionId);
             repository.retirePriorForSession(sessionId, runId);
         } catch (RuntimeException e) {
-            if (claimed) {
-                try {
-                    repository.releaseLease(runId, instanceId, RunCheckpoint.STATUS_FAILED, Instant.now());
-                } catch (RuntimeException releaseFailure) {
-                    e.addSuppressed(releaseFailure);
-                }
-            }
+            releaseClaimedLeaseOnFailure(runId, claimed, e);
             persistenceFailure(runId, "写入运行检查点失败", e);
             throw e;
+        }
+    }
+
+    private void releaseClaimedLeaseOnFailure(String runId, boolean claimed, RuntimeException cause) {
+        if (!claimed) return;
+        try {
+            repository.releaseLease(runId, instanceId, RunCheckpoint.STATUS_FAILED, Instant.now());
+        } catch (RuntimeException releaseFailure) {
+            cause.addSuppressed(releaseFailure);
         }
     }
 
@@ -276,20 +279,21 @@ public class RunStateTracker {
         }
         Instant now = Instant.ofEpochMilli(nowMs);
         for (Map.Entry<String, String> entry : activeRuns.entrySet()) {
-            String runId = entry.getKey();
-            try {
-                if (repository.renewLease(runId, instanceId, now, DEFAULT_LEASE)) {
-                    continue;
-                }
-                if (wokeFromSleep && repository.claimLease(runId, instanceId, now, DEFAULT_LEASE)) {
-                    log.info("系统休眠唤醒后已重新接管本实例运行 {} 的租约", runId);
-                    continue;
-                }
-                recordLostLease(runId, "租约已被其他实例接管或已过期");
-                log.error("运行 {} 的租约已丢失，停止把本实例状态当成权威", runId);
-            } catch (RuntimeException e) {
-                persistenceFailure(runId, "续租失败", e);
+            renewRunLease(entry.getKey(), now, wokeFromSleep);
+        }
+    }
+
+    private void renewRunLease(String runId, Instant now, boolean wokeFromSleep) {
+        try {
+            if (repository.renewLease(runId, instanceId, now, DEFAULT_LEASE)) return;
+            if (wokeFromSleep && repository.claimLease(runId, instanceId, now, DEFAULT_LEASE)) {
+                log.info("系统休眠唤醒后已重新接管本实例运行 {} 的租约", runId);
+                return;
             }
+            recordLostLease(runId, "租约已被其他实例接管或已过期");
+            log.error("运行 {} 的租约已丢失，停止把本实例状态当成权威", runId);
+        } catch (RuntimeException e) {
+            persistenceFailure(runId, "续租失败", e);
         }
     }
 

@@ -45,16 +45,12 @@ public final class McpSecretRedactor {
 
     /** 按完整 MCP 配置脱敏诊断文本，覆盖远程 url、oauth.tokenUrl 与 oauth.clientSecret。 */
     public static String scrubDiagnosticText(String text, McpServerConfig config) {
-        if (text == null || text.isEmpty()) {
-            return "";
-        }
-        String result = text;
-        if (config != null) {
-            result = replaceRawUrl(result, config.url());
-            if (config.oauth() != null) {
-                result = replaceRawUrl(result, config.oauth().tokenUrl());
-                result = replaceRawSecret(result, config.oauth().clientSecret());
-            }
+        if (text == null || text.isEmpty()) return "";
+        if (config == null) return scrubDiagnosticText(text, (String)null);
+        String result = replaceRawUrl(text, config.url());
+        if (config.oauth() != null) {
+            result = replaceRawUrl(result, config.oauth().tokenUrl());
+            result = replaceRawSecret(result, config.oauth().clientSecret());
         }
         return scrubDiagnosticText(result, (String)null);
     }
@@ -134,12 +130,11 @@ public final class McpSecretRedactor {
                 expectSecretValue = false;
                 continue;
             }
-            if (expectSecretValue) {
-                expectSecretValue = false;
-                if (!arg.isBlank() && !arg.startsWith("--")) {
-                    result.add(MASK);
-                    continue;
-                }
+            boolean wasExpectingSecret = expectSecretValue;
+            expectSecretValue = false;
+            if (wasExpectingSecret && !arg.isBlank() && !arg.startsWith("--")) {
+                result.add(MASK);
+                continue;
             }
             if (isStandaloneSensitiveFlag(arg)) {
                 result.add(arg);
@@ -200,22 +195,20 @@ public final class McpSecretRedactor {
         String[] parts = query.split("&", -1);
         StringBuilder out = new StringBuilder(query.length());
         for (int i = 0; i < parts.length; i++) {
-            if (i > 0) {
-                out.append('&');
-            }
+            if (i > 0) out.append('&');
             String part = parts[i];
             int eq = part.indexOf('=');
-            if (eq > 0) {
-                String key = part.substring(0, eq);
-                String value = part.substring(eq + 1);
-                if (!value.isEmpty() && isSensitiveQueryParam(key, value)) {
-                    out.append(key).append('=').append(MASK);
-                    continue;
-                }
-                out.append(key).append('=').append(SecretScrubber.scrub(value));
-            } else {
+            if (eq <= 0) {
                 out.append(SecretScrubber.scrub(part));
+                continue;
             }
+            String key = part.substring(0, eq);
+            String value = part.substring(eq + 1);
+            if (!value.isEmpty() && isSensitiveQueryParam(key, value)) {
+                out.append(key).append('=').append(MASK);
+                continue;
+            }
+            out.append(key).append('=').append(SecretScrubber.scrub(value));
         }
         return out.toString();
     }
@@ -235,43 +228,43 @@ public final class McpSecretRedactor {
     }
 
     private static String scrubSingleArg(String arg) {
-        if (arg.isEmpty()) {
-            return arg;
-        }
-        if (arg.contains("://")) {
-            int eq = arg.indexOf('=');
-            if (eq > 0 && eq < arg.indexOf("://")) {
-                String left = arg.substring(0, eq);
-                String right = arg.substring(eq + 1);
-                if (isSensitiveKeyName(left.replaceFirst("^-+", ""))) {
-                    return left + "=" + MASK;
-                }
-                return left + "=" + scrubUrl(right);
-            }
-            return scrubUrl(arg);
-        }
+        if (arg.isEmpty()) return arg;
+        if (arg.contains("://")) return scrubUrlArg(arg);
         int eq = arg.indexOf('=');
         int colon = arg.indexOf(':');
         // Header 形式优先于其中的 '='，且 colon > 1 天然跳过 Windows 盘符路径（如 C:\...）
-        if (colon > 1 && (eq < 0 || colon < eq)) {
-            String left = arg.substring(0, colon);
-            String right = arg.substring(colon + 1);
-            if (!left.contains(" ") && !left.contains("/") && !left.contains("\\") && !right.isBlank()
-                && isSensitiveKeyName(left)) {
-                return left + ": " + MASK;
-            }
-        }
-        if (eq > 0) {
-            String left = arg.substring(0, eq);
-            String right = arg.substring(eq + 1);
-            if (!right.isEmpty() && isSensitiveKeyName(left.replaceFirst("^-+", ""))) {
-                return left + "=" + MASK;
-            }
-            // 递归处理嵌套形式（如 --header=Cookie: sid=... 或 --env=COOKIE=...）
-            if (!right.isEmpty()) {
-                return left + "=" + scrubSingleArg(right);
-            }
-        }
+        String headerScrubbed = scrubHeaderArg(arg, eq, colon);
+        if (headerScrubbed != null) return headerScrubbed;
+        if (eq > 0) return scrubKeyValueArg(arg, eq);
         return SecretScrubber.scrub(arg);
+    }
+
+    private static String scrubUrlArg(String arg) {
+        int eq = arg.indexOf('=');
+        if (eq <= 0 || eq >= arg.indexOf("://")) return scrubUrl(arg);
+        String left = arg.substring(0, eq);
+        String right = arg.substring(eq + 1);
+        if (isSensitiveKeyName(left.replaceFirst("^-+", ""))) return left + "=" + MASK;
+        return left + "=" + scrubUrl(right);
+    }
+
+    private static String scrubHeaderArg(String arg, int eq, int colon) {
+        if (colon <= 1 || (eq >= 0 && colon >= eq)) return null;
+        String left = arg.substring(0, colon);
+        String right = arg.substring(colon + 1);
+        if (left.contains(" ") || left.contains("/") || left.contains("\\") || right.isBlank()
+            || !isSensitiveKeyName(left)) {
+            return null;
+        }
+        return left + ": " + MASK;
+    }
+
+    private static String scrubKeyValueArg(String arg, int eq) {
+        String left = arg.substring(0, eq);
+        String right = arg.substring(eq + 1);
+        if (right.isEmpty()) return SecretScrubber.scrub(arg);
+        if (isSensitiveKeyName(left.replaceFirst("^-+", ""))) return left + "=" + MASK;
+        // 递归处理嵌套形式（如 --header=Cookie: sid=... 或 --env=COOKIE=...）
+        return left + "=" + scrubSingleArg(right);
     }
 }

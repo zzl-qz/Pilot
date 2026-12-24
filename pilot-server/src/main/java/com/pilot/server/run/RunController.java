@@ -53,18 +53,8 @@ public class RunController {
     public ChangeService.RunChangeReport changes(@PathVariable String runId,
         @RequestParam(name = "summary", defaultValue = "false") boolean summary) {
         try {
-            ChangeService.RunChangeReport report = snapshots.changes(runId);
-            if (report == null) {
-                RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
-                if (meta == null || !runId.equals(meta.runId())) {
-                    return new ChangeService.RunChangeReport(runId, null, false, List.of(), 0, 0, false);
-                }
-                report = changes.inspectRun(runId, Path.of(meta.workspace()),
-                    meta.files().stream().map(RunSnapshotService.SnapshotEntry::path).toList());
-            }
-            if (!summary) {
-                return report;
-            }
+            ChangeService.RunChangeReport report = resolveRunChangeReport(runId);
+            if (!summary) return report;
             List<ChangeService.RunFileChange> files = report.files().stream()
                 .map(file -> file.diff() == null || file.diff().isEmpty() ? file : new ChangeService.RunFileChange(
                     file.path(), file.status(), file.added(), file.removed(), null, file.note(), file.countsKnown()))
@@ -95,6 +85,17 @@ public class RunController {
         } finally {
             runStarter.abandon(operationId);
         }
+    }
+
+    private ChangeService.RunChangeReport resolveRunChangeReport(String runId) {
+        ChangeService.RunChangeReport report = snapshots.changes(runId);
+        if (report != null) return report;
+        RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
+        if (meta == null || !runId.equals(meta.runId())) {
+            return new ChangeService.RunChangeReport(runId, null, false, List.of(), 0, 0, false);
+        }
+        return changes.inspectRun(runId, Path.of(meta.workspace()),
+            meta.files().stream().map(RunSnapshotService.SnapshotEntry::path).toList());
     }
 
     public record CancelResponse(String runId, boolean accepted) {

@@ -54,14 +54,14 @@ final class McpConfigValidator {
         Checks.isTrue(raw == null || raw.values().stream().noneMatch(value -> value == null),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, fieldName + " 的值不能为 null"));
         Map<String, String> clean = new LinkedHashMap<>();
-        if (raw != null) {
-            raw.forEach((key, value) -> {
-                if (key != null && !key.isBlank() && value != null) {
-                    String trimmedKey = key.strip();
-                    validateMapEntry(fieldName, trimmedKey, value);
-                    clean.put(trimmedKey, value);
-                }
-            });
+        if (raw == null) return clean;
+        for (Map.Entry<String, String> entry : raw.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (key == null || key.isBlank() || value == null) continue;
+            String trimmedKey = key.strip();
+            validateMapEntry(fieldName, trimmedKey, value);
+            clean.put(trimmedKey, value);
         }
         return clean;
     }
@@ -88,16 +88,7 @@ final class McpConfigValidator {
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 disabled 必须是布尔值"));
             disabled = disabledNode.asBoolean();
         }
-        JsonNode typeNode = entry.path("type");
-        String type = "";
-        if (!typeNode.isMissingNode()) {
-            Checks.isTrue(typeNode.isTextual(),
-                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 type 必须是字符串"));
-            type = typeNode.asString("").strip().toLowerCase(Locale.ROOT);
-            Checks.isTrue("stdio".equals(type) || REMOTE_TYPES.contains(type),
-                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "服务器 " + name + " 的传输类型 " + typeNode.asString() + " 不支持（仅支持 stdio / http）"));
-        }
+        String type = parseImportType(name, entry);
 
         JsonNode urlNode = entry.path("url");
         JsonNode commandNode = entry.path("command");
@@ -116,28 +107,39 @@ final class McpConfigValidator {
 
         ObjectNode clean = mapper.createObjectNode();
         clean.put("command", commandNode.asString().strip());
-        JsonNode args = entry.path("args");
-        if (!args.isMissingNode()) {
-            Checks.isTrue(args.isArray(),
-                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 args 必须是字符串数组"));
-            for (JsonNode arg : args) {
-                Checks.isTrue(arg.isTextual(),
-                    () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 args 必须是字符串数组"));
-            }
-            clean.set("args", args.deepCopy());
-        }
+        copyValidatedArgs(name, entry, clean);
         JsonNode env = entry.path("env");
         if (!env.isMissingNode()) {
             validateJsonStringMap(name, "env", env);
             clean.set("env", env.deepCopy());
         }
-        if ("stdio".equals(type)) {
-            clean.put("type", "stdio");
-        }
-        if (disabled != null) {
-            clean.put("disabled", disabled);
-        }
+        if ("stdio".equals(type)) clean.put("type", "stdio");
+        if (disabled != null) clean.put("disabled", disabled);
         return clean;
+    }
+
+    private static String parseImportType(String name, JsonNode entry) {
+        JsonNode typeNode = entry.path("type");
+        if (typeNode.isMissingNode()) return "";
+        Checks.isTrue(typeNode.isTextual(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 type 必须是字符串"));
+        String type = typeNode.asString("").strip().toLowerCase(Locale.ROOT);
+        Checks.isTrue("stdio".equals(type) || REMOTE_TYPES.contains(type),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "服务器 " + name + " 的传输类型 " + typeNode.asString() + " 不支持（仅支持 stdio / http）"));
+        return type;
+    }
+
+    private static void copyValidatedArgs(String name, JsonNode entry, ObjectNode clean) {
+        JsonNode args = entry.path("args");
+        if (args.isMissingNode()) return;
+        Checks.isTrue(args.isArray(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 args 必须是字符串数组"));
+        for (JsonNode arg : args) {
+            Checks.isTrue(arg.isTextual(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 args 必须是字符串数组"));
+        }
+        clean.set("args", args.deepCopy());
     }
 
     static OAuthPayload validateOAuthRequest(OAuthPayload oauth, boolean remote) {

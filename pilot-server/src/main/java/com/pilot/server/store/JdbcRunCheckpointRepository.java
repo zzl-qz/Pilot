@@ -229,29 +229,34 @@ public class JdbcRunCheckpointRepository implements RunCheckpointRepository {
         boolean escaped = false;
         for (int i = 1; i < trimmed.length() - 1; i++) {
             char ch = trimmed.charAt(i);
+            if (!inString && ch != '"') continue;
             if (!inString) {
-                if (ch == '"') {
-                    inString = true;
-                    current.setLength(0);
-                }
+                inString = true;
+                current.setLength(0);
                 continue;
             }
             if (escaped) {
                 current.append(ch);
                 escaped = false;
-            } else if (ch == '\\') {
-                escaped = true;
-            } else if (ch == '"') {
-                inString = false;
-                String item = current.toString().strip();
-                if (!item.isEmpty()) {
-                    out.add(item);
-                }
-            } else {
-                current.append(ch);
+                continue;
             }
+            if (ch == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (ch == '"') {
+                inString = false;
+                appendNonEmpty(out, current);
+                continue;
+            }
+            current.append(ch);
         }
         return List.copyOf(out);
+    }
+
+    private static void appendNonEmpty(List<String> out, StringBuilder current) {
+        String item = current.toString().strip();
+        if (!item.isEmpty()) out.add(item);
     }
 
     private static Instant parseInstant(String value) {

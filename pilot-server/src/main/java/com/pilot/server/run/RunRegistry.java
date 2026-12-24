@@ -222,11 +222,10 @@ public class RunRegistry {
             }
         }
         for (Map.Entry<String, List<String>> entry : workspaceOperations.entrySet()) {
-            if (overlapsAny(keys, entry.getValue())) {
-                String owner = runToSession.getOrDefault(entry.getKey(), "");
-                if (excludeSessionId == null || !excludeSessionId.equals(owner)) {
-                    return Optional.of(new Occupant(entry.getKey(), owner, false, true));
-                }
+            if (!overlapsAny(keys, entry.getValue())) continue;
+            String owner = runToSession.getOrDefault(entry.getKey(), "");
+            if (excludeSessionId == null || !excludeSessionId.equals(owner)) {
+                return Optional.of(new Occupant(entry.getKey(), owner, false, true));
             }
         }
         return Optional.empty();
@@ -257,12 +256,9 @@ public class RunRegistry {
         List<String> keys = List.of(workspaceKey(workspace));
         Set<String> writerSessions = new LinkedHashSet<>();
         for (RunLock lock : runLocks.values()) {
-            if (!lock.readOnly() && overlapsAny(keys, lock.workspaces())) {
-                writerSessions.add(lock.sessionId());
-                if (writerSessions.size() >= 2) {
-                    return true;
-                }
-            }
+            if (lock.readOnly() || !overlapsAny(keys, lock.workspaces())) continue;
+            writerSessions.add(lock.sessionId());
+            if (writerSessions.size() >= 2) return true;
         }
         return false;
     }
@@ -339,15 +335,16 @@ public class RunRegistry {
     }
 
     private static boolean overlapsAny(List<String> first, List<String> second) {
-        if (first.isEmpty() || second.isEmpty()) {
-            return false;
-        }
+        if (first.isEmpty() || second.isEmpty()) return false;
         for (String left : first) {
-            for (String right : second) {
-                if (overlaps(left, right)) {
-                    return true;
-                }
-            }
+            if (overlapsTarget(left, second)) return true;
+        }
+        return false;
+    }
+
+    private static boolean overlapsTarget(String left, List<String> targets) {
+        for (String right : targets) {
+            if (overlaps(left, right)) return true;
         }
         return false;
     }

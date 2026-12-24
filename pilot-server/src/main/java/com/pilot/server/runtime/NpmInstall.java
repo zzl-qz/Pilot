@@ -34,18 +34,8 @@ public final class NpmInstall {
         }
 
         // 优先直接以同目录 node 执行 npm-cli.js，绕开 Windows .cmd 批处理参数转义问题
-        Path directory = npm.toAbsolutePath().getParent();
-        if (directory != null) {
-            Path node = directory.resolve(windows ? "node.exe" : "node");
-            for (String relativeCli : NPM_CLI_CANDIDATES) {
-                Path cli = directory.resolve(relativeCli).normalize();
-                if (Files.isRegularFile(node) && Files.isRegularFile(cli)) {
-                    List<String> command = new ArrayList<>(List.of(node.toString(), cli.toString()));
-                    command.addAll(arguments);
-                    return command;
-                }
-            }
-        }
+        List<String> direct = directNodeCommand(npm, arguments, windows);
+        if (direct != null) return direct;
 
         // Windows 下非 .exe（如 npm.cmd）回退由 cmd.exe 托管执行
         if (windows && !npm.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".exe")) {
@@ -53,5 +43,20 @@ public final class NpmInstall {
         }
         arguments.addFirst(npm.toString());
         return arguments;
+    }
+
+    private static List<String> directNodeCommand(Path npm, List<String> arguments, boolean windows) {
+        Path directory = npm.toAbsolutePath().getParent();
+        if (directory == null) return null;
+        Path node = directory.resolve(windows ? "node.exe" : "node");
+        if (!Files.isRegularFile(node)) return null;
+        for (String relativeCli : NPM_CLI_CANDIDATES) {
+            Path cli = directory.resolve(relativeCli).normalize();
+            if (!Files.isRegularFile(cli)) continue;
+            List<String> command = new ArrayList<>(List.of(node.toString(), cli.toString()));
+            command.addAll(arguments);
+            return command;
+        }
+        return null;
     }
 }

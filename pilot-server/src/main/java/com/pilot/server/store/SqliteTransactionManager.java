@@ -55,58 +55,74 @@ class SqliteTransactionManager {
     /** 在共享事务内执行工作；内层调用复用外层事务，外层遇 SQLITE_BUSY 自动退避重试 */
     <T> T execute(ConnectionOpener opener, Supplier<T> work) {
         TransactionScope existing = currentScope.get();
-        if (existing != null) {
-            try {
-                return work.get();
-            } catch (RuntimeException | Error failure) {
-                existing.setRollbackOnly(true);
-                throw failure;
-            }
-        }
+        if (existing != null) return executeNested(existing, work);
 
         RuntimeException lastRuntime = null;
         SQLException lastSql = null;
         for (int attempt = 1; attempt <= WRITE_RETRY_ATTEMPTS; attempt++) {
-            try (Connection connection = opener.open(); Statement statement = connection.createStatement()) {
-                statement.execute("BEGIN IMMEDIATE");
-                TransactionScope scope = new TransactionScope(connection);
-                currentScope.set(scope);
-                try {
-                    T result = work.get();
-                    Checks.isTrue(!scope.isRollbackOnly(), () -> new IllegalStateException("事务已标记回滚，不能提交部分历史修改"));
-                    statement.execute("COMMIT");
-                    return result;
-                } catch (RuntimeException | Error | SQLException failure) {
-                    try {
-                        statement.execute("ROLLBACK");
-                    } catch (SQLException rollback) {
-                        failure.addSuppressed(rollback);
-                    }
-                    throw failure;
-                } finally {
-                    currentScope.remove();
-                }
+            try {
+                return runTransactionAttempt(opener, work);
             } catch (SQLException failure) {
                 lastSql = failure;
-                Checks.isTrue(SqliteRecoveryHelper.isBusy(failure) && attempt < WRITE_RETRY_ATTEMPTS,
-                    () -> new IllegalStateException("历史事务失败", failure));
-                if (!sleepBeforeRetry(attempt)) {
-                    throw new IllegalStateException("历史事务等待锁时被中断", failure);
-                }
+                waitOrFailSql(failure, attempt);
             } catch (RuntimeException failure) {
                 lastRuntime = failure;
-                if (!SqliteRecoveryHelper.isBusy(failure) || attempt >= WRITE_RETRY_ATTEMPTS) {
-                    throw failure;
-                }
-                if (!sleepBeforeRetry(attempt)) {
-                    throw failure;
-                }
+                waitOrFailRuntime(failure, attempt);
             }
         }
-        if (lastRuntime != null) {
-            throw lastRuntime;
-        }
+        if (lastRuntime != null) throw lastRuntime;
         throw new IllegalStateException("历史事务失败", lastSql);
+    }
+
+    private <T> T executeNested(TransactionScope existing, Supplier<T> work) {
+        try {
+            return work.get();
+        } catch (RuntimeException | Error failure) {
+            existing.setRollbackOnly(true);
+            throw failure;
+        }
+    }
+
+    private <T> T runTransactionAttempt(ConnectionOpener opener, Supplier<T> work) throws SQLException {
+        try (Connection connection = opener.open(); Statement statement = connection.createStatement()) {
+            statement.execute("BEGIN IMMEDIATE");
+            return executeInScope(connection, statement, work);
+        }
+    }
+
+    private <T> T executeInScope(Connection connection, Statement statement, Supplier<T> work) throws SQLException {
+        TransactionScope scope = new TransactionScope(connection);
+        currentScope.set(scope);
+        try {
+            T result = work.get();
+            Checks.isTrue(!scope.isRollbackOnly(), () -> new IllegalStateException("事务已标记回滚，不能提交部分历史修改"));
+            statement.execute("COMMIT");
+            return result;
+        } catch (RuntimeException | Error | SQLException failure) {
+            rollbackQuietly(statement, failure);
+            throw failure;
+        } finally {
+            currentScope.remove();
+        }
+    }
+
+    private static void rollbackQuietly(Statement statement, Throwable failure) {
+        try {
+            statement.execute("ROLLBACK");
+        } catch (SQLException rollback) {
+            failure.addSuppressed(rollback);
+        }
+    }
+
+    private static void waitOrFailSql(SQLException failure, int attempt) {
+        Checks.isTrue(SqliteRecoveryHelper.isBusy(failure) && attempt < WRITE_RETRY_ATTEMPTS,
+            () -> new IllegalStateException("历史事务失败", failure));
+        if (!sleepBeforeRetry(attempt)) throw new IllegalStateException("历史事务等待锁时被中断", failure);
+    }
+
+    private static void waitOrFailRuntime(RuntimeException failure, int attempt) {
+        if (!SqliteRecoveryHelper.isBusy(failure) || attempt >= WRITE_RETRY_ATTEMPTS) throw failure;
+        if (!sleepBeforeRetry(attempt)) throw failure;
     }
 
     /** 按重试序号执行退避休眠；若线程被中断则恢复中断标志并返回 false */

@@ -30,12 +30,9 @@ public class DataDirectoryLock implements AutoCloseable {
         List<Path> targets = new ArrayList<>();
         targets.add(root);
         for (Path path : new Path[] {database, attachments}) {
-            if (path != null) {
-                Path target = canonical(path);
-                if (!target.startsWith(root)) {
-                    targets.add(target);
-                }
-            }
+            if (path == null) continue;
+            Path target = canonical(path);
+            if (!target.startsWith(root)) targets.add(target);
         }
         DataDirectoryLock lock = new DataDirectoryLock();
         try {
@@ -87,15 +84,15 @@ public class DataDirectoryLock implements AutoCloseable {
             try {
                 channel.close();
             } catch (IOException e) {
-                if (failure == null) {
-                    failure = e;
-                } else {
-                    failure.addSuppressed(e);
-                }
+                failure = recordCloseFailure(failure, e);
             }
         }
-        if (failure != null) {
-            throw failure;
-        }
+        if (failure != null) throw failure;
+    }
+
+    private static IOException recordCloseFailure(IOException existing, IOException next) {
+        if (existing == null) return next;
+        existing.addSuppressed(next);
+        return existing;
     }
 }

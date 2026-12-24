@@ -168,20 +168,8 @@ class RestoreService {
                 Files.createDirectories(previous);
                 steps.add(
                     new RestoreSwap.Step(plan.getData(), stagedData, previous.resolve(plan.getData().getFileName())));
-                if (databaseOutside) {
-                    Path oldDatabase = previousOutside(plan.getDatabase(), id);
-                    Files.createDirectories(oldDatabase.getParent());
-                    for (String extension : List.of("-wal", "-shm", "-journal")) {
-                        steps.add(new RestoreSwap.Step(Path.of(plan.getDatabase() + extension), null,
-                            Path.of(oldDatabase + extension)));
-                    }
-                    steps.add(new RestoreSwap.Step(plan.getDatabase(), stagedDatabase, oldDatabase));
-                }
-                if (attachmentsOutside) {
-                    Path oldAttachments = previousOutside(plan.getAttachments(), id);
-                    Files.createDirectories(oldAttachments.getParent());
-                    steps.add(new RestoreSwap.Step(plan.getAttachments(), stagedAttachments, oldAttachments));
-                }
+                appendOutsideDatabaseSteps(plan, databaseOutside, stagedDatabase, id, steps);
+                appendOutsideAttachmentStep(plan, attachmentsOutside, stagedAttachments, id, steps);
                 RestoreSwap.Check workspaceCheck = plan.getWorkspaces().stage(stagedBundles, plan.getData(), stagedData,
                     plan.getPaths(), id, steps, staging);
                 swap.apply(steps, () -> {
@@ -192,34 +180,61 @@ class RestoreService {
                 return new Result(plan, previous);
             } finally {
                 // 切换日志尚在时保留所有暂存文件，供下次回滚定位
-                try {
-                    swap.requireReady();
-                    for (Path path : staging) {
-                        if (Files.exists(path)) {
-                            BackupManifest.deleteTree(path);
-                        }
-                    }
-                } catch (IOException cleanup) {
-                    log.warn("保留恢复暂存文件", cleanup);
-                }
+                cleanupStagingIfReady(swap, staging);
             }
         }
     }
 
     static void copyTree(Path from, Path to) throws IOException {
-        if (!Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
+        if (!Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS)) return;
+        List<Path> entries;
         try (var files = Files.walk(from)) {
-            for (Path file : files.toList()) {
-                Path target = to.resolve(from.relativize(file));
-                if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.copy(file, target, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
-                }
+            entries = files.toList();
+        }
+        for (Path file : entries) {
+            Path target = to.resolve(from.relativize(file));
+            if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectories(target);
+            } else {
+                Files.copy(file, target, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
             }
         }
+    }
+
+    private static void appendOutsideDatabaseSteps(Plan plan, boolean databaseOutside, Path stagedDatabase, String id,
+        List<RestoreSwap.Step> steps) throws IOException {
+        if (!databaseOutside) return;
+        Path oldDatabase = previousOutside(plan.getDatabase(), id);
+        Files.createDirectories(oldDatabase.getParent());
+        for (String extension : List.of("-wal", "-shm", "-journal")) {
+            steps.add(new RestoreSwap.Step(Path.of(plan.getDatabase() + extension), null,
+                Path.of(oldDatabase + extension)));
+        }
+        steps.add(new RestoreSwap.Step(plan.getDatabase(), stagedDatabase, oldDatabase));
+    }
+
+    private static void appendOutsideAttachmentStep(Plan plan, boolean attachmentsOutside, Path stagedAttachments,
+        String id, List<RestoreSwap.Step> steps) throws IOException {
+        if (!attachmentsOutside) return;
+        Path oldAttachments = previousOutside(plan.getAttachments(), id);
+        Files.createDirectories(oldAttachments.getParent());
+        steps.add(new RestoreSwap.Step(plan.getAttachments(), stagedAttachments, oldAttachments));
+    }
+
+    private static void cleanupStagingIfReady(RestoreSwap swap, List<Path> staging) {
+        try {
+            swap.requireReady();
+            for (Path path : staging) {
+                deleteTreeIfExists(path);
+            }
+        } catch (IOException cleanup) {
+            log.warn("保留恢复暂存文件", cleanup);
+        }
+    }
+
+    private static void deleteTreeIfExists(Path path) throws IOException {
+        if (!Files.exists(path)) return;
+        BackupManifest.deleteTree(path);
     }
 
     private void migrate(Plan plan, Path data, Path database, Path attachments) throws IOException {
@@ -308,17 +323,22 @@ class RestoreService {
             Path target = payloadTarget(plan, data, database, attachments, relative);
             required.merge(fileStore(target), item.path("bytes").asLong(), Math::addExact);
         }
-        Path backups = plan.getData().resolve("backups");
-        if (Files.isDirectory(backups, LinkOption.NOFOLLOW_LINKS)) {
-            try (var files = Files.walk(backups)) {
-                for (Path file : files.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
-                    required.merge(fileStore(data), Files.size(file), Math::addExact);
-                }
-            }
-        }
+        addBackupDirectorySpace(required, plan.getData().resolve("backups"), data);
         for (var volume : required.entrySet()) {
             Checks.isTrue(volume.getKey().getUsableSpace() >= volume.getValue(),
                 () -> new IOException("恢复目标卷空间不足：" + volume.getKey()));
+        }
+    }
+
+    private static void addBackupDirectorySpace(Map<FileStore, Long> required, Path backups, Path data)
+        throws IOException {
+        if (!Files.isDirectory(backups, LinkOption.NOFOLLOW_LINKS)) return;
+        List<Path> regularFiles;
+        try (var files = Files.walk(backups)) {
+            regularFiles = files.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList();
+        }
+        for (Path file : regularFiles) {
+            required.merge(fileStore(data), Files.size(file), Math::addExact);
         }
     }
 

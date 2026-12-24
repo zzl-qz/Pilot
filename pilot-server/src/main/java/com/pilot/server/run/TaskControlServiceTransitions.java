@@ -62,22 +62,20 @@ final class TaskControlServiceTransitions {
 
     /** 结算任务收尾状态；自动化已核验任务会自动勾选验收项并附上证据摘要。 */
     static TaskContract finish(TaskContract task) {
-        if (task == null) {
-            return null;
-        }
+        if (task == null) return null;
         Execution execution = task.execution();
         if (execution != null && !ExecutionPhase.VERIFIED.is(execution.phase()) && !execution.directFinished()) {
             return withStatus(task, TaskControlStatus.INTERRUPTED.name());
         }
-        if (task.automation() != null && execution != null && ExecutionPhase.VERIFIED.is(execution.phase())) {
-            String evidence = "自动核验通过；证据：" + execution.evidence().stream()
-                .filter(e -> EvidenceStatus.SUCCESS.is(e.status())).map(Evidence::id).collect(Collectors.joining(", "));
-            List<Acceptance> checked =
-                task.acceptance().stream().map(a -> new Acceptance(a.text(), true, evidence)).toList();
-            return new TaskContract(task.taskId(), task.originalGoal(), task.constraints(), checked, task.corrections(),
-                TaskControlStatus.COMPLETED.name(), execution, task.automation());
+        if (task.automation() == null || execution == null || !ExecutionPhase.VERIFIED.is(execution.phase())) {
+            return withStatus(task, reviewedStatus(task.acceptance()).name());
         }
-        return withStatus(task, reviewedStatus(task.acceptance()).name());
+        String evidence = "自动核验通过；证据：" + execution.evidence().stream()
+            .filter(e -> EvidenceStatus.SUCCESS.is(e.status())).map(Evidence::id).collect(Collectors.joining(", "));
+        List<Acceptance> checked =
+            task.acceptance().stream().map(a -> new Acceptance(a.text(), true, evidence)).toList();
+        return new TaskContract(task.taskId(), task.originalGoal(), task.constraints(), checked, task.corrections(),
+            TaskControlStatus.COMPLETED.name(), execution, task.automation());
     }
 
     /** 证据过期后撤销人工验收勾选，保留原验收文案和证据；若原本无勾选则返回 revokedCount=0。 */

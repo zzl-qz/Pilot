@@ -116,25 +116,12 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
             releaseActive("活跃运行已清空");
             return;
         }
-        if (active != null) {
-            if (active.isAlive()) {
-                return;
-            }
-            releaseActive("防休眠子进程已意外退出，准备重新获取");
-        }
-        if (unavailable) {
-            return;
-        }
+        if (active != null && active.isAlive()) return;
+        if (active != null) releaseActive("防休眠子进程已意外退出，准备重新获取");
+        if (unavailable) return;
 
         // 优先走原生 FFM 断言，避免额外拉起子进程
-        if (allowNativeFfm) {
-            Optional<PilotNativeSystem.AwakeResult> nativeAwake = PilotNativeSystem.acquireAwake();
-            if (nativeAwake.isPresent() && nativeAwake.get().active()) {
-                active = new NativeFfmAwakeHandle();
-                log.debug("已通过 JDK 25 FFM 启用原生防休眠断言（backend={}）", nativeAwake.get().backend());
-                return;
-            }
-        }
+        if (tryAcquireNativeFfm()) return;
 
         Optional<List<String>> command = resolveCommand(osName, pid);
         if (command.isEmpty()) {
@@ -161,6 +148,15 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
     public synchronized void close() {
         closed = true;
         releaseActive("服务端关闭");
+    }
+
+    private boolean tryAcquireNativeFfm() {
+        if (!allowNativeFfm) return false;
+        Optional<PilotNativeSystem.AwakeResult> nativeAwake = PilotNativeSystem.acquireAwake();
+        if (nativeAwake.isEmpty() || !nativeAwake.get().active()) return false;
+        active = new NativeFfmAwakeHandle();
+        log.debug("已通过 JDK 25 FFM 启用原生防休眠断言（backend={}）", nativeAwake.get().backend());
+        return true;
     }
 
     private void releaseActive(String reason) {
@@ -207,15 +203,10 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
             } catch (IOException e) {
                 log.debug("关闭防休眠子进程标准输入时管道已断开：{}", e.getMessage());
             }
-            if (gracefulStdinEof && waitForExit()) {
-                return;
-            }
-            if (process.isAlive()) {
-                process.destroy();
-                if (!waitForExit() && process.isAlive()) {
-                    process.destroyForcibly();
-                }
-            }
+            if (gracefulStdinEof && waitForExit()) return;
+            if (!process.isAlive()) return;
+            process.destroy();
+            if (!waitForExit() && process.isAlive()) process.destroyForcibly();
         }
 
         private boolean waitForExit() {

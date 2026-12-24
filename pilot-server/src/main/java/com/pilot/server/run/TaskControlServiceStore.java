@@ -116,22 +116,19 @@ class TaskControlServiceStore {
 
     /** 构造包含实时运行状态的完整任务上下文提示词。 */
     String prompt(TaskContract task) {
-        if (task == null) {
-            return "";
-        }
+        if (task == null) return "";
         StringBuilder text = taskData(task);
         Execution execution = task.execution();
-        if (execution != null) {
-            Map<String, Object> runtime = new LinkedHashMap<>();
-            runtime.put("mode", execution.mode());
-            runtime.put("criteria", execution.criteria());
-            runtime.put("gap", execution.gap());
-            runtime.put("next_action", execution.nextAction());
-            runtime.put("expected_observation", execution.expectedObservation());
-            runtime.put("changed_paths", execution.changedPaths());
-            runtime.put("budget_segments", execution.budgetSegments());
-            text.append("runtime_state_json=").append(mapper.writeValueAsString(runtime)).append('\n');
-        }
+        if (execution == null) return text.append(PROMPT_TAIL).toString();
+        Map<String, Object> runtime = new LinkedHashMap<>();
+        runtime.put("mode", execution.mode());
+        runtime.put("criteria", execution.criteria());
+        runtime.put("gap", execution.gap());
+        runtime.put("next_action", execution.nextAction());
+        runtime.put("expected_observation", execution.expectedObservation());
+        runtime.put("changed_paths", execution.changedPaths());
+        runtime.put("budget_segments", execution.budgetSegments());
+        text.append("runtime_state_json=").append(mapper.writeValueAsString(runtime)).append('\n');
         return text.append(PROMPT_TAIL).toString();
     }
 

@@ -219,33 +219,28 @@ class BundledRuntimeInstaller {
     }
 
     private static Path findTree(Path unpack, String unixName, String windowsName) {
-        if (findBin(unpack, unixName, windowsName) != null) {
-            return unpack;
-        }
+        if (findBin(unpack, unixName, windowsName) != null) return unpack;
+        List<Path> entries;
         try (Stream<Path> children = Files.list(unpack)) {
-            for (Path child : children.toList()) {
-                if (Files.isDirectory(child) && findBin(child, unixName, windowsName) != null) {
-                    return child;
-                }
-            }
+            entries = children.toList();
         } catch (IOException e) {
             return null;
+        }
+        for (Path child : entries) {
+            if (Files.isDirectory(child) && findBin(child, unixName, windowsName) != null) return child;
         }
         return null;
     }
 
     private static void linkPython(Path dest) {
-        if (HostOs.isWindows()) {
-            return;
-        }
+        if (HostOs.isWindows()) return;
         Path python3 = dest.resolve("bin").resolve("python3");
         Path python = dest.resolve("bin").resolve("python");
-        if (Files.isRegularFile(python3) && Files.notExists(python)) {
-            try {
-                Files.createSymbolicLink(python, Path.of("python3"));
-            } catch (IOException ignored) {
-                // 缺少 python 软链时，python3 仍可直接调用
-            }
+        if (!Files.isRegularFile(python3) || !Files.notExists(python)) return;
+        try {
+            Files.createSymbolicLink(python, Path.of("python3"));
+        } catch (IOException ignored) {
+            // 缺少 python 软链时，python3 仍可直接调用
         }
     }
 

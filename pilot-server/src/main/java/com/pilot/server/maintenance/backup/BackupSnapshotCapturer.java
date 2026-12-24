@@ -190,13 +190,14 @@ final class BackupSnapshotCapturer {
         }
         Checks.isTrue(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS),
             () -> new IOException("备份源目录不可读取: " + directory));
+        Path pairingLock = "mobile".equals(prefix) ? directory.resolve(".pairing.lock") : null;
+        List<Path> candidates;
         try (Stream<Path> walk = Files.walk(directory)) {
-            for (Path file : walk.filter(path -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
-                if ("mobile".equals(prefix) && file.equals(directory.resolve(".pairing.lock"))) {
-                    continue;
-                }
-                addSource(files, file, prefix + "/" + BackupManifest.portable(directory.relativize(file)), sqlite);
-            }
+            candidates = walk.filter(path -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).toList();
+        }
+        for (Path file : candidates) {
+            if (file.equals(pairingLock)) continue;
+            addSource(files, file, prefix + "/" + BackupManifest.portable(directory.relativize(file)), sqlite);
         }
     }
 

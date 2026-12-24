@@ -70,25 +70,24 @@ final class McpSecretRestorer {
         String[] parts = incomingQuery.split("&", -1);
         StringBuilder restored = new StringBuilder();
         for (int i = 0; i < parts.length; i++) {
-            if (i > 0) {
-                restored.append('&');
-            }
-            String part = parts[i];
-            int eq = part.indexOf('=');
-            if (eq > 0) {
-                String key = part.substring(0, eq);
-                String value = part.substring(eq + 1);
-                Deque<String> values = existingParams.get(key);
-                String existingValue = values == null ? null : values.pollFirst();
-                if (McpSecretRedactor.MASK.equals(value) && existingValue != null && !existingValue.isEmpty()
-                    && isRestorableQueryParam(key, existingValue)) {
-                    restored.append(key).append('=').append(existingValue);
-                    continue;
-                }
-            }
-            restored.append(part);
+            if (i > 0) restored.append('&');
+            restored.append(restoreQueryPart(parts[i], existingParams));
         }
         return incomingBase + "?" + restored + incomingFragment;
+    }
+
+    private static String restoreQueryPart(String part, Map<String, Deque<String>> existingParams) {
+        int eq = part.indexOf('=');
+        if (eq <= 0) return part;
+        String key = part.substring(0, eq);
+        String value = part.substring(eq + 1);
+        Deque<String> values = existingParams.get(key);
+        String existingValue = values == null ? null : values.pollFirst();
+        if (McpSecretRedactor.MASK.equals(value) && existingValue != null && !existingValue.isEmpty()
+            && isRestorableQueryParam(key, existingValue)) {
+            return key + "=" + existingValue;
+        }
+        return part;
     }
 
     /**

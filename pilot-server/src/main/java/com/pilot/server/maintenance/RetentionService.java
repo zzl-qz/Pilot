@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
@@ -33,6 +34,7 @@ import com.pilot.server.store.StorageHealthService;
 import com.pilot.server.validation.ValidationLedger;
 import com.pilot.server.workspace.RunSnapshotService;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -205,9 +207,6 @@ public class RetentionService {
 
     private PurgeReport purge() {
         Instant now = Instant.now();
-        int events = 0;
-        int snapshotRuns = 0;
-        int traces = 0;
         SqliteStore sqlite = store.getIfAvailable();
         var running = registry.activeRuns();
         Set<String> activeSessions = new HashSet<>(running.values());
@@ -218,81 +217,107 @@ public class RetentionService {
         }
 
         // 1. 按天回收过期事件、关联快照与 trace 日志
-        if (retentionDays > 0) {
-            Instant cutoff = now.minus(retentionDays, ChronoUnit.DAYS);
-            Set<String> protectedRuns = new HashSet<>(running.keySet());
-            Set<String> protectedTraces = new HashSet<>(activeSessions);
-            if (sqlite != null) {
-                protectedRuns.addAll(sqlite.activeRunIds(cutoff));
-                events = sqlite.deleteEventsBefore(cutoff, Set.copyOf(running.values()));
-                var retained = sqlite.retainedEventReferences();
-                protectedRuns.addAll(retained.runs());
-                protectedTraces.addAll(retained.sessions());
-                if (events > 0) {
-                    sqlite.checkpoint();
-                }
-            } else {
-                for (Session session : sessions.list()) {
-                    var history = sessions.events(session.id());
-                    history.forEach(event -> protectedRuns.add(event.runId()));
-                    if (!history.isEmpty()) {
-                        protectedTraces.add(session.id());
-                    }
-                }
-            }
-            snapshotRuns = snapshots.purgeOlderThan(cutoff, protectedRuns);
-            traces = deleteTracesBefore(dataDir.file("traces"), cutoff, protectedTraces);
-        }
+        RetentionCounts retainedCounts = purgeRetentionWindow(now, sqlite, running, activeSessions);
+        int snapshotRuns = retainedCounts.getSnapshotRuns();
 
         // 2. 按容量上限追加回收超额旧快照
-        if (snapshotsMaxMb > 0) {
-            snapshotRuns += purgeSnapshotsToQuotaLocked(sqlite, running).removedRuns();
-        }
+        if (snapshotsMaxMb > 0) snapshotRuns += purgeSnapshotsToQuotaLocked(sqlite, running).removedRuns();
 
         // 3. 分别回收过期备份、校验证据与孤儿附件
         int backupCount = backupDays > 0 ? backups.purgeOlderThan(now.minus(backupDays, ChronoUnit.DAYS)) : 0;
         int validationFiles = validationDays > 0
             ? validations.purgeOlderThan(now.minus(validationDays, ChronoUnit.DAYS), activeSessions) : 0;
-        int attachmentFiles = 0;
-        int attachmentDirs = 0;
-        if (attachmentsDays > 0) {
-            Set<String> retained = new HashSet<>(sessions.list().stream().map(Session::id).toList());
-            retained.addAll(attachmentReferences.retainedOwners());
-            AttachmentService.PurgeStats stats =
-                attachments.purge(now.minus(attachmentsDays, ChronoUnit.DAYS), retained);
-            attachmentFiles = stats.files();
-            attachmentDirs = stats.dirs();
+        AttachmentService.PurgeStats attachmentStats = purgeAttachments(now);
+        int attachmentFiles = attachmentStats == null ? 0 : attachmentStats.files();
+        int attachmentDirs = attachmentStats == null ? 0 : attachmentStats.dirs();
+        return new PurgeReport(retainedCounts.getEvents(), snapshotRuns, retainedCounts.getTraces(), retentionDays,
+            backupCount, validationFiles, backupDays, validationDays, attachmentFiles, attachmentDirs);
+    }
+
+    private RetentionCounts purgeRetentionWindow(Instant now, SqliteStore sqlite, Map<String, String> running,
+        Set<String> activeSessions) {
+        if (retentionDays <= 0) return new RetentionCounts(0, 0, 0);
+        Instant cutoff = now.minus(retentionDays, ChronoUnit.DAYS);
+        Set<String> protectedRuns = new HashSet<>(running.keySet());
+        Set<String> protectedTraces = new HashSet<>(activeSessions);
+        int events = sqlite != null
+            ? purgeSqliteEvents(sqlite, cutoff, running, protectedRuns, protectedTraces)
+            : collectFileSessionProtections(protectedRuns, protectedTraces);
+        int snapshotRuns = snapshots.purgeOlderThan(cutoff, protectedRuns);
+        int traces = deleteTracesBefore(dataDir.file("traces"), cutoff, protectedTraces);
+        return new RetentionCounts(events, snapshotRuns, traces);
+    }
+
+    private int purgeSqliteEvents(SqliteStore sqlite, Instant cutoff, Map<String, String> running,
+        Set<String> protectedRuns, Set<String> protectedTraces) {
+        protectedRuns.addAll(sqlite.activeRunIds(cutoff));
+        int events = sqlite.deleteEventsBefore(cutoff, Set.copyOf(running.values()));
+        var retained = sqlite.retainedEventReferences();
+        protectedRuns.addAll(retained.runs());
+        protectedTraces.addAll(retained.sessions());
+        if (events > 0) sqlite.checkpoint();
+        return events;
+    }
+
+    private int collectFileSessionProtections(Set<String> protectedRuns, Set<String> protectedTraces) {
+        for (Session session : sessions.list()) {
+            var history = sessions.events(session.id());
+            history.forEach(event -> protectedRuns.add(event.runId()));
+            if (!history.isEmpty()) protectedTraces.add(session.id());
         }
-        return new PurgeReport(events, snapshotRuns, traces, retentionDays, backupCount, validationFiles, backupDays,
-            validationDays, attachmentFiles, attachmentDirs);
+        return 0;
+    }
+
+    private AttachmentService.PurgeStats purgeAttachments(Instant now) {
+        if (attachmentsDays <= 0) return null;
+        Set<String> retained = new HashSet<>(sessions.list().stream().map(Session::id).toList());
+        retained.addAll(attachmentReferences.retainedOwners());
+        return attachments.purge(now.minus(attachmentsDays, ChronoUnit.DAYS), retained);
     }
 
     private int deleteTracesBefore(Path directory, Instant cutoff, Set<String> protectedSessions) {
-        if (!Files.isDirectory(directory)) {
-            return 0;
-        }
-        int removed = 0;
+        if (!Files.isDirectory(directory)) return 0;
+        List<Path> files;
         try (Stream<Path> entries = Files.list(directory)) {
-            for (Path file : entries.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
-                try {
-                    String name = file.getFileName().toString();
-                    boolean protectedFile = protectedSessions.stream()
-                        .anyMatch(session -> name.equals(session + ".jsonl") || name.startsWith(session + "-"));
-                    if (!protectedFile && Files.getLastModifiedTime(file).toInstant().isBefore(cutoff)) {
-                        if (Files.deleteIfExists(file)) {
-                            removed++;
-                        }
-                    }
-                } catch (IOException e) {
-                    log.warn("清理 {} 失败", file, e);
-                    storageHealth.markDegraded("retention", e.getMessage());
-                }
-            }
+            files = entries.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList();
         } catch (IOException e) {
             log.warn("遍历数据目录失败: {}", directory, e);
             storageHealth.markDegraded("retention", e.getMessage());
+            return 0;
+        }
+        int removed = 0;
+        for (Path file : files) {
+            if (deleteTraceIfExpired(file, cutoff, protectedSessions)) removed++;
         }
         return removed;
+    }
+
+    private boolean deleteTraceIfExpired(Path file, Instant cutoff, Set<String> protectedSessions) {
+        try {
+            String name = file.getFileName().toString();
+            boolean protectedFile = protectedSessions.stream()
+                .anyMatch(session -> name.equals(session + ".jsonl") || name.startsWith(session + "-"));
+            if (protectedFile || !Files.getLastModifiedTime(file).toInstant().isBefore(cutoff)) return false;
+            return Files.deleteIfExists(file);
+        } catch (IOException e) {
+            log.warn("清理 {} 失败", file, e);
+            storageHealth.markDegraded("retention", e.getMessage());
+            return false;
+        }
+    }
+
+    @Getter
+    private static class RetentionCounts {
+
+        private final int events; // 已清理事件数
+        private final int snapshotRuns; // 已清理快照运行数
+        private final int traces; // 已清理 trace 文件数
+
+        private RetentionCounts(int events, int snapshotRuns, int traces) {
+            this.events = events;
+            this.snapshotRuns = snapshotRuns;
+            this.traces = traces;
+        }
     }
 
     public record PurgeReport(int events, int snapshotRuns, int traces, int retentionDays, int backups,

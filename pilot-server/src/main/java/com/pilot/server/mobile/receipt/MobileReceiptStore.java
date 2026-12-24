@@ -134,15 +134,15 @@ public class MobileReceiptStore {
         long unconfirmed = 0;
         long corrupt = 0;
         for (Path file : storage.listReceiptFiles()) {
-            try {
-                Receipt receipt = storage.readReceipt(file);
-                if (receipt.status() == 0 || receipt.status() >= 500) {
-                    unknown++;
-                } else if (receipt.acknowledgedAt() == 0) {
-                    unconfirmed++;
-                }
-            } catch (RuntimeException | IOException e) {
+            Receipt receipt = readReceiptOrNull(file);
+            if (receipt == null) {
                 corrupt++;
+                continue;
+            }
+            if (receipt.status() == 0 || receipt.status() >= 500) {
+                unknown++;
+            } else if (receipt.acknowledgedAt() == 0) {
+                unconfirmed++;
             }
         }
         return new Status(count, bytes, unknown, unconfirmed, corrupt, maxCount, maxBytes,
@@ -161,19 +161,14 @@ public class MobileReceiptStore {
 
         int removed = 0;
         for (Path file : storage.listReceiptFiles()) {
-            Receipt receipt;
-            try {
-                receipt = storage.readReceipt(file);
-            } catch (RuntimeException | IOException e) {
-                continue; // 损坏回执保留，不能因为读取失败把它当成未执行
-            }
-            if (isEligibleForCleanup(receipt, time)) {
-                long size = Files.size(file);
-                Files.delete(file);
-                count--;
-                bytes -= size;
-                removed++;
-            }
+            Receipt receipt = readReceiptOrNull(file);
+            // 损坏回执保留，不能因为读取失败把它当成未执行
+            if (receipt == null || !isEligibleForCleanup(receipt, time)) continue;
+            long size = Files.size(file);
+            Files.delete(file);
+            count--;
+            bytes -= size;
+            removed++;
         }
         lastCleanup = time;
         lastRemoved = removed;
@@ -284,6 +279,14 @@ public class MobileReceiptStore {
     private void checkCapacity() {
         Checks.isTrue(count < maxCount && bytes <= maxBytes - RESPONSE_RESERVE,
             () -> new Rejected(Rejection.RECEIPT_CAPACITY));
+    }
+
+    private Receipt readReceiptOrNull(Path file) {
+        try {
+            return storage.readReceipt(file);
+        } catch (RuntimeException | IOException e) {
+            return null;
+        }
     }
 
     private boolean isEligibleForCleanup(Receipt receipt, long time) {

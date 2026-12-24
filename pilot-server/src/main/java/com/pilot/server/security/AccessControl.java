@@ -93,17 +93,15 @@ public class AccessControl {
         }
 
         // 无 Origin 的浏览器 GET 仍可能由外站图片或跳转触发；CLI 不会附带 Sec-Fetch-Site/Referer
-        if (request.origin() == null || request.origin().isBlank()) {
-            if (request.fetchSite() != null && !request.fetchSite().isBlank()
-                && !ALLOWED_FETCH_SITES.contains(request.fetchSite().toLowerCase(Locale.ROOT))) {
-                return Decision.reject(403, "拒绝跨站浏览器请求");
-            }
-            if (request.referer() != null && !request.referer().isBlank()) {
-                URI referer = url(request.referer(), false);
-                if (referer == null || !originMatches(request, originOf(referer))) {
-                    return Decision.reject(403, "Referer 来源不在允许列表中");
-                }
-            }
+        if (request.origin() != null && !request.origin().isBlank()) return Decision.permit();
+        if (request.fetchSite() != null && !request.fetchSite().isBlank()
+            && !ALLOWED_FETCH_SITES.contains(request.fetchSite().toLowerCase(Locale.ROOT))) {
+            return Decision.reject(403, "拒绝跨站浏览器请求");
+        }
+        if (request.referer() == null || request.referer().isBlank()) return Decision.permit();
+        URI referer = url(request.referer(), false);
+        if (referer == null || !originMatches(request, originOf(referer))) {
+            return Decision.reject(403, "Referer 来源不在允许列表中");
         }
         return Decision.permit();
     }

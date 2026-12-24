@@ -46,16 +46,19 @@ public final class RunSubmissionService {
             action.run();
         } catch (RuntimeException e) {
             runs.abandon(runId);
-            try {
-                sessions.publish(sessionId, runId,
-                    new RunFailed(RunFailureCode.START_FAILED, "启动失败：" + e.getMessage(), true));
-            } catch (RuntimeException reportingFailure) {
-                // 回执失败不能盖过原始投递异常，也不能丢掉第二次失败的诊断信息
-                if (reportingFailure != e) {
-                    e.addSuppressed(reportingFailure);
-                }
-            }
+            reportStartFailure(sessions, sessionId, runId, e);
             throw e;
+        }
+    }
+
+    private static void reportStartFailure(SessionService sessions, String sessionId, String runId,
+        RuntimeException cause) {
+        try {
+            sessions.publish(sessionId, runId,
+                new RunFailed(RunFailureCode.START_FAILED, "启动失败：" + cause.getMessage(), true));
+        } catch (RuntimeException reportingFailure) {
+            // 回执失败不能盖过原始投递异常，也不能丢掉第二次失败的诊断信息
+            if (reportingFailure != cause) cause.addSuppressed(reportingFailure);
         }
     }
 }

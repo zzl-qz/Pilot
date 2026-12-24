@@ -66,20 +66,25 @@ public class RuntimeMirrors {
     }
 
     private static String endpoint(String property, String configured) {
-        if (configured != null) {
-            String value = configured.strip();
-            try {
-                URI uri = URI.create(value);
-                boolean httpScheme = "https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme());
-                if (httpScheme && uri.getHost() != null && uri.getUserInfo() == null && uri.getRawQuery() == null
-                    && uri.getRawFragment() == null && uri.getPort() != 0 && uri.getPort() <= 65535) {
-                    return uri.toASCIIString();
-                }
-            } catch (IllegalArgumentException ignored) {
-                // 仅在异常中暴露配置名，避免把误填的凭据或令牌写入日志
-            }
-        }
+        String valid = parseHttpEndpoint(configured);
+        if (valid != null) return valid;
         throw new IllegalArgumentException(property + " 必须是无凭据、查询参数和片段的 HTTP(S) 地址");
+    }
+
+    private static String parseHttpEndpoint(String configured) {
+        if (configured == null) return null;
+        try {
+            URI uri = URI.create(configured.strip());
+            boolean httpScheme = "https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme());
+            if (!httpScheme || uri.getHost() == null || uri.getUserInfo() != null || uri.getRawQuery() != null
+                || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535) {
+                return null;
+            }
+            return uri.toASCIIString();
+        } catch (IllegalArgumentException ignored) {
+            // 仅在异常中暴露配置名，避免把误填的凭据或令牌写入日志
+            return null;
+        }
     }
 
     private static String stripTrailingSlashes(String value) {

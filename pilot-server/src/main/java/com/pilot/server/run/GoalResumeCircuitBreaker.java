@@ -214,13 +214,13 @@ public class GoalResumeCircuitBreaker {
             return new LinkedHashMap<>();
         }
         PersistedState parsed = mapper.readValue(raw, PersistedState.class);
+        if (parsed == null || parsed.getSessions() == null) return new LinkedHashMap<>();
         Map<String, SessionResumeState> copy = new LinkedHashMap<>();
-        if (parsed != null && parsed.getSessions() != null) {
-            parsed.getSessions().forEach((k, v) -> {
-                if (k != null && !k.isBlank() && v != null) {
-                    copy.put(k, v);
-                }
-            });
+        for (Map.Entry<String, SessionResumeState> entry : parsed.getSessions().entrySet()) {
+            String key = entry.getKey();
+            SessionResumeState value = entry.getValue();
+            if (key == null || key.isBlank() || value == null) continue;
+            copy.put(key, value);
         }
         return copy;
     }

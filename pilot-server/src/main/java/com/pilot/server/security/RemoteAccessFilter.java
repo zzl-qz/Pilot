@@ -204,18 +204,14 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
             return true;
         }
         // 浏览器仅首次访问带 ?token=；换写成 HttpOnly Cookie 后，页面内 fetch 与 EventSource 会自动携带
-        if (properties.tokenMode() && request.getParameter("token") != null) {
-            int maxAge = auth.getDevice() != null ? DEVICE_COOKIE_SECONDS : STATIC_COOKIE_SECONDS;
-            http.setAccessCookie(response, request, auth.getToken(), maxAge);
-        }
-        if (properties.tokenMode() && request.getParameter("token") != null && "GET".equals(request.getMethod())
-            && ("/".equals(path) || "/index.html".equals(path))) {
-            response.setHeader("Referrer-Policy", "no-referrer");
-            response.setHeader("Cache-Control", "no-store");
-            response.sendRedirect("/");
-            return true;
-        }
-        return false;
+        if (!properties.tokenMode() || request.getParameter("token") == null) return false;
+        int maxAge = auth.getDevice() != null ? DEVICE_COOKIE_SECONDS : STATIC_COOKIE_SECONDS;
+        http.setAccessCookie(response, request, auth.getToken(), maxAge);
+        if (!"GET".equals(request.getMethod()) || (!"/".equals(path) && !"/index.html".equals(path))) return false;
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("Cache-Control", "no-store");
+        response.sendRedirect("/");
+        return true;
     }
 
     private boolean handleLocalGuard(HttpServletRequest request, HttpServletResponse response,

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Comparator;
 import java.util.List;
@@ -62,14 +63,7 @@ class RestorePaths {
     }
 
     void database(Connection connection, String defaultWorkspace) throws IOException, SQLException {
-        String relocated = relocate(defaultWorkspace);
-        if (!defaultWorkspace.equals(relocated)) {
-            try (var update = connection
-                .prepareStatement("UPDATE sessions SET workspace = ? WHERE workspace IS NULL OR workspace = ''")) {
-                update.setString(1, relocated);
-                update.executeUpdate();
-            }
-        }
+        backfillDefaultWorkspace(connection, defaultWorkspace);
         for (String table : List.of("sessions", "run_checkpoints")) {
             rewriteColumn(connection, table, "workspace", this::relocate);
         }
@@ -83,20 +77,32 @@ class RestorePaths {
 
     void files(Path root) throws IOException {
         for (String directory : List.of("snapshots", "commands", "tasks", "work-products", "file-versions")) {
-            Path folder = root.resolve(directory);
-            if (!Files.isDirectory(folder)) {
-                continue;
-            }
-            try (var walk = Files.walk(folder, 2)) {
-                for (Path file : walk.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".json")).toList()) {
-                    String text = Files.readString(file);
-                    String replacement = json(text);
-                    if (!text.equals(replacement)) {
-                        Files.writeString(file, replacement);
-                    }
-                }
-            }
+            rewriteDirectoryJsonFiles(root.resolve(directory));
+        }
+    }
+
+    private void backfillDefaultWorkspace(Connection connection, String defaultWorkspace)
+        throws IOException, SQLException {
+        String relocated = relocate(defaultWorkspace);
+        if (defaultWorkspace.equals(relocated)) return;
+        try (var update = connection
+            .prepareStatement("UPDATE sessions SET workspace = ? WHERE workspace IS NULL OR workspace = ''")) {
+            update.setString(1, relocated);
+            update.executeUpdate();
+        }
+    }
+
+    private void rewriteDirectoryJsonFiles(Path folder) throws IOException {
+        if (!Files.isDirectory(folder)) return;
+        List<Path> jsonFiles;
+        try (var walk = Files.walk(folder, 2)) {
+            jsonFiles = walk.filter(Files::isRegularFile)
+                .filter(path -> path.getFileName().toString().endsWith(".json")).toList();
+        }
+        for (Path file : jsonFiles) {
+            String text = Files.readString(file);
+            String replacement = json(text);
+            if (!text.equals(replacement)) Files.writeString(file, replacement);
         }
     }
 
@@ -110,28 +116,34 @@ class RestorePaths {
     }
 
     private boolean rewriteJson(JsonNode node) throws IOException {
+        if (node instanceof ObjectNode object) return rewriteObject(object);
+        if (!node.isArray()) return false;
         boolean changed = false;
-        if (node instanceof ObjectNode object) {
-            for (String field : object.propertyNames()) {
-                JsonNode child = object.get(field);
-                if (child.isTextual()) {
-                    String value = child.asText();
-                    String replacement = PATH_FIELDS.contains(field) ? relocate(value)
-                        : field.equals("content") || field.equals("input") ? rewriteNote(value) : value;
-                    if (!value.equals(replacement)) {
-                        object.put(field, replacement);
-                        changed = true;
-                    }
-                } else {
-                    changed |= rewriteJson(child);
-                }
-            }
-        } else if (node.isArray()) {
-            for (JsonNode child : node) {
-                changed |= rewriteJson(child);
-            }
+        for (JsonNode child : node) {
+            changed |= rewriteJson(child);
         }
         return changed;
+    }
+
+    private boolean rewriteObject(ObjectNode object) throws IOException {
+        boolean changed = false;
+        for (String field : object.propertyNames()) {
+            JsonNode child = object.get(field);
+            if (!child.isTextual()) {
+                changed |= rewriteJson(child);
+                continue;
+            }
+            changed |= rewriteTextField(object, field, child.asText());
+        }
+        return changed;
+    }
+
+    private boolean rewriteTextField(ObjectNode object, String field, String value) throws IOException {
+        String replacement = PATH_FIELDS.contains(field) ? relocate(value)
+            : field.equals("content") || field.equals("input") ? rewriteNote(value) : value;
+        if (value.equals(replacement)) return false;
+        object.put(field, replacement);
+        return true;
     }
 
     private String json(String text) throws IOException {
@@ -141,29 +153,34 @@ class RestorePaths {
 
     private static void rewriteColumn(Connection connection, String table, String column, Rewrite rewrite)
         throws IOException, SQLException {
-        try (var statement =
-            connection.prepareStatement("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'")) {
-            statement.setString(1, table);
-            try (var rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    return;
-                }
-            }
-        }
+        if (!tableExists(connection, table)) return;
         try (var select = connection.createStatement();
             var rows = select.executeQuery(
                 "SELECT rowid, " + column + " FROM " + table + " WHERE " + column + " IS NOT NULL ORDER BY rowid");
             var update = connection.prepareStatement("UPDATE " + table + " SET " + column + " = ? WHERE rowid = ?")) {
             while (rows.next()) {
-                String value = rows.getString(2);
-                String replacement = rewrite.apply(value);
-                if (!value.equals(replacement)) {
-                    update.setString(1, replacement);
-                    update.setLong(2, rows.getLong(1));
-                    update.executeUpdate();
-                }
+                updateRowIfChanged(update, rows.getLong(1), rows.getString(2), rewrite);
             }
         }
+    }
+
+    private static boolean tableExists(Connection connection, String table) throws SQLException {
+        try (var statement =
+            connection.prepareStatement("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'")) {
+            statement.setString(1, table);
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
+    private static void updateRowIfChanged(PreparedStatement update, long rowId, String value, Rewrite rewrite)
+        throws IOException, SQLException {
+        String replacement = rewrite.apply(value);
+        if (value.equals(replacement)) return;
+        update.setString(1, replacement);
+        update.setLong(2, rowId);
+        update.executeUpdate();
     }
 
     @FunctionalInterface

@@ -83,36 +83,45 @@ final class SqliteSchemaMigrator {
         }
 
         for (Migration migration : MIGRATIONS) {
-            if (migration.getVersion() <= current) {
-                continue;
-            }
-            statement.execute("BEGIN IMMEDIATE");
-            try {
-                migration.getStep().apply(statement);
-                statement.execute("PRAGMA user_version = " + migration.getVersion());
-                statement.execute("COMMIT");
-                current = migration.getVersion();
-                log.debug("已应用 SQLite 迁移 v{} ({})", migration.getVersion(), migration.getDescription());
-            } catch (SQLException | RuntimeException failure) {
-                try {
-                    statement.execute("ROLLBACK");
-                } catch (SQLException rollback) {
-                    failure.addSuppressed(rollback);
-                }
-                throw failure;
-            }
+            if (migration.getVersion() <= current) continue;
+            applySingleMigration(statement, migration);
+            current = migration.getVersion();
+        }
+    }
+
+    private static void applySingleMigration(Statement statement, Migration migration) throws SQLException {
+        statement.execute("BEGIN IMMEDIATE");
+        try {
+            migration.getStep().apply(statement);
+            statement.execute("PRAGMA user_version = " + migration.getVersion());
+            statement.execute("COMMIT");
+            log.debug("已应用 SQLite 迁移 v{} ({})", migration.getVersion(), migration.getDescription());
+        } catch (SQLException | RuntimeException failure) {
+            rollbackQuietly(statement, failure);
+            throw failure;
+        }
+    }
+
+    private static void rollbackQuietly(Statement statement, Throwable failure) {
+        try {
+            statement.execute("ROLLBACK");
+        } catch (SQLException rollback) {
+            failure.addSuppressed(rollback);
         }
     }
 
     /** 旧库的 CREATE TABLE IF NOT EXISTS 不会补列；供迁移步骤按需补列 */
     private static void ensureColumn(Statement statement, String table, String column, String type) throws SQLException {
         try (ResultSet columns = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
-            while (columns.next()) {
-                if (column.equalsIgnoreCase(columns.getString("name"))) {
-                    return;
-                }
-            }
+            if (containsColumn(columns, column)) return;
         }
         statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+    }
+
+    private static boolean containsColumn(ResultSet columns, String column) throws SQLException {
+        while (columns.next()) {
+            if (column.equalsIgnoreCase(columns.getString("name"))) return true;
+        }
+        return false;
     }
 }

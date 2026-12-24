@@ -47,25 +47,23 @@ public class SlidingWindowRateLimiter {
             }
         }
         String source = key == null ? "unknown" : key;
-        Deque<Long> window;
-        synchronized (this) {
-            window = hits.get(source);
-            if (window == null) {
-                if (hits.size() >= MAX_SOURCES) {
-                    return false;
-                }
-                window = new ArrayDeque<>();
-                hits.put(source, window);
-            }
-        }
+        Deque<Long> window = obtainWindow(source);
+        if (window == null) return false;
         synchronized (window) {
             evictExpired(window, now);
-            if (window.size() >= limit) {
-                return false;
-            }
+            if (window.size() >= limit) return false;
             window.addLast(now);
             return true;
         }
+    }
+
+    private synchronized Deque<Long> obtainWindow(String source) {
+        Deque<Long> window = hits.get(source);
+        if (window != null) return window;
+        if (hits.size() >= MAX_SOURCES) return null;
+        Deque<Long> created = new ArrayDeque<>();
+        hits.put(source, created);
+        return created;
     }
 
     /** 查询指定来源在当前窗口内剩余的可用请求配额 */

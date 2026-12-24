@@ -131,17 +131,8 @@ final class WorkspaceArchive {
                 Files.isDirectory(root) && root.getParent() != null
                     && (!root.startsWith(dataRoot) || (root.startsWith(worktrees) && !root.equals(worktrees))),
                 () -> new IOException("不能导出此工作区目录：" + selection));
-            if (!seen.add(root)) {
-                continue;
-            }
-            Workspace workspace = null;
-            for (Workspace known : entries.values()) {
-                if (DataDirectoryLock.canonical(Path.of(known.getPath())).equals(root)) {
-                    if (workspace == null || known.linked()) {
-                        workspace = known;
-                    }
-                }
-            }
+            if (!seen.add(root)) continue;
+            Workspace workspace = findKnownWorkspace(entries, root);
             String stored =
                 workspace == null ? selection.toAbsolutePath().normalize().toString() : workspace.getPath();
             if (workspace == null || !workspace.linked()) {
@@ -154,24 +145,19 @@ final class WorkspaceArchive {
         return List.copyOf(entries.values());
     }
 
+    private static Workspace findKnownWorkspace(Map<String, Workspace> entries, Path root) throws IOException {
+        Workspace workspace = null;
+        for (Workspace known : entries.values()) {
+            if (!DataDirectoryLock.canonical(Path.of(known.getPath())).equals(root)) continue;
+            if (workspace == null || known.linked()) workspace = known;
+        }
+        return workspace;
+    }
+
     private static Workspace export(Path root, Path dataRoot, Path staging, Workspace entry, ObjectMapper mapper)
         throws IOException {
         Path archive = Files.createDirectories(entry.archive(staging));
-        Workspace exported = entry;
-        if (entry.git()) {
-            String head = gitText(root, "rev-parse", "--verify", "HEAD");
-            String branch = entry.linked() ? entry.getBranch() : gitText(root, "rev-parse", "--abbrev-ref", "HEAD");
-            String baseline = entry.linked() ? entry.getBaseline() : head;
-            exported = new Workspace(entry.getPath(), entry.getKind(), entry.getId(), entry.getBase(), branch, baseline,
-                head, true);
-            Checks.isTrue(
-                gitBytes(root, "ls-files", "--unmerged", "-z").length == 0
-                    && gitText(root, "ls-files", "--stage").lines().noneMatch(line -> line.startsWith("160000 ")),
-                () -> new IOException("工作区含有合并冲突或子模块，请先处理再导出：" + root));
-            Files.write(archive.resolve("status"), gitBytes(root, STATUS));
-            git(root, archive.resolve("index.patch"), INDEX_DIFF);
-            bundle(root, archive, exported);
-        }
+        Workspace exported = exportGitMetadata(root, archive, entry);
         Map<Path, FileItem> files = inventory(root, dataRoot, entry.git());
         Path payload = Files.createDirectory(archive.resolve("tree"));
         for (var file : files.entrySet()) {
@@ -201,6 +187,23 @@ final class WorkspaceArchive {
         return exported;
     }
 
+    private static Workspace exportGitMetadata(Path root, Path archive, Workspace entry) throws IOException {
+        if (!entry.git()) return entry;
+        String head = gitText(root, "rev-parse", "--verify", "HEAD");
+        String branch = entry.linked() ? entry.getBranch() : gitText(root, "rev-parse", "--abbrev-ref", "HEAD");
+        String baseline = entry.linked() ? entry.getBaseline() : head;
+        Workspace exported = new Workspace(entry.getPath(), entry.getKind(), entry.getId(), entry.getBase(), branch,
+            baseline, head, true);
+        Checks.isTrue(
+            gitBytes(root, "ls-files", "--unmerged", "-z").length == 0
+                && gitText(root, "ls-files", "--stage").lines().noneMatch(line -> line.startsWith("160000 ")),
+            () -> new IOException("工作区含有合并冲突或子模块，请先处理再导出：" + root));
+        Files.write(archive.resolve("status"), gitBytes(root, STATUS));
+        git(root, archive.resolve("index.patch"), INDEX_DIFF);
+        bundle(root, archive, exported);
+        return exported;
+    }
+
     private static boolean sameIndex(Path root, Path snapshot) throws IOException {
         Path check = Files.createTempFile("pilot-git-index-", ".patch");
         try {
@@ -221,55 +224,57 @@ final class WorkspaceArchive {
             gitText(scratch, "bundle", "create", archive.resolve("history.bundle").toString(), HEAD, BASELINE);
         } finally {
             // Git for Windows 给临时仓库中的对象设置只读属性，删除前需要解除
-            Path objects = scratch.resolve("objects");
-            if (Files.isDirectory(objects, LinkOption.NOFOLLOW_LINKS)
-                && Files.getFileStore(scratch).supportsFileAttributeView(DosFileAttributeView.class)) {
-                try (var files = Files.find(objects, Integer.MAX_VALUE, (path, attrs) -> attrs.isRegularFile())) {
-                    for (var paths = files.iterator(); paths.hasNext();) {
-                        var dos = Files.getFileAttributeView(paths.next(), DosFileAttributeView.class,
-                            LinkOption.NOFOLLOW_LINKS);
-                        if (dos.readAttributes().isReadOnly()) {
-                            dos.setReadOnly(false);
-                        }
-                    }
-                }
-            }
+            clearWindowsReadOnlyObjects(scratch);
             BackupManifest.deleteTree(scratch);
         }
     }
 
-    private static Map<Path, FileItem> inventory(Path root, Path data, boolean git) throws IOException {
-        Map<Path, FileItem> result = new LinkedHashMap<>();
-        if (git) {
-            String listed = new String(gitBytes(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"),
-                StandardCharsets.UTF_8);
-            for (String name : listed.split("\0")) {
-                if (!name.isEmpty()) {
-                    Path path = root.resolve(BackupManifest.relative(name));
-                    if (!path.startsWith(data) || root.startsWith(data)) {
-                        add(root, result, path);
-                    }
-                }
-            }
-        } else {
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                    if (dir.equals(data) || dir.getFileName().toString().equals(".pilot-maintenance")) {
-                        return FileVisitResult.SKIP_SUBTREE;
-                    }
-                    if (!dir.equals(root)) {
-                        add(root, result, dir);
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
+    private static void clearWindowsReadOnlyObjects(Path scratch) throws IOException {
+        Path objects = scratch.resolve("objects");
+        if (!Files.isDirectory(objects, LinkOption.NOFOLLOW_LINKS)
+            || !Files.getFileStore(scratch).supportsFileAttributeView(DosFileAttributeView.class)) {
+            return;
+        }
+        List<Path> objectFiles;
+        try (var files = Files.find(objects, Integer.MAX_VALUE, (path, attrs) -> attrs.isRegularFile())) {
+            objectFiles = files.toList();
+        }
+        for (Path file : objectFiles) {
+            var dos = Files.getFileAttributeView(file, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (dos.readAttributes().isReadOnly()) dos.setReadOnly(false);
+        }
+    }
 
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    add(root, result, file);
-                    return FileVisitResult.CONTINUE;
+    private static Map<Path, FileItem> inventory(Path root, Path data, boolean git) throws IOException {
+        if (git) return inventoryGit(root, data);
+        Map<Path, FileItem> result = new LinkedHashMap<>();
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                if (dir.equals(data) || dir.getFileName().toString().equals(".pilot-maintenance")) {
+                    return FileVisitResult.SKIP_SUBTREE;
                 }
-            });
+                if (!dir.equals(root)) add(root, result, dir);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                add(root, result, file);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return result;
+    }
+
+    private static Map<Path, FileItem> inventoryGit(Path root, Path data) throws IOException {
+        Map<Path, FileItem> result = new LinkedHashMap<>();
+        String listed = new String(gitBytes(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"),
+            StandardCharsets.UTF_8);
+        for (String name : listed.split("\0")) {
+            if (name.isEmpty()) continue;
+            Path path = root.resolve(BackupManifest.relative(name));
+            if (!path.startsWith(data) || root.startsWith(data)) add(root, result, path);
         }
         return result;
     }
@@ -306,25 +311,7 @@ final class WorkspaceArchive {
         // 先创建常规文件与目录，最后再建立符号链接避免提前穿越
         List<FileItem> links = new ArrayList<>();
         for (JsonNode node : tree) {
-            FileItem item = mapper.treeToValue(node, FileItem.class);
-            Path relative = BackupManifest.relative(item.getPath());
-            validateWorkspacePath(relative);
-            Path file = target.resolve(relative);
-            if (!item.getLink().isEmpty()) {
-                links.add(item);
-            } else if (item.isDirectory()) {
-                Files.createDirectories(file);
-            } else {
-                Files.createDirectories(file.getParent());
-                Checks.isTrue(BackupManifest.regularFile(archive.resolve("tree"), relative),
-                    () -> new IOException("缺少工作区文件：" + relative));
-                Files.copy(archive.resolve("tree").resolve(relative), file);
-                if (item.isExecutable() && Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
-                    var permissions = Files.getPosixFilePermissions(file);
-                    permissions.add(PosixFilePermission.OWNER_EXECUTE);
-                    Files.setPosixFilePermissions(file, permissions);
-                }
-            }
+            materializeEntry(archive, target, mapper.treeToValue(node, FileItem.class), links);
         }
         for (FileItem item : links) {
             Path file = target.resolve(BackupManifest.relative(item.getPath()));
@@ -340,6 +327,33 @@ final class WorkspaceArchive {
                 throw new IOException("目标文件系统无法建立工作区符号链接：" + file, e);
             }
         }
+    }
+
+    private static void materializeEntry(Path archive, Path target, FileItem item, List<FileItem> links)
+        throws IOException {
+        Path relative = BackupManifest.relative(item.getPath());
+        validateWorkspacePath(relative);
+        Path file = target.resolve(relative);
+        if (!item.getLink().isEmpty()) {
+            links.add(item);
+            return;
+        }
+        if (item.isDirectory()) {
+            Files.createDirectories(file);
+            return;
+        }
+        Files.createDirectories(file.getParent());
+        Checks.isTrue(BackupManifest.regularFile(archive.resolve("tree"), relative),
+            () -> new IOException("缺少工作区文件：" + relative));
+        Files.copy(archive.resolve("tree").resolve(relative), file);
+        restoreExecutableFlag(file, item.isExecutable());
+    }
+
+    private static void restoreExecutableFlag(Path file, boolean executable) throws IOException {
+        if (!executable || Files.getFileAttributeView(file, PosixFileAttributeView.class) == null) return;
+        var permissions = Files.getPosixFilePermissions(file);
+        permissions.add(PosixFilePermission.OWNER_EXECUTE);
+        Files.setPosixFilePermissions(file, permissions);
     }
 
     private static void validateWorkspacePath(Path relative) throws IOException {
@@ -410,20 +424,23 @@ final class WorkspaceArchive {
                 builder.environment().remove(variable);
             }
             Process child = builder.start();
-            try {
-                if (!child.waitFor(120, TimeUnit.SECONDS)) {
-                    child.destroyForcibly();
-                    throw new IOException("Git 操作超时：" + args[0]);
-                }
-            } catch (InterruptedException e) {
-                child.destroyForcibly();
-                Thread.currentThread().interrupt();
-                throw new IOException("Git 操作中断", e);
-            }
+            waitForGitProcess(child, args[0]);
             String errorText = Files.readString(errors).strip();
             Checks.isTrue(child.exitValue() == 0, () -> new IOException("Git " + args[0] + " 失败：" + errorText));
         } finally {
             Files.deleteIfExists(errors);
+        }
+    }
+
+    private static void waitForGitProcess(Process child, String subcommand) throws IOException {
+        try {
+            if (child.waitFor(120, TimeUnit.SECONDS)) return;
+            child.destroyForcibly();
+            throw new IOException("Git 操作超时：" + subcommand);
+        } catch (InterruptedException e) {
+            child.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw new IOException("Git 操作中断", e);
         }
     }
 }

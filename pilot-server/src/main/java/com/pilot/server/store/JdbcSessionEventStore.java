@@ -101,27 +101,26 @@ class JdbcSessionEventStore {
             statement.setLong(2, after);
             statement.setLong(3, through);
             statement.setInt(4, Math.clamp(limit, 1, REPLAY_MAX_LIMIT));
-            List<EventEnvelope> page = new ArrayList<>();
-            long bytes = 0;
             try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    long rowBytes = rows.getLong("bytes");
-                    Checks.isTrue(rowBytes <= JdbcSessionRepository.MAX_EVENT_PAYLOAD_BYTES,
-                        EventTooLargeException::new);
-                    bytes += rowBytes;
-                    if (!page.isEmpty() && bytes > REPLAY_PAGE_MAX_BYTES) {
-                        break;
-                    }
-                    EventEnvelope event = mapEvent(rows, sessionId);
-                    if (event != null) {
-                        page.add(event);
-                    }
-                }
+                return collectReplayPage(rows, sessionId);
             }
-            return List.copyOf(page);
         } catch (SQLException failure) {
             throw new IllegalStateException("读取回放页失败", failure);
         }
+    }
+
+    private List<EventEnvelope> collectReplayPage(ResultSet rows, String sessionId) throws SQLException {
+        List<EventEnvelope> page = new ArrayList<>();
+        long bytes = 0;
+        while (rows.next()) {
+            long rowBytes = rows.getLong("bytes");
+            Checks.isTrue(rowBytes <= JdbcSessionRepository.MAX_EVENT_PAYLOAD_BYTES, EventTooLargeException::new);
+            bytes += rowBytes;
+            if (!page.isEmpty() && bytes > REPLAY_PAGE_MAX_BYTES) break;
+            EventEnvelope event = mapEvent(rows, sessionId);
+            if (event != null) page.add(event);
+        }
+        return List.copyOf(page);
     }
 
     /** 跨会话按事件类型与时间窗口查询，命中 idx_events_result_time 复合索引 */
@@ -220,18 +219,7 @@ class JdbcSessionEventStore {
     private void upsertMaterializedBlock(Connection connection, String sessionId, String runId, long sequence,
         String canonicalTime, AssistantBlockEvent block) throws SQLException {
         // 若该 blockId 已在事件日志中标记作废，禁止更高 revision 重新写入物化表
-        try (PreparedStatement checkAborted = connection.prepareStatement(
-            "SELECT 1 FROM events WHERE session_id = ? AND type = 'assistant.block' AND json_valid(payload) = 1 "
-                + "AND json_extract(payload,'$.blockId') = ? AND COALESCE(json_extract(payload,'$.aborted'), 0) = 1 "
-                + "LIMIT 1")) {
-            checkAborted.setString(1, sessionId);
-            checkAborted.setString(2, block.blockId());
-            try (ResultSet rows = checkAborted.executeQuery()) {
-                if (rows.next()) {
-                    return;
-                }
-            }
-        }
+        if (isBlockAborted(connection, sessionId, block.blockId())) return;
 
         try (PreparedStatement upsert = connection.prepareStatement(
             "INSERT INTO assistant_blocks (session_id, run_id, block_id, sequence, ordinal, kind, phase, "
@@ -253,6 +241,19 @@ class JdbcSessionEventStore {
             upsert.setString(10, codec.encodeValue(block.toolCall()));
             upsert.setString(11, canonicalTime);
             upsert.executeUpdate();
+        }
+    }
+
+    private boolean isBlockAborted(Connection connection, String sessionId, String blockId) throws SQLException {
+        try (PreparedStatement checkAborted = connection.prepareStatement(
+            "SELECT 1 FROM events WHERE session_id = ? AND type = 'assistant.block' AND json_valid(payload) = 1 "
+                + "AND json_extract(payload,'$.blockId') = ? AND COALESCE(json_extract(payload,'$.aborted'), 0) = 1 "
+                + "LIMIT 1")) {
+            checkAborted.setString(1, sessionId);
+            checkAborted.setString(2, blockId);
+            try (ResultSet rows = checkAborted.executeQuery()) {
+                return rows.next();
+            }
         }
     }
 
@@ -281,20 +282,22 @@ class JdbcSessionEventStore {
         String sessionId, boolean reverse) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             binder.bind(statement);
-            List<EventEnvelope> result = new ArrayList<>();
+            List<EventEnvelope> result;
             try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    EventEnvelope event = mapEvent(rows, sessionId != null ? sessionId : rows.getString("session_id"));
-                    if (event != null) {
-                        result.add(event);
-                    }
-                }
+                result = collectEvents(rows, sessionId);
             }
-            if (reverse) {
-                Collections.reverse(result);
-            }
+            if (reverse) Collections.reverse(result);
             return List.copyOf(result);
         }
+    }
+
+    private List<EventEnvelope> collectEvents(ResultSet rows, String sessionId) throws SQLException {
+        List<EventEnvelope> result = new ArrayList<>();
+        while (rows.next()) {
+            EventEnvelope event = mapEvent(rows, sessionId != null ? sessionId : rows.getString("session_id"));
+            if (event != null) result.add(event);
+        }
+        return result;
     }
 
     private EventEnvelope mapEvent(ResultSet rows, String sessionId) throws SQLException {

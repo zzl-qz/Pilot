@@ -68,12 +68,9 @@ final class SqliteStoreMaintenance {
                     statement.setString(parameter++, session);
                 }
                 Set<String> changed = new HashSet<>();
-                int removed = 0;
+                int removed;
                 try (ResultSet rows = statement.executeQuery()) {
-                    while (rows.next()) {
-                        changed.add(rows.getString(1));
-                        removed++;
-                    }
+                    removed = collectDeletedSessions(rows, changed);
                 }
                 for (String session : changed) {
                     store.exec(connection, "UPDATE sessions SET history_revision = history_revision + 1 WHERE id = ?",
@@ -84,6 +81,15 @@ final class SqliteStoreMaintenance {
                 throw new IllegalStateException("清理历史事件失败", e);
             }
         });
+    }
+
+    private static int collectDeletedSessions(ResultSet rows, Set<String> changed) throws SQLException {
+        int removed = 0;
+        while (rows.next()) {
+            changed.add(rows.getString(1));
+            removed++;
+        }
+        return removed;
     }
 
     static Set<String> recoverableIds(SqliteStore store, String column, Instant interruptedNotBefore, String failure) {

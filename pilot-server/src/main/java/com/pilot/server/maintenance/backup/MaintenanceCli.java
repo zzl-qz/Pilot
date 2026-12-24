@@ -56,26 +56,8 @@ public final class MaintenanceCli {
             ObjectMapper mapper = JsonMapper.builder().build();
             switch (args[0]) {
                 case "backup" -> backup(data, database, attachments, workspaces, mapper, out);
-                case "verify", "restore" -> {
-                    Path source = backupPath(data, flags.get("backup"));
-                    RestoreService restore = new RestoreService(mapper);
-                    var options = new RestoreService.Options(data, database, attachments,
-                        workspaceMap(flags.get("workspace-map"), mapper));
-                    if ("restore".equals(args[0]) && flags.containsKey("apply")) {
-                        var result = restore.restore(source, options);
-                        describe(out, result.getPlan());
-                        out.println("恢复完成。原数据保存在 " + result.getPrevious());
-                    } else {
-                        describe(out, restore.preflight(source, options));
-                        out.println("恢复预检通过");
-                    }
-                }
-                case "rollback" -> {
-                    try (var lock = DataDirectoryLock.acquire(data, database, attachments)) {
-                        boolean recovered = new RestoreSwap(data, mapper).rollback();
-                        out.println(recovered ? "已回滚上次未完成的恢复" : "没有需要回滚的恢复操作");
-                    }
-                }
+                case "verify", "restore" -> verifyOrRestore(args[0], data, database, attachments, flags, mapper, out);
+                case "rollback" -> rollback(data, database, attachments, mapper, out);
                 default -> throw new IllegalArgumentException("未知维护命令：" + args[0]);
             }
             return 0;
@@ -131,6 +113,30 @@ public final class MaintenanceCli {
             out.println(result.directory());
             result.workspaces()
                 .forEach(workspace -> out.println((workspace.included() ? "已打包 " : "外部依赖 ") + workspace.path()));
+        }
+    }
+
+    private static void verifyOrRestore(String command, Path data, Path database, Path attachments,
+        Map<String, String> flags, ObjectMapper mapper, PrintStream out) throws IOException {
+        Path source = backupPath(data, flags.get("backup"));
+        RestoreService restore = new RestoreService(mapper);
+        var options =
+            new RestoreService.Options(data, database, attachments, workspaceMap(flags.get("workspace-map"), mapper));
+        if (!"restore".equals(command) || !flags.containsKey("apply")) {
+            describe(out, restore.preflight(source, options));
+            out.println("恢复预检通过");
+            return;
+        }
+        var result = restore.restore(source, options);
+        describe(out, result.getPlan());
+        out.println("恢复完成。原数据保存在 " + result.getPrevious());
+    }
+
+    private static void rollback(Path data, Path database, Path attachments, ObjectMapper mapper, PrintStream out)
+        throws IOException {
+        try (var lock = DataDirectoryLock.acquire(data, database, attachments)) {
+            boolean recovered = new RestoreSwap(data, mapper).rollback();
+            out.println(recovered ? "已回滚上次未完成的恢复" : "没有需要回滚的恢复操作");
         }
     }
 

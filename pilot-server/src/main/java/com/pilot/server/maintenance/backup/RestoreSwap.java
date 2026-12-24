@@ -94,13 +94,7 @@ class RestoreSwap {
         }
         try {
             for (Step step : steps) {
-                Path target = Path.of(step.getDestination());
-                if (step.isExisted()) {
-                    move(target, Path.of(step.getPrevious()));
-                }
-                if (!step.getStaging().isEmpty()) {
-                    move(Path.of(step.getStaging()), target);
-                }
+                executeStep(step);
             }
             verify.run();
             Files.delete(journal);
@@ -125,20 +119,30 @@ class RestoreSwap {
 
     private void rollback(Transaction transaction) throws IOException {
         for (Step step : transaction.getSteps().reversed()) {
-            Path target = Path.of(step.getDestination());
-            Path previous = Path.of(step.getPrevious());
-            Path staging = step.getStaging().isEmpty() ? null : Path.of(step.getStaging());
-            if (exists(previous)) {
-                if (exists(target)) {
-                    Checks.isTrue(staging != null && !exists(staging), () -> new IOException("恢复目标被其他文件占用：" + target));
-                    move(target, staging);
-                }
-                move(previous, target);
-            } else if (!step.isExisted() && staging != null && !exists(staging) && exists(target)) {
-                move(target, staging);
-            }
+            rollbackStep(step);
         }
         Files.delete(journal);
+    }
+
+    private static void executeStep(Step step) throws IOException {
+        Path target = Path.of(step.getDestination());
+        if (step.isExisted()) move(target, Path.of(step.getPrevious()));
+        if (!step.getStaging().isEmpty()) move(Path.of(step.getStaging()), target);
+    }
+
+    private static void rollbackStep(Step step) throws IOException {
+        Path target = Path.of(step.getDestination());
+        Path previous = Path.of(step.getPrevious());
+        Path staging = step.getStaging().isEmpty() ? null : Path.of(step.getStaging());
+        if (!exists(previous)) {
+            if (!step.isExisted() && staging != null && !exists(staging) && exists(target)) move(target, staging);
+            return;
+        }
+        if (exists(target)) {
+            Checks.isTrue(staging != null && !exists(staging), () -> new IOException("恢复目标被其他文件占用：" + target));
+            move(target, staging);
+        }
+        move(previous, target);
     }
 
     private static boolean exists(Path path) {
