@@ -143,41 +143,46 @@ class ApplyPatchTransaction {
         List<String> errors = new ArrayList<>();
         for (int i = committed.size() - 1; i >= 0; i--) {
             PlannedStep step = committed.get(i);
-            PatchPayload payload = step.getPayload();
             try {
-                if (step.getTarget() != null) {
-                    requireUnchanged(step.getFile(), null);
-                    requireUnchanged(step.getTarget(), payload.getEncodedBytes());
-                } else {
-                    requireUnchanged(step.getFile(), payload.getEncodedBytes());
-                }
-                switch (step.getKind()) {
-                    case ADD -> {
-                        Files.deleteIfExists(step.getFile());
-                        snapshots.afterWrite(step.getFile());
-                    }
-                    case DELETE -> {
-                        FileTrees.writeAtomic(step.getFile(), payload.getOriginalBytes());
-                        snapshots.afterWrite(step.getFile());
-                        reads.observed(step.getFile());
-                    }
-                    case UPDATE -> {
-                        FileTrees.writeAtomic(step.getFile(), payload.getOriginalBytes());
-                        snapshots.afterWrite(step.getFile());
-                        reads.observed(step.getFile());
-                        if (step.getTarget() != null) {
-                            Files.deleteIfExists(step.getTarget());
-                            snapshots.afterWrite(step.getTarget());
-                        }
-                    }
-                    default -> {
-                    }
-                }
+                rollbackStep(step);
             } catch (IOException | RuntimeException rollbackError) {
                 errors.add(paths.display(step.getFile()) + ": " + rollbackError.getMessage());
             }
         }
         return errors;
+    }
+
+    private void rollbackStep(PlannedStep step) throws IOException {
+        PatchPayload payload = step.getPayload();
+        if (step.getTarget() != null) {
+            requireUnchanged(step.getFile(), null);
+            requireUnchanged(step.getTarget(), payload.getEncodedBytes());
+        } else {
+            requireUnchanged(step.getFile(), payload.getEncodedBytes());
+        }
+        switch (step.getKind()) {
+            case ADD -> {
+                Files.deleteIfExists(step.getFile());
+                snapshots.afterWrite(step.getFile());
+            }
+            case DELETE -> {
+                FileTrees.writeAtomic(step.getFile(), payload.getOriginalBytes());
+                snapshots.afterWrite(step.getFile());
+                reads.observed(step.getFile());
+            }
+            case UPDATE -> rollbackUpdate(step, payload);
+            default -> {
+            }
+        }
+    }
+
+    private void rollbackUpdate(PlannedStep step, PatchPayload payload) throws IOException {
+        FileTrees.writeAtomic(step.getFile(), payload.getOriginalBytes());
+        snapshots.afterWrite(step.getFile());
+        reads.observed(step.getFile());
+        if (step.getTarget() == null) return;
+        Files.deleteIfExists(step.getTarget());
+        snapshots.afterWrite(step.getTarget());
     }
 
     @Getter

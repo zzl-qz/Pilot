@@ -198,12 +198,7 @@ public final class WorkflowRecordStore {
         if (checklist != null) {
             out.append('\n').append(checklist.formatMarkdown()).append('\n');
         }
-        if (doc.changedFiles() != null && !doc.changedFiles().isEmpty()) {
-            out.append("\n## 变更文件\n\n");
-            for (String path : doc.changedFiles()) {
-                out.append("- `").append(path).append("`\n");
-            }
-        }
+        appendChangedFiles(out, doc.changedFiles());
 
         // 逐轮输出验证命令执行结果与失败摘要
         out.append("\n## 验证执行轨迹\n\n");
@@ -229,24 +224,28 @@ public final class WorkflowRecordStore {
         return out.toString();
     }
 
-    private static CompletionVerificationChecklist.Result buildChecklistFromDocument(VerificationDocument doc) {
-        if (doc == null) {
-            return null;
+    private static void appendChangedFiles(StringBuilder out, List<String> changedFiles) {
+        if (changedFiles == null || changedFiles.isEmpty()) return;
+        out.append("\n## 变更文件\n\n");
+        for (String path : changedFiles) {
+            out.append("- `").append(path).append("`\n");
         }
+    }
+
+    private static CompletionVerificationChecklist.Result buildChecklistFromDocument(VerificationDocument doc) {
+        if (doc == null) return null;
         List<String> checks = new ArrayList<>();
         TestFailureClassifier.Classification latestFailure = null;
-        if (doc.attempts() != null) {
-            for (VerificationAttempt attempt : doc.attempts()) {
-                String cmd = safe(attempt.command());
-                String check = !attempt.passed() && attempt.exitCode() == 0
-                        ? cmd + " → TEST_REPORT_FAILED（" + safe(attempt.summary()) + "）"
-                        : cmd + " → exit " + attempt.exitCode();
-                checks.add(check);
-                if (!attempt.passed()) {
-                    latestFailure = TestFailureClassifier.classify("", check,
-                            safe(attempt.summary()) + "\n" + safe(attempt.outputExcerpt()), List.of());
-                }
-            }
+        List<VerificationAttempt> attempts = doc.attempts() == null ? List.of() : doc.attempts();
+        for (VerificationAttempt attempt : attempts) {
+            String cmd = safe(attempt.command());
+            String check = !attempt.passed() && attempt.exitCode() == 0
+                    ? cmd + " → TEST_REPORT_FAILED（" + safe(attempt.summary()) + "）"
+                    : cmd + " → exit " + attempt.exitCode();
+            checks.add(check);
+            if (attempt.passed()) continue;
+            latestFailure = TestFailureClassifier.classify("", check,
+                    safe(attempt.summary()) + "\n" + safe(attempt.outputExcerpt()), List.of());
         }
         return CompletionVerificationChecklist.evaluate(CompletionVerificationChecklist.Input.builder()
                 .changedFiles(doc.changedFiles())

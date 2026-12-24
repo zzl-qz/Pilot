@@ -76,12 +76,8 @@ class SearchToolIgnoreRules {
         if (!normalized.startsWith(root) || normalized.equals(root)) {
             return false;
         }
-        if (directory) {
-            Boolean cached = ignoredDirs.get(normalized);
-            if (cached != null) {
-                return cached;
-            }
-        }
+        Boolean cached = directory ? ignoredDirs.get(normalized) : null;
+        if (cached != null) return cached;
 
         // 逐级检查祖先目录，任一祖先被忽略则直接短路
         Path rel = root.relativize(normalized);
@@ -90,13 +86,12 @@ class SearchToolIgnoreRules {
         ancestors.add(current);
         for (int i = 0; i < rel.getNameCount() - 1; i++) {
             current = current.resolve(rel.getName(i));
-            if (isDirectoryIgnored(current, ancestors)) {
-                if (directory) {
-                    ignoredDirs.put(normalized, true);
-                }
-                return true;
+            if (!isDirectoryIgnored(current, ancestors)) {
+                ancestors.add(current);
+                continue;
             }
-            ancestors.add(current);
+            if (directory) ignoredDirs.put(normalized, true);
+            return true;
         }
 
         boolean ignored = evaluateRules(ancestors, normalized, directory);
@@ -114,25 +109,27 @@ class SearchToolIgnoreRules {
         List<Rule> parsed = new ArrayList<>();
         for (String fileName : IGNORE_FILE_NAMES) {
             Path file = dir.resolve(fileName);
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                continue;
-            }
-            try {
-                if (Files.size(file) > MAX_IGNORE_FILE_BYTES) {
-                    continue;
-                }
-                String text = EditableText.decode(Files.readAllBytes(file)).text();
-                for (String rawLine : text.lines().toList()) {
-                    Rule rule = parseLine(rawLine);
-                    if (rule != null) {
-                        parsed.add(rule);
-                    }
-                }
-            } catch (IOException e) {
-                log.debug("跳过不可读的 ignore 文件 {}: {}", file, e.getMessage());
-            }
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+            appendRulesFromFile(file, parsed);
         }
         return parsed.isEmpty() ? List.of() : List.copyOf(parsed);
+    }
+
+    private static void appendRulesFromFile(Path file, List<Rule> parsed) {
+        try {
+            if (Files.size(file) > MAX_IGNORE_FILE_BYTES) return;
+            String text = EditableText.decode(Files.readAllBytes(file)).text();
+            parseRulesInto(text, parsed);
+        } catch (IOException e) {
+            log.debug("跳过不可读的 ignore 文件 {}: {}", file, e.getMessage());
+        }
+    }
+
+    private static void parseRulesInto(String text, List<Rule> parsed) {
+        for (String rawLine : text.lines().toList()) {
+            Rule rule = parseLine(rawLine);
+            if (rule != null) parsed.add(rule);
+        }
     }
 
     private static Rule parseLine(String rawLine) {
@@ -184,16 +181,19 @@ class SearchToolIgnoreRules {
         boolean ignored = false;
         for (Path dir : ancestors) {
             List<Rule> dirRules = rulesForDir(dir);
-            if (dirRules.isEmpty()) {
-                continue;
-            }
+            if (dirRules.isEmpty()) continue;
             String relative = dir.relativize(target).toString().replace('\\', '/');
-            for (Rule rule : dirRules) {
-                if (rule.matches(relative, basename, directory)) {
-                    ignored = !rule.isNegated();
-                }
-            }
+            ignored = applyDirectoryRules(dirRules, relative, basename, directory, ignored);
         }
         return ignored;
+    }
+
+    private static boolean applyDirectoryRules(List<Rule> dirRules, String relative, String basename,
+                                               boolean directory, boolean ignored) {
+        boolean current = ignored;
+        for (Rule rule : dirRules) {
+            if (rule.matches(relative, basename, directory)) current = !rule.isNegated();
+        }
+        return current;
     }
 }

@@ -97,14 +97,12 @@ public final class HookReadOnlyValidator {
                 escaped = true;
                 continue;
             }
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else if (quote == '"' && (ch == '`' || ch == '$')) {
-                    return true;
-                }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
                 continue;
             }
+            if (quote == '"' && (ch == '`' || ch == '$')) return true;
+            if (quote != 0) continue;
             if (ch == '\'' || ch == '"') {
                 quote = ch;
             } else if (isShellMetacharacter(ch)) {
@@ -140,12 +138,13 @@ public final class HookReadOnlyValidator {
                 escaped = true;
                 continue;
             }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                hasToken = true;
+                continue;
+            }
             if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
+                current.append(ch);
                 hasToken = true;
                 continue;
             }
@@ -155,11 +154,7 @@ public final class HookReadOnlyValidator {
                 continue;
             }
             if (Character.isWhitespace(ch)) {
-                if (hasToken) {
-                    tokens.add(current.toString());
-                    current.setLength(0);
-                    hasToken = false;
-                }
+                hasToken = flushToken(tokens, current, hasToken);
                 continue;
             }
             current.append(ch);
@@ -168,10 +163,15 @@ public final class HookReadOnlyValidator {
         if (escaped || quote != 0) {
             return null;
         }
-        if (hasToken) {
-            tokens.add(current.toString());
-        }
+        flushToken(tokens, current, hasToken);
         return tokens;
+    }
+
+    private static boolean flushToken(List<String> tokens, StringBuilder current, boolean hasToken) {
+        if (!hasToken) return false;
+        tokens.add(current.toString());
+        current.setLength(0);
+        return false;
     }
 
     private static boolean isReadOnlyGit(List<String> tokens) {
@@ -212,18 +212,11 @@ public final class HookReadOnlyValidator {
                 i++;
                 continue;
             }
-            if ("-C".equals(token)) {
-                if (i + 1 >= tokens.size()) {
-                    return -1;
-                }
-                String dir = tokens.get(i + 1);
-                if (dir.isBlank() || dir.startsWith("-")) {
-                    return -1;
-                }
-                i += 2;
-                continue;
-            }
-            return -1;
+            if (!"-C".equals(token)) return -1;
+            if (i + 1 >= tokens.size()) return -1;
+            String dir = tokens.get(i + 1);
+            if (dir.isBlank() || dir.startsWith("-")) return -1;
+            i += 2;
         }
         return -1;
     }
@@ -239,11 +232,9 @@ public final class HookReadOnlyValidator {
                 explicitList = true;
                 continue;
             }
-            if (arg.startsWith("-")) {
-                if (!allowedReadFlags.contains(arg) && !arg.startsWith("--sort=") && !arg.startsWith("--format=")) {
-                    return false;
-                }
-            } else if (!explicitList) {
+            if (!arg.startsWith("-") && !explicitList) return false;
+            if (!arg.startsWith("-")) continue;
+            if (!allowedReadFlags.contains(arg) && !arg.startsWith("--sort=") && !arg.startsWith("--format=")) {
                 return false;
             }
         }

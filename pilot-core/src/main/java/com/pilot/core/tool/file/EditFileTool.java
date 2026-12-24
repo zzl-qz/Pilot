@@ -183,12 +183,9 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
             snapshots.beforeWrite(item.getFile());
         }
         for (StagedFile item : items) {
-            if (!item.isCreate()) {
-                String guardError = checkObserved(item.getFile(), item.getRawPath(), true);
-                if (guardError != null) {
-                    return ToolResult.text(guardError);
-                }
-            }
+            if (item.isCreate()) continue;
+            String guardError = checkObserved(item.getFile(), item.getRawPath(), true);
+            if (guardError != null) return ToolResult.text(guardError);
         }
 
         // 统一原子提交
@@ -213,13 +210,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
             if (item.isCreate()) {
                 reads.observed(item.getFile());
             } else {
-                reads.observedEdit(item.getFile(), item.getApplied().changes());
-                if (oscillationTracker.recordEdit(
-                        item.getFile(), item.getSyntaxDelta().beforeText(), item.getApplied().content())) {
-                    oscillatingPaths.add(item.getDisplayPath());
-                }
-                previewTargets.add(new ExactEditBatch.PreviewTarget(
-                        item.getDisplayPath(), item.getApplied().content(), item.getApplied().postEditRanges()));
+                recordCommittedEdit(item, oscillatingPaths, previewTargets);
             }
             changedPaths.add(item.getDisplayPath());
             summaries.add("- " + item.getSummaryLine());
@@ -233,6 +224,17 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         String finalResult = appendAllDiagnostics(baseResult, targetFiles, deltas, diagBaseline);
         finalResult = appendOscillationWarnings(finalResult, oscillatingPaths);
         return new ToolResult(finalResult, List.copyOf(changedPaths), List.of());
+    }
+
+    private void recordCommittedEdit(StagedFile item, List<String> oscillatingPaths,
+            List<ExactEditBatch.PreviewTarget> previewTargets) {
+        reads.observedEdit(item.getFile(), item.getApplied().changes());
+        if (oscillationTracker.recordEdit(
+                item.getFile(), item.getSyntaxDelta().beforeText(), item.getApplied().content())) {
+            oscillatingPaths.add(item.getDisplayPath());
+        }
+        previewTargets.add(new ExactEditBatch.PreviewTarget(
+                item.getDisplayPath(), item.getApplied().content(), item.getApplied().postEditRanges()));
     }
 
     private String stageFileSpec(EditTransaction transaction, Map<Path, StagedFile> staged, FileSpec spec) {
@@ -331,59 +333,47 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
     private static String formatMatchFailure(String filePrefix, String rawMessage, int fileLineCount) {
         String message = String.valueOf(rawMessage);
         String prefix = filePrefix == null || filePrefix.isBlank() ? "" : "[" + filePrefix + "] ";
-        String hint = "";
-        if (message.contains("匹配") || message.contains("未找到")) {
-            if (fileLineCount > SMALL_FILE_WRITE_HINT_MAX_LINES) {
-                hint = "\n提示：该文件共 " + fileLineCount + " 行，请先用 read_file 查看目标附近精确原文后再重试 edit_file，切勿猜原文。";
-            } else if (fileLineCount >= 0) {
-                hint = "\n提示：同一处 old_string 连续匹配失败时，可先 read_file 核对精确原文，或对小文件改用 write_file 写完整文件。";
-            } else {
-                hint = "\n提示：请先用 read_file 核对精确原文后再重试 edit_file。";
-            }
+        if (!message.contains("匹配") && !message.contains("未找到")) return "ERROR: " + prefix + message;
+        String hint;
+        if (fileLineCount > SMALL_FILE_WRITE_HINT_MAX_LINES) {
+            hint = "\n提示：该文件共 " + fileLineCount + " 行，请先用 read_file 查看目标附近精确原文后再重试 edit_file，切勿猜原文。";
+        } else if (fileLineCount >= 0) {
+            hint = "\n提示：同一处 old_string 连续匹配失败时，可先 read_file 核对精确原文，或对小文件改用 write_file 写完整文件。";
+        } else {
+            hint = "\n提示：请先用 read_file 核对精确原文后再重试 edit_file。";
         }
         return "ERROR: " + prefix + message + hint;
     }
 
     private static int countLines(String text) {
-        if (text == null || text.isEmpty()) {
-            return 0;
-        }
+        if (text == null || text.isEmpty()) return 0;
         int lines = 0;
         int len = text.length();
         for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
-            if (c == '\r') {
+            if (c == '\r' && i + 1 < len && text.charAt(i + 1) == '\n') {
                 lines++;
-                if (i + 1 < len && text.charAt(i + 1) == '\n') {
-                    i++;
-                }
-            } else if (c == '\n') {
+                i++;
+            } else if (c == '\r' || c == '\n') {
                 lines++;
             }
         }
         char last = text.charAt(len - 1);
-        if (last != '\n' && last != '\r') {
-            lines++;
-        }
+        if (last != '\n' && last != '\r') lines++;
         return lines;
     }
 
     private static String formatCommitFailure(Throwable failure) {
-        StringBuilder message = new StringBuilder();
-        message.append(failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
+        String base = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
         Throwable[] suppressed = failure.getSuppressed();
-        if (suppressed != null && suppressed.length > 0) {
-            message.append("（回滚异常: ");
-            for (int i = 0; i < suppressed.length; i++) {
-                if (i > 0) {
-                    message.append("; ");
-                }
-                Throwable err = suppressed[i];
-                message.append(err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage());
-            }
-            message.append('）');
+        if (suppressed == null || suppressed.length == 0) return base;
+        StringBuilder message = new StringBuilder(base).append("（回滚异常: ");
+        for (int i = 0; i < suppressed.length; i++) {
+            if (i > 0) message.append("; ");
+            Throwable err = suppressed[i];
+            message.append(err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage());
         }
-        return message.toString();
+        return message.append('）').toString();
     }
 
     @Override

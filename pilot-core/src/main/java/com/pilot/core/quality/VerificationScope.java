@@ -133,20 +133,20 @@ final class VerificationScope {
     }
 
     private static int consumeEnv(List<String> tokens, Map<String, String> env) {
-        int idx = 0;
-        String firstLower = ShellCommandSupport.bare(tokens.getFirst().toLowerCase(Locale.ROOT));
-        if (ShellCommandSupport.isEnvWrapper(firstLower)) {
-            if (tokens.size() < 2 || tokens.get(1).startsWith("-")) {
-                return -1;
-            }
-            idx = 1;
-        }
+        int idx = skipEnvWrapper(tokens);
+        if (idx < 0) return -1;
         while (idx < tokens.size() && ShellCommandSupport.isEnvAssignment(tokens.get(idx))) {
             String item = tokens.get(idx++);
             int eq = item.indexOf('=');
             env.put(item.substring(0, eq), item.substring(eq + 1));
         }
         return idx;
+    }
+
+    private static int skipEnvWrapper(List<String> tokens) {
+        String firstLower = ShellCommandSupport.bare(tokens.getFirst().toLowerCase(Locale.ROOT));
+        if (!ShellCommandSupport.isEnvWrapper(firstLower)) return 0;
+        return tokens.size() < 2 || tokens.get(1).startsWith("-") ? -1 : 1;
     }
 
     private static boolean isMaven(String exec) {
@@ -242,14 +242,10 @@ final class VerificationScope {
             b.extraOptions.add(normalized);
             return i;
         }
-        if (!"clean".equals(lower)) {
-            int rank = mavenGoalRank(lower);
-            if (rank > 0) {
-                b.rank = Math.max(b.rank, rank);
-            } else {
-                b.customGoals.add(lower);
-            }
-        }
+        if ("clean".equals(lower)) return i;
+        int rank = mavenGoalRank(lower);
+        if (rank > 0) b.rank = Math.max(b.rank, rank);
+        else b.customGoals.add(lower);
         return i;
     }
 

@@ -86,14 +86,16 @@ final class MavenReactorGraphLoader {
             return;
         }
         for (String block : extractTagBlocks(pom, "modules")) {
-            for (String rawMod : extractTagTexts(block, "module")) {
-                String joined = normalizePath(prefix.isEmpty() ? rawMod : prefix + "/" + rawMod);
-                if (joined.isEmpty() || joined.startsWith("..") || out.size() >= MAX_REACTOR_MODULES) {
-                    continue;
-                }
-                if (Files.isRegularFile(root.resolve(joined).resolve("pom.xml")) && out.add(joined)) {
-                    discoverModules(root, joined, depth + 1, out);
-                }
+            discoverModulesInBlock(root, prefix, depth, block, out);
+        }
+    }
+
+    private static void discoverModulesInBlock(Path root, String prefix, int depth, String block, Set<String> out) {
+        for (String rawMod : extractTagTexts(block, "module")) {
+            String joined = normalizePath(prefix.isEmpty() ? rawMod : prefix + "/" + rawMod);
+            if (joined.isEmpty() || joined.startsWith("..") || out.size() >= MAX_REACTOR_MODULES) continue;
+            if (Files.isRegularFile(root.resolve(joined).resolve("pom.xml")) && out.add(joined)) {
+                discoverModules(root, joined, depth + 1, out);
             }
         }
     }
@@ -102,23 +104,20 @@ final class MavenReactorGraphLoader {
         Set<String> deps = new LinkedHashSet<>();
         String withoutMgmt = stripTagBlocks(stripTagBlocks(pom, "dependencyManagement"), "build");
         for (String block : extractTagBlocks(withoutMgmt, "dependencies")) {
-            String clean = stripTagBlocks(block, "exclusions");
-            for (String artifact : extractTagTexts(clean, "artifactId")) {
-                String depModule = artifactToModule.get(artifact);
-                if (depModule != null && !selfModule.equals(depModule)) {
-                    deps.add(depModule);
-                }
-            }
+            collectReactorDepArtifacts(selfModule, stripTagBlocks(block, "exclusions"), artifactToModule, deps);
         }
         for (String parent : extractTagBlocks(pom, "parent")) {
-            for (String artifact : extractTagTexts(parent, "artifactId")) {
-                String depModule = artifactToModule.get(artifact);
-                if (depModule != null && !selfModule.equals(depModule)) {
-                    deps.add(depModule);
-                }
-            }
+            collectReactorDepArtifacts(selfModule, parent, artifactToModule, deps);
         }
         return deps;
+    }
+
+    private static void collectReactorDepArtifacts(String selfModule, String xmlFragment,
+                                                   Map<String, String> artifactToModule, Set<String> deps) {
+        for (String artifact : extractTagTexts(xmlFragment, "artifactId")) {
+            String depModule = artifactToModule.get(artifact);
+            if (depModule != null && !selfModule.equals(depModule)) deps.add(depModule);
+        }
     }
 
     private static String extractProjectArtifactId(String pom) {

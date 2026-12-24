@@ -133,12 +133,9 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
                 && tryNativeGlobFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits, nativeTruncated);
         boolean usedAccelerated = usedNative || (allowAcceleratedSearch
                 && tryRipgrepFiles(base, normalized, compiled, includeIgnored, ignoreRules, sensitiveGuard, hits));
-        if (!usedAccelerated) {
-            String walkError = walkWithJava(base, compiled, skippedDirs, ignoreRules, sensitiveGuard, hits, visited);
-            if (walkError != null) {
-                return walkError;
-            }
-        }
+        String walkError = usedAccelerated ? null
+                : walkWithJava(base, compiled, skippedDirs, ignoreRules, sensitiveGuard, hits, visited);
+        if (walkError != null) return walkError;
 
         return formatResult(pattern, rawPath, normalized, includeIgnored, limit, hits, visited[0], nativeTruncated[0]);
     }
@@ -169,11 +166,10 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
                         return FileVisitResult.CONTINUE;
                     }
                     String relative = base.relativize(file).toString().replace('\\', '/');
-                    if (compiled.matcher(relative).matches() && paths.allows(file)) {
-                        String display = paths.display(file);
-                        if (!sensitiveGuard.checkFile(display, file).blocked()) {
-                            hits.add(new Hit(display, attributes.lastModifiedTime().toMillis()));
-                        }
+                    if (!compiled.matcher(relative).matches() || !paths.allows(file)) return FileVisitResult.CONTINUE;
+                    String display = paths.display(file);
+                    if (!sensitiveGuard.checkFile(display, file).blocked()) {
+                        hits.add(new Hit(display, attributes.lastModifiedTime().toMillis()));
                     }
                     return FileVisitResult.CONTINUE;
                 }

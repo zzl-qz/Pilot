@@ -62,14 +62,10 @@ final class ApplyPatchHunkLocator {
         }
 
         // 5. 全部档位失配：汇总前置顺序提示、@@ 锚点窗口与最接近片段供调用方一轮修正
-        String orderHint = "";
-        int earlier = -1;
-        if (from > 0) {
-            earlier = findEarlierMatch(lines, wanted, from);
-            if (earlier >= 0) {
-                orderHint = "\n注意：匹配内容实际出现在第 " + (earlier + 1) + " 行，位于当前 @@ 或上一 hunk 起点之前，请检查 hunk 顺序或 @@ 头。";
-            }
-        }
+        int earlier = from > 0 ? findEarlierMatch(lines, wanted, from) : -1;
+        String orderHint = earlier >= 0
+                ? "\n注意：匹配内容实际出现在第 " + (earlier + 1) + " 行，位于当前 @@ 或上一 hunk 起点之前，请检查 hunk 顺序或 @@ 头。"
+                : "";
         Integer hintLine = scope.getPreferredLine() > 0 ? Integer.valueOf(scope.getPreferredLine())
                 : earlier >= 0 ? Integer.valueOf(earlier + 1) : null;
         String anchorWindow = ApplyPatchHeaderScope.formatAnchorWindow(lines, hunk, scope);
@@ -99,18 +95,16 @@ final class ApplyPatchHunkLocator {
             strippedWanted[i] = wanted.get(i).stripTrailing();
         }
         for (int at = 0; at <= maxStart; at++) {
-            boolean ok = true;
-            for (int j = 0; j < wantedSize; j++) {
-                if (!lines.get(at + j).stripTrailing().equals(strippedWanted[j])) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok) {
-                return at;
-            }
+            if (matchesStrippedAt(lines, strippedWanted, at)) return at;
         }
         return -1;
+    }
+
+    private static boolean matchesStrippedAt(List<String> lines, String[] strippedWanted, int at) {
+        for (int j = 0; j < strippedWanted.length; j++) {
+            if (!lines.get(at + j).stripTrailing().equals(strippedWanted[j])) return false;
+        }
+        return true;
     }
 
     /**

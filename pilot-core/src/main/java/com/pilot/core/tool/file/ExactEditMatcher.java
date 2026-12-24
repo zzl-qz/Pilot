@@ -60,35 +60,25 @@ final class ExactEditMatcher {
             return List.of();
         }
         String[] needleLines = core.split("\n", -1);
-        if (needleLines.length <= spans.size()) {
-            List<Match> trailing =
-                    locateByTrailingWhitespace(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
-            if (!trailing.isEmpty()) {
-                return trailing;
-            }
-            List<Match> relative =
-                    locateByRelativeIndent(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
-            if (!relative.isEmpty()) {
-                return relative;
-            }
-            List<Match> trimmed =
-                    locateByTrimmedLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
-            if (!trimmed.isEmpty()) {
-                return trimmed;
-            }
-            List<Match> unicode = locateByUnicodePunctuation(spans, needleLines, endsWithNewline, replacement, edit,
-                    editIndex, displayPath);
-            if (!unicode.isEmpty()) {
-                return unicode;
-            }
-            List<Match> nonBlank =
-                    locateByNonBlankLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
-            if (!nonBlank.isEmpty()) {
-                return nonBlank;
-            }
-        }
-        return locateByCollapsedWhitespaceAndUnicode(new CollapsedQuery(normalized, spans, search, needleLines,
-                endsWithNewline, replacement, edit, editIndex, displayPath));
+        CollapsedQuery collapsedQuery = new CollapsedQuery(normalized, spans, search, needleLines,
+                endsWithNewline, replacement, edit, editIndex, displayPath);
+        if (needleLines.length > spans.size()) return locateByCollapsedWhitespaceAndUnicode(collapsedQuery);
+        List<Match> trailing =
+                locateByTrailingWhitespace(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
+        if (!trailing.isEmpty()) return trailing;
+        List<Match> relative =
+                locateByRelativeIndent(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
+        if (!relative.isEmpty()) return relative;
+        List<Match> trimmed =
+                locateByTrimmedLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
+        if (!trimmed.isEmpty()) return trimmed;
+        List<Match> unicode = locateByUnicodePunctuation(spans, needleLines, endsWithNewline, replacement, edit,
+                editIndex, displayPath);
+        if (!unicode.isEmpty()) return unicode;
+        List<Match> nonBlank =
+                locateByNonBlankLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
+        if (!nonBlank.isEmpty()) return nonBlank;
+        return locateByCollapsedWhitespaceAndUnicode(collapsedQuery);
     }
 
     static boolean matchesNonBlankSeq(List<String> fileNonBlank, int start, List<String> needleNonBlank) {
@@ -200,15 +190,12 @@ final class ExactEditMatcher {
         String searchIndent = ExactEditTextSupport.firstNonBlankIndent(needleLines);
         List<Match> candidates = new ArrayList<>();
         for (int i = 0; i <= spans.size() - windowSize; i++) {
-            if (endsWithNewline && !spans.get(i + windowSize - 1).isHasNewline()) {
-                continue;
-            }
-            if (matchesPreNormalized(normSpans, i, normNeedle)) {
-                String aligned = indentSensitive ? replacement
-                        : ExactEditTextSupport.reindentReplacement(replacement, searchIndent,
-                                ExactEditTextSupport.firstNonBlankIndent(spans, i, windowSize));
-                candidates.add(tolerantSpanMatch(spans, i, windowSize, endsWithNewline, aligned));
-            }
+            if (endsWithNewline && !spans.get(i + windowSize - 1).isHasNewline()) continue;
+            if (!matchesPreNormalized(normSpans, i, normNeedle)) continue;
+            String aligned = indentSensitive ? replacement
+                    : ExactEditTextSupport.reindentReplacement(replacement, searchIndent,
+                            ExactEditTextSupport.firstNonBlankIndent(spans, i, windowSize));
+            candidates.add(tolerantSpanMatch(spans, i, windowSize, endsWithNewline, aligned));
         }
         return ExactEditDisambiguator.resolveCandidates(candidates, edit, new MatchContext(
                 ExactEditTextSupport.spanTexts(spans), editIndex, windowSize, "归一化 Unicode 标点与空白后", edit));
@@ -301,13 +288,10 @@ final class ExactEditMatcher {
             int rawStart = source.getStartOffsets()[cursor];
             int rawEnd = source.getEndOffsets()[cursor + needleLen - 1];
             Match candidate = buildCollapsedMatch(query, rawStart, rawEnd, indentSensitive);
-            if (candidate != null) {
-                candidates.add(candidate);
-                if (candidates.size() > ExactEditFormatter.MAX_AMBIGUOUS_HITS) {
-                    break;
-                }
-            }
             cursor = haystack.indexOf(needle, cursor + needleLen);
+            if (candidate == null) continue;
+            candidates.add(candidate);
+            if (candidates.size() > ExactEditFormatter.MAX_AMBIGUOUS_HITS) break;
         }
         return candidates;
     }

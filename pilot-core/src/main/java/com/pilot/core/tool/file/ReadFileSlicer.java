@@ -103,11 +103,7 @@ final class ReadFileSlicer {
                     return new LineChunk(text.toString(), truncated);
                 }
                 if (ch == '\r') {
-                    reader.mark(1);
-                    int next = reader.read();
-                    if (next != '\n' && next >= 0) {
-                        reader.reset();
-                    }
+                    consumeOptionalLf();
                     return new LineChunk(text.toString(), truncated);
                 }
                 if (text.length() < MAX_LINE_CHARS) {
@@ -116,6 +112,45 @@ final class ReadFileSlicer {
                     truncated = true;
                 }
             }
+        }
+
+        private void consumeOptionalLf() throws IOException {
+            reader.mark(1);
+            int next = reader.read();
+            if (next != '\n' && next >= 0) reader.reset();
+        }
+    }
+
+    /**
+     * 按行数与字符预算累积文本窗口的有界缓冲
+     */
+    private static class WindowBuffer {
+
+        private final List<String> lines = new ArrayList<>(); // 已采集的行文本
+        private final int lineCount; // 目标采集行数上限
+        private final int lineOverhead; // 单行格式开销字符数
+        private int chars; // 已累计字符数
+        private boolean charCapped; // 是否触发字符预算截断
+
+        private WindowBuffer(int lineCount, int lineOverhead) {
+            this.lineCount = lineCount;
+            this.lineOverhead = lineOverhead;
+        }
+
+        private boolean isFull() {
+            return lines.size() >= lineCount || charCapped;
+        }
+
+        private void tryAppend(int lineNumber, LineChunk chunk) {
+            if (isFull()) return;
+            String line = lineNumber == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
+            int cost = line.length() + lineOverhead;
+            if (!lines.isEmpty() && chars + cost > ReadFileTool.MAX_SLICE_CHARS) {
+                charCapped = true;
+                return;
+            }
+            lines.add(line);
+            chars += cost;
         }
     }
 
@@ -133,16 +168,23 @@ final class ReadFileSlicer {
         try {
             return readSliceWithCharset(file, detected, startLine, lineCount, showAnchors);
         } catch (CharacterCodingException initialFailure) {
-            CharacterCodingException lastFailure = initialFailure;
-            for (Charset fallback : EditableText.fallbackCharsets(detected)) {
-                try {
-                    return readSliceWithCharset(file, fallback, startLine, lineCount, showAnchors);
-                } catch (CharacterCodingException nextFailure) {
-                    lastFailure = nextFailure;
-                }
-            }
-            throw lastFailure;
+            return readSliceWithFallbacks(file, detected, initialFailure, startLine, lineCount, showAnchors);
         }
+    }
+
+    private static ReadResult readSliceWithFallbacks(Path file, Charset detected,
+                                                     CharacterCodingException initialFailure,
+                                                     int startLine, int lineCount, boolean showAnchors)
+            throws IOException {
+        CharacterCodingException lastFailure = initialFailure;
+        for (Charset fallback : EditableText.fallbackCharsets(detected)) {
+            try {
+                return readSliceWithCharset(file, fallback, startLine, lineCount, showAnchors);
+            } catch (CharacterCodingException nextFailure) {
+                lastFailure = nextFailure;
+            }
+        }
+        throw lastFailure;
     }
 
     private static ReadResult readSliceWithCharset(Path file, Charset charset, int startLine, int lineCount,
@@ -199,106 +241,83 @@ final class ReadFileSlicer {
 
     private static Slice scanTailSlice(Path file, Charset charset, int tailKeep, int lineCount, int lineOverhead)
             throws IOException {
+        ArrayDeque<String> ring = new ArrayDeque<>(Math.min(tailKeep, 256));
+        int seen;
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
-            LineScanner scanner = new LineScanner(reader);
-            ArrayDeque<String> ring = new ArrayDeque<>(Math.min(tailKeep, 256));
-            int seen = 0;
-            while (true) {
-                LineChunk chunk = scanner.readLine();
-                if (chunk == null) {
-                    break;
-                }
-                seen++;
-                String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
-                if (ring.size() == tailKeep) {
-                    ring.removeFirst();
-                }
-                ring.addLast(line);
-            }
-
-            int take = Math.min(lineCount, ring.size());
-            List<String> window = new ArrayList<>(take);
-            int chars = 0;
-            boolean charCapped = false;
-            for (String line : ring) {
-                if (window.size() >= take) {
-                    break;
-                }
-                int cost = line.length() + lineOverhead;
-                if (!window.isEmpty() && chars + cost > ReadFileTool.MAX_SLICE_CHARS) {
-                    charCapped = true;
-                    break;
-                }
-                window.add(line);
-                chars += cost;
-            }
-            return new Slice(window, seen, charCapped);
+            seen = readTailRing(reader, tailKeep, ring);
         }
+
+        int take = Math.min(lineCount, ring.size());
+        List<String> window = new ArrayList<>(take);
+        int chars = 0;
+        boolean charCapped = false;
+        for (String line : ring) {
+            if (window.size() >= take) break;
+            int cost = line.length() + lineOverhead;
+            if (!window.isEmpty() && chars + cost > ReadFileTool.MAX_SLICE_CHARS) {
+                charCapped = true;
+                break;
+            }
+            window.add(line);
+            chars += cost;
+        }
+        return new Slice(window, seen, charCapped);
+    }
+
+    private static int readTailRing(BufferedReader reader, int tailKeep, ArrayDeque<String> ring) throws IOException {
+        LineScanner scanner = new LineScanner(reader);
+        int seen = 0;
+        for (LineChunk chunk = scanner.readLine(); chunk != null; chunk = scanner.readLine()) {
+            seen++;
+            String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
+            if (ring.size() == tailKeep) ring.removeFirst();
+            ring.addLast(line);
+        }
+        return seen;
     }
 
     private static Slice scanSlice(Path file, Charset charset, int startLine, int lineCount, int lineOverhead)
             throws IOException {
         long fileSize = Files.size(file);
-        List<String> window = new ArrayList<>();
-        int seen = 0;
-        int chars = 0;
-        boolean charCapped = false;
-        boolean fastCountRemaining = false;
-
+        WindowBuffer buffer = new WindowBuffer(lineCount, lineOverhead);
+        int seen;
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
-            LineScanner scanner = new LineScanner(reader);
-            while (true) {
-                LineChunk chunk = scanner.readLine();
-                if (chunk == null) {
-                    break;
-                }
-                seen++;
-                if (seen >= startLine && window.size() < lineCount && !charCapped) {
-                    String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
-                    int cost = line.length() + lineOverhead;
-                    if (!window.isEmpty() && chars + cost > ReadFileTool.MAX_SLICE_CHARS) {
-                        charCapped = true;
-                    } else {
-                        window.add(line);
-                        chars += cost;
-                    }
-                }
-                if ((window.size() >= lineCount || charCapped) && fileSize > LARGE_FILE_FAST_COUNT_BYTES) {
-                    fastCountRemaining = true;
-                    break;
-                }
-            }
+            seen = scanForwardWindow(reader, startLine, fileSize > LARGE_FILE_FAST_COUNT_BYTES, buffer);
         }
-        int total = fastCountRemaining ? EditableText.countLinesFast(file, charset) : seen;
-        return new Slice(window, total, charCapped);
+        int total = seen < 0 ? EditableText.countLinesFast(file, charset) : seen;
+        return new Slice(buffer.lines, total, buffer.charCapped);
+    }
+
+    private static int scanForwardWindow(BufferedReader reader, int startLine, boolean allowFastCount,
+                                         WindowBuffer buffer) throws IOException {
+        LineScanner scanner = new LineScanner(reader);
+        int seen = 0;
+        for (LineChunk chunk = scanner.readLine(); chunk != null; chunk = scanner.readLine()) {
+            seen++;
+            if (seen >= startLine) buffer.tryAppend(seen, chunk);
+            if (buffer.isFull() && allowFastCount) return -1;
+        }
+        return seen;
     }
 
     private static Slice collect(Path file, Charset charset, int startLine, int lineCount, int total, int lineOverhead)
             throws IOException {
+        WindowBuffer buffer = new WindowBuffer(lineCount, lineOverhead);
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
-            LineScanner scanner = new LineScanner(reader);
-            List<String> window = new ArrayList<>();
-            int seen = 0;
-            int chars = 0;
-            boolean charCapped = false;
-            while (window.size() < lineCount) {
-                LineChunk chunk = scanner.readLine();
-                if (chunk == null) {
-                    break;
-                }
-                seen++;
-                if (seen >= startLine) {
-                    String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
-                    int cost = line.length() + lineOverhead;
-                    if (!window.isEmpty() && chars + cost > ReadFileTool.MAX_SLICE_CHARS) {
-                        charCapped = true;
-                        break;
-                    }
-                    window.add(line);
-                    chars += cost;
-                }
-            }
-            return new Slice(window, total, charCapped);
+            collectWindow(reader, startLine, buffer);
+        }
+        return new Slice(buffer.lines, total, buffer.charCapped);
+    }
+
+    private static void collectWindow(BufferedReader reader, int startLine, WindowBuffer buffer) throws IOException {
+        LineScanner scanner = new LineScanner(reader);
+        int seen = 0;
+        while (!buffer.isFull()) {
+            LineChunk chunk = scanner.readLine();
+            if (chunk == null) break;
+            seen++;
+            if (seen < startLine) continue;
+            buffer.tryAppend(seen, chunk);
         }
     }
 

@@ -30,16 +30,11 @@ public final class DocumentIntake {
                 ToolResult result = MediaFileReader.readPdf(file, file.getFileName().toString(), null);
                 return new Extract(result.text(), result.images());
             }
-            if (MediaFileReader.isOfficeText(file)) {
-                ToolResult result = MediaFileReader.readOfficeText(file, file.getFileName().toString());
-                if (result.text().startsWith("ERROR:")) {
-                    return null;
-                }
-                return new Extract(result.text(), List.of());
-            }
+            if (!MediaFileReader.isOfficeText(file)) return null;
+            ToolResult result = MediaFileReader.readOfficeText(file, file.getFileName().toString());
+            return result.text().startsWith("ERROR:") ? null : new Extract(result.text(), List.of());
         } catch (IOException | RuntimeException ignored) {
             return null;
         }
-        return null;
     }
 }

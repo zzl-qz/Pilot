@@ -249,21 +249,26 @@ class WorkflowPhaseController {
     }
 
     private String transitionToCodingPhase(RequestCategory nextCategory, WorkflowPlanFlow planFlow) {
-        if (phase == Phase.CLASSIFYING && nextCategory == RequestCategory.SIMPLE_EDIT) {
-            if (singleEditAllowed.getAsBoolean()) {
-                singleEditTarget = WorkflowToolRules.singleEditTarget(workspace, goal);
-                if (singleEditTarget != null) {
-                    phase = Phase.SCOPED_EDIT;
-                    return WorkflowToolRules.scopedEditMessage();
-                }
-            }
-            if (fastTrackSimpleEdit.getAsBoolean() && !WorkflowToolRules.requiresPlanReview(goal)) {
-                this.phase = Phase.IMPLEMENTING;
-                planFlow.persistState(this);
-                return WorkflowToolRules.fastTrackMessage(this.categoryReason);
-            }
+        if (phase != Phase.CLASSIFYING || nextCategory != RequestCategory.SIMPLE_EDIT) {
+            this.phase = Phase.PLANNING;
+            return WorkflowToolRules.planningClassificationMessage(nextCategory, this.categoryReason);
+        }
+        String scopedMessage = tryEnterScopedEdit();
+        if (scopedMessage != null) return scopedMessage;
+        if (fastTrackSimpleEdit.getAsBoolean() && !WorkflowToolRules.requiresPlanReview(goal)) {
+            this.phase = Phase.IMPLEMENTING;
+            planFlow.persistState(this);
+            return WorkflowToolRules.fastTrackMessage(this.categoryReason);
         }
         this.phase = Phase.PLANNING;
         return WorkflowToolRules.planningClassificationMessage(nextCategory, this.categoryReason);
+    }
+
+    private String tryEnterScopedEdit() {
+        if (!singleEditAllowed.getAsBoolean()) return null;
+        singleEditTarget = WorkflowToolRules.singleEditTarget(workspace, goal);
+        if (singleEditTarget == null) return null;
+        phase = Phase.SCOPED_EDIT;
+        return WorkflowToolRules.scopedEditMessage();
     }
 }

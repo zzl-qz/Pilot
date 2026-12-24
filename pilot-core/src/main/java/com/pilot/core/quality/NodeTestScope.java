@@ -60,14 +60,14 @@ final class NodeTestScope {
         if (JS_TEST_TOOLS.contains(exec)) {
             return parseJsRunnerScope("", exec, args);
         }
-        if (NODE_RUNNERS.contains(exec)) {
-            if (args.isEmpty()) {
-                return null;
-            }
-            String tool = ShellCommandSupport.bare(args.getFirst().toLowerCase(Locale.ROOT));
-            return JS_TEST_TOOLS.contains(tool) ? parseJsRunnerScope("", tool, args.subList(1, args.size())) : null;
-        }
+        if (NODE_RUNNERS.contains(exec)) return parseNodeRunnerScope(args);
         return NODE_PKG_MANAGERS.contains(exec) && !args.isEmpty() ? parsePackageManagerNodeScope(args) : null;
+    }
+
+    private static NodeScope parseNodeRunnerScope(List<String> args) {
+        if (args.isEmpty()) return null;
+        String tool = ShellCommandSupport.bare(args.getFirst().toLowerCase(Locale.ROOT));
+        return JS_TEST_TOOLS.contains(tool) ? parseJsRunnerScope("", tool, args.subList(1, args.size())) : null;
     }
 
     private static NodeScope parsePackageManagerNodeScope(List<String> args) {
@@ -133,15 +133,10 @@ final class NodeTestScope {
         String nameFilter = "";
         for (int i = 0; i < args.size(); i++) {
             String tok = args.get(i);
-            if ("--test".equals(tok) || "--".equals(tok)) {
-                continue;
-            }
-            if ("--test-name-pattern".equals(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                nameFilter = args.get(++i).strip();
-            } else if (tok.startsWith("--test-name-pattern=")) {
+            if ("--test".equals(tok) || "--".equals(tok)) continue;
+            if ("--test-name-pattern".equals(tok) && i + 1 >= args.size()) return null;
+            if ("--test-name-pattern".equals(tok)) nameFilter = args.get(++i).strip();
+            else if (tok.startsWith("--test-name-pattern=")) {
                 nameFilter = tok.substring("--test-name-pattern=".length()).strip();
             } else if (!tok.startsWith("-")) {
                 targets.add(VerificationScope.normalizeRelPath(tok));
@@ -156,25 +151,18 @@ final class NodeTestScope {
         for (int i = 0; i < args.size(); i++) {
             String tok = args.get(i);
             String lower = tok.toLowerCase(Locale.ROOT);
-            if ("--".equals(tok) || JS_NOISE.contains(lower)) {
-                continue;
-            }
-            if (JS_WATCH_OR_LIST.contains(lower) || ("vitest".equals(runner) && "list".equals(lower))) {
-                return null;
-            }
-            if ("-t".equals(tok) || "--testNamePattern".equals(tok) || "--grep".equals(tok) || "-g".equals(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                nameFilter = args.get(++i).strip();
-            } else if (tok.startsWith("--testNamePattern=") || tok.startsWith("--grep=")) {
+            if ("--".equals(tok) || JS_NOISE.contains(lower)) continue;
+            if (JS_WATCH_OR_LIST.contains(lower) || ("vitest".equals(runner) && "list".equals(lower))) return null;
+            boolean isNameFlag = "-t".equals(tok) || "--testNamePattern".equals(tok)
+                    || "--grep".equals(tok) || "-g".equals(tok);
+            if (isNameFlag && i + 1 >= args.size()) return null;
+            if (isNameFlag) nameFilter = args.get(++i).strip();
+            else if (tok.startsWith("--testNamePattern=") || tok.startsWith("--grep=")) {
                 nameFilter = tok.substring(tok.indexOf('=') + 1).strip();
+            } else if ("--testPathPattern".equals(tok) && i + 1 < args.size()) {
+                targets.add(args.get(++i).strip());
             } else if (JS_RUNNER_VALUE_FLAGS.contains(tok) && i + 1 < args.size()) {
-                if ("--testPathPattern".equals(tok)) {
-                    targets.add(args.get(++i).strip());
-                } else {
-                    i++;
-                }
+                i++;
             } else if (!tok.startsWith("-")) {
                 targets.add(VerificationScope.normalizeRelPath(tok));
             }

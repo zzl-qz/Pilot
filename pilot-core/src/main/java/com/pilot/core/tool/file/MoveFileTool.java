@@ -67,27 +67,9 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         }
 
         // 检查目标是否存在，并识别 Windows/macOS 同目录仅大小写变更的重命名
-        boolean caseOnlyRename = false;
-        if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
-            try {
-                caseOnlyRename = !Files.isSymbolicLink(dest)
-                        && Objects.equals(source.getParent(), dest.getParent())
-                        && source.getFileName() != null
-                        && dest.getFileName() != null
-                        && source.getFileName().toString().equalsIgnoreCase(dest.getFileName().toString())
-                        && Files.isSameFile(source, dest);
-            } catch (IOException failure) {
-                return ToolResult.text("ERROR: 移动失败: " + failure.getMessage());
-            }
-            if (!caseOnlyRename) {
-                if (!overwrite) {
-                    return ToolResult.text("ERROR: 目标文件已存在（如需覆盖请显式传 overwrite=true）: " + rawDest);
-                }
-                if (Files.isSymbolicLink(dest) || !Files.isRegularFile(dest, LinkOption.NOFOLLOW_LINKS)) {
-                    return ToolResult.text("ERROR: 目标不是普通文件，无法覆盖: " + rawDest);
-                }
-            }
-        }
+        DestinationCheck destCheck = inspectDestination(source, dest, rawDest, overwrite);
+        if (destCheck.error != null) return ToolResult.text(destCheck.error);
+        boolean caseOnlyRename = destCheck.caseOnlyRename;
         if (dest.getParent() == null) {
             return ToolResult.text("ERROR: 非法目标路径: " + rawDest);
         }
@@ -182,18 +164,53 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         return written;
     }
 
+    private static DestinationCheck inspectDestination(Path source, Path dest, String rawDest, boolean overwrite) {
+        if (!Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) return new DestinationCheck(false, null);
+        boolean caseOnly;
+        try {
+            caseOnly = !Files.isSymbolicLink(dest)
+                    && Objects.equals(source.getParent(), dest.getParent())
+                    && source.getFileName() != null
+                    && dest.getFileName() != null
+                    && source.getFileName().toString().equalsIgnoreCase(dest.getFileName().toString())
+                    && Files.isSameFile(source, dest);
+        } catch (IOException failure) {
+            return new DestinationCheck(false, "ERROR: 移动失败: " + failure.getMessage());
+        }
+        if (caseOnly) return new DestinationCheck(true, null);
+        if (!overwrite) {
+            return new DestinationCheck(false, "ERROR: 目标文件已存在（如需覆盖请显式传 overwrite=true）: " + rawDest);
+        }
+        if (Files.isSymbolicLink(dest) || !Files.isRegularFile(dest, LinkOption.NOFOLLOW_LINKS)) {
+            return new DestinationCheck(false, "ERROR: 目标不是普通文件，无法覆盖: " + rawDest);
+        }
+        return new DestinationCheck(false, null);
+    }
+
     private static boolean isLikelyBinary(Path file) {
         try (InputStream in = Files.newInputStream(file)) {
             byte[] buf = new byte[4096];
-            int n = in.read(buf);
-            for (int i = 0; i < n; i++) {
-                if (buf[i] == 0) {
-                    return true;
-                }
-            }
-            return false;
+            return containsZeroByte(buf, in.read(buf));
         } catch (IOException ignored) {
             return false;
+        }
+    }
+
+    private static boolean containsZeroByte(byte[] buf, int count) {
+        for (int i = 0; i < count; i++) {
+            if (buf[i] == 0) return true;
+        }
+        return false;
+    }
+
+    private static class DestinationCheck {
+
+        private final boolean caseOnlyRename; // 是否为大小写不敏感文件系统上的同文件改名
+        private final String error; // 校验失败错误提示（通过时为 null）
+
+        private DestinationCheck(boolean caseOnlyRename, String error) {
+            this.caseOnlyRename = caseOnlyRename;
+            this.error = error;
         }
     }
 }

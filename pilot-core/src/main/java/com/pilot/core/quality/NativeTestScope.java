@@ -55,16 +55,14 @@ final class NativeTestScope {
     private static List<String> unwrapPytestArgs(ParsedCommand cmd) {
         String exec = cmd.getExecutable();
         List<String> args = cmd.getArgs();
-        if (PYTHON_ENV_RUNNERS.contains(exec)) {
-            if (args.size() < 2 || !"run".equals(args.getFirst())) {
-                return null;
-            }
-            exec = ShellCommandSupport.bare(args.get(1).toLowerCase(Locale.ROOT));
-            args = args.subList(2, args.size());
-        }
-        if ("pytest".equals(exec)) {
-            return args;
-        }
+        if (!PYTHON_ENV_RUNNERS.contains(exec)) return extractPytestArgs(exec, args);
+        if (args.size() < 2 || !"run".equals(args.getFirst())) return null;
+        return extractPytestArgs(ShellCommandSupport.bare(args.get(1).toLowerCase(Locale.ROOT)),
+                args.subList(2, args.size()));
+    }
+
+    private static List<String> extractPytestArgs(String exec, List<String> args) {
+        if ("pytest".equals(exec)) return args;
         if (PYTHON_EXECUTABLES.contains(exec) && args.size() >= 2
                 && "-m".equals(args.getFirst()) && "pytest".equals(args.get(1))) {
             return args.subList(2, args.size());
@@ -98,40 +96,24 @@ final class NativeTestScope {
         String mExpr = "";
         for (int i = 0; i < args.size(); i++) {
             String tok = args.get(i);
-            if ("--collect-only".equals(tok) || "--co".equals(tok)) {
+            if ("--collect-only".equals(tok) || "--co".equals(tok)) return null;
+            if (isPytestNoise(tok)) continue;
+            if (("-k".equals(tok) || "-m".equals(tok) || PYTEST_VALUE_FLAGS.contains(tok)) && i + 1 >= args.size()) {
                 return null;
             }
-            if (isPytestNoise(tok)) {
-                continue;
-            }
-            if ("-k".equals(tok) || "-m".equals(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                if ("-k".equals(tok)) {
-                    kExpr = args.get(++i).strip();
-                } else {
-                    mExpr = args.get(++i).strip();
-                }
-            } else if (tok.startsWith("-k=")) {
-                kExpr = tok.substring(3).strip();
-            } else if (tok.startsWith("-m=")) {
-                mExpr = tok.substring(3).strip();
-            } else if (PYTEST_VALUE_FLAGS.contains(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                String value = args.get(++i);
-                if (!PYTEST_NOISE_VALUE_FLAGS.contains(tok)) {
-                    extra.add(tok + "=" + value);
-                }
-            } else if (tok.startsWith("-")) {
-                extra.add(tok);
-            } else {
-                targets.add(normalizePytestTarget(tok));
-            }
+            if ("-k".equals(tok)) kExpr = args.get(++i).strip();
+            else if ("-m".equals(tok)) mExpr = args.get(++i).strip();
+            else if (tok.startsWith("-k=")) kExpr = tok.substring(3).strip();
+            else if (tok.startsWith("-m=")) mExpr = tok.substring(3).strip();
+            else if (PYTEST_VALUE_FLAGS.contains(tok)) recordPytestValueFlag(tok, args.get(++i), extra);
+            else if (tok.startsWith("-")) extra.add(tok);
+            else targets.add(normalizePytestTarget(tok));
         }
         return new PytestScope(List.copyOf(targets), kExpr, mExpr, Set.copyOf(extra));
+    }
+
+    private static void recordPytestValueFlag(String tok, String value, Set<String> extra) {
+        if (!PYTEST_NOISE_VALUE_FLAGS.contains(tok)) extra.add(tok + "=" + value);
     }
 
     private static boolean isPytestNoise(String tok) {
@@ -175,32 +157,14 @@ final class NativeTestScope {
         String runFilter = "";
         for (int i = 1; i < args.size(); i++) {
             String tok = args.get(i);
-            if ("-list".equals(tok) || tok.startsWith("-list=") || "-c".equals(tok)) {
-                return null;
-            }
-            if (GO_NOISE.contains(tok)) {
-                continue;
-            }
-            if ("-run".equals(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                runFilter = args.get(++i).strip();
-            } else if (tok.startsWith("-run=")) {
-                runFilter = tok.substring("-run=".length()).strip();
-            } else if (GO_VALUE_FLAGS.contains(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                String value = args.get(++i);
-                if (!"-count".equals(tok) || !"1".equals(value)) {
-                    extra.add(tok + "=" + value);
-                }
-            } else if (tok.startsWith("-")) {
-                extra.add(tok);
-            } else {
-                packages.add(VerificationScope.normalizeRelPath(tok));
-            }
+            if ("-list".equals(tok) || tok.startsWith("-list=") || "-c".equals(tok)) return null;
+            if (GO_NOISE.contains(tok)) continue;
+            if (("-run".equals(tok) || GO_VALUE_FLAGS.contains(tok)) && i + 1 >= args.size()) return null;
+            if ("-run".equals(tok)) runFilter = args.get(++i).strip();
+            else if (tok.startsWith("-run=")) runFilter = tok.substring("-run=".length()).strip();
+            else if (GO_VALUE_FLAGS.contains(tok)) recordGoValueFlag(tok, args.get(++i), extra);
+            else if (tok.startsWith("-")) extra.add(tok);
+            else packages.add(VerificationScope.normalizeRelPath(tok));
         }
         if ("^$".equals(runFilter)) {
             return null;
@@ -209,6 +173,10 @@ final class NativeTestScope {
             packages.add(".");
         }
         return new GoScope(List.copyOf(packages), runFilter, Set.copyOf(extra));
+    }
+
+    private static void recordGoValueFlag(String tok, String value, Set<String> extra) {
+        if (!"-count".equals(tok) || !"1".equals(value)) extra.add(tok + "=" + value);
     }
 
     private static boolean goPackageCovers(String passPkg, String failPkg) {

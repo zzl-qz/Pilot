@@ -39,46 +39,37 @@ final class ApplyPatchHeaderScope {
     static HeaderScope resolveHeaderScope(List<String> lines, String header, int from) {
         String trimmed = header.strip();
         Matcher unified = UNIFIED_HEADER.matcher(trimmed);
-        if (unified.matches()) {
-            int lineNum = Integer.parseInt(unified.group(1));
-            String trailing = unified.group(2);
-            if (trailing != null && !trailing.isBlank()) {
-                int found = indexOfLineNearest(lines, trailing, from, lineNum);
-                if (found >= 0) {
-                    return new HeaderScope(found + 1, lineNum, findSymbolScopeEnd(lines, found));
-                }
-            }
-            // 不截断前文扫描，保留 cursor 下界并将 lineNum 仅作为多处命中的消歧权重
-            return new HeaderScope(from, lineNum, Integer.MAX_VALUE);
-        }
+        if (unified.matches()) return resolveUnifiedHeaderScope(lines, unified, from);
         int at = indexOfLine(lines, trimmed, from);
         return at >= 0 ? new HeaderScope(at + 1, -1, findSymbolScopeEnd(lines, at)) : null;
+    }
+
+    private static HeaderScope resolveUnifiedHeaderScope(List<String> lines, Matcher unified, int from) {
+        int lineNum = Integer.parseInt(unified.group(1));
+        String trailing = unified.group(2);
+        if (trailing == null || trailing.isBlank()) return new HeaderScope(from, lineNum, Integer.MAX_VALUE);
+        int found = indexOfLineNearest(lines, trailing, from, lineNum);
+        // 不截断前文扫描，保留 cursor 下界并将 lineNum 仅作为多处命中的消歧权重
+        return found >= 0
+                ? new HeaderScope(found + 1, lineNum, findSymbolScopeEnd(lines, found))
+                : new HeaderScope(from, lineNum, Integer.MAX_VALUE);
     }
 
     /**
      * 基于 @@ 符号作用域与 unified 行号头消歧；无 @@ 或作用域内仍不唯一时保持严格报错，绝不猜测
      */
     static List<Integer> disambiguateHunkHits(List<Integer> hits, HeaderScope scope) {
-        if (hits.size() <= 1 || scope == null) {
-            return hits;
-        }
-        List<Integer> current = hits;
-        if (scope.getScopeEndExclusive() < Integer.MAX_VALUE) {
-            List<Integer> inScope = current.stream().filter(at -> at < scope.getScopeEndExclusive()).toList();
-            if (inScope.size() == 1) {
-                return inScope;
-            }
-            if (inScope.size() > 1) {
-                current = inScope;
-            }
-        }
-        if (scope.getPreferredLine() > 0) {
-            List<Integer> byLine = disambiguateByPreferredLine(current, scope.getPreferredLine());
-            if (byLine.size() == 1) {
-                return byLine;
-            }
-        }
-        return current;
+        if (hits.size() <= 1 || scope == null) return hits;
+        List<Integer> current = narrowBySymbolScope(hits, scope.getScopeEndExclusive());
+        if (current.size() == 1 || scope.getPreferredLine() <= 0) return current;
+        List<Integer> byLine = disambiguateByPreferredLine(current, scope.getPreferredLine());
+        return byLine.size() == 1 ? byLine : current;
+    }
+
+    private static List<Integer> narrowBySymbolScope(List<Integer> hits, int scopeEndExclusive) {
+        if (scopeEndExclusive == Integer.MAX_VALUE) return hits;
+        List<Integer> inScope = hits.stream().filter(at -> at < scopeEndExclusive).toList();
+        return inScope.isEmpty() ? hits : inScope;
     }
 
     static PatchException ambiguousHunk(List<String> lines, List<Integer> hits, int wantedSize, String shown,
@@ -172,14 +163,10 @@ final class ApplyPatchHeaderScope {
             if (isCommentOnlyLine(trimmed)) {
                 continue;
             }
-            int indent = leadingIndentWidth(line);
-            if (indent <= anchorIndent) {
-                if (trimmed.startsWith("}")) {
-                    return i + 1;
-                }
-                if (!trimmed.startsWith("else") && !trimmed.startsWith("catch") && !trimmed.startsWith("finally")) {
-                    return i;
-                }
+            if (leadingIndentWidth(line) > anchorIndent) continue;
+            if (trimmed.startsWith("}")) return i + 1;
+            if (!trimmed.startsWith("else") && !trimmed.startsWith("catch") && !trimmed.startsWith("finally")) {
+                return i;
             }
         }
         return lines.size();
@@ -213,32 +200,33 @@ final class ApplyPatchHeaderScope {
         String needle = header.strip();
         int targetIdx = preferredLine > 0 ? preferredLine - 1 : -1;
         for (int tier = 0; tier < 3; tier++) {
-            int best = -1;
-            int bestDist = Integer.MAX_VALUE;
-            for (int i = from; i < lines.size(); i++) {
-                String stripped = lines.get(i).strip();
-                boolean matched = switch (tier) {
-                    case 0 -> stripped.equals(needle);
-                    case 1 -> stripped.startsWith(needle);
-                    default -> stripped.contains(needle);
-                };
-                if (!matched) {
-                    continue;
-                }
-                if (targetIdx < 0) {
-                    return i;
-                }
-                int dist = Math.abs(i - targetIdx);
-                if (dist < bestDist) {
-                    bestDist = dist;
-                    best = i;
-                }
-            }
-            if (best >= 0) {
-                return best;
-            }
+            int best = indexOfLineInTier(lines, needle, from, targetIdx, tier);
+            if (best >= 0) return best;
         }
         return -1;
+    }
+
+    private static int indexOfLineInTier(List<String> lines, String needle, int from, int targetIdx, int tier) {
+        int best = -1;
+        int bestDist = Integer.MAX_VALUE;
+        for (int i = from; i < lines.size(); i++) {
+            if (!matchesHeaderTier(lines.get(i).strip(), needle, tier)) continue;
+            if (targetIdx < 0) return i;
+            int dist = Math.abs(i - targetIdx);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static boolean matchesHeaderTier(String stripped, String needle, int tier) {
+        return switch (tier) {
+            case 0 -> stripped.equals(needle);
+            case 1 -> stripped.startsWith(needle);
+            default -> stripped.contains(needle);
+        };
     }
 
     @Getter

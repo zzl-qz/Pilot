@@ -103,16 +103,10 @@ final class ArtifactCheckClassifier {
         }
 
         // 1. 若含多行输入，仅接受语法完整的 heredoc 脚本块
-        String header = command.strip();
-        String heredocBody = "";
-        if (header.indexOf('\n') >= 0 || header.indexOf('\r') >= 0) {
-            String[] split = extractHeredoc(header);
-            if (split == null) {
-                return false;
-            }
-            header = split[0];
-            heredocBody = split[1];
-        }
+        String[] headerAndBody = splitHeaderAndHeredoc(command.strip());
+        if (headerAndBody == null) return false;
+        String header = headerAndBody[0];
+        String heredocBody = headerAndBody[1];
 
         // 2. 先校验 && 串行链与常规工程校验命令
         List<String> rawSegments = ShellCommandSupport.splitAndChain(header).orElse(List.of());
@@ -145,6 +139,11 @@ final class ArtifactCheckClassifier {
             }
         }
         return false;
+    }
+
+    private static String[] splitHeaderAndHeredoc(String raw) {
+        if (raw.indexOf('\n') < 0 && raw.indexOf('\r') < 0) return new String[] {raw, ""};
+        return extractHeredoc(raw);
     }
 
     private static String[] extractHeredoc(String raw) {
@@ -182,14 +181,13 @@ final class ArtifactCheckClassifier {
     }
 
     private static boolean isMarkupValidator(String executable, List<String> args, String target) {
-        if ("python".equals(executable) || "python3".equals(executable)) {
-            if (args.size() >= 3 && "-m".equals(args.getFirst())
-                    && PYTHON_MARKUP_MODULES.contains(args.get(1).toLowerCase(Locale.ROOT))) {
-                return targetsArtifactInText(String.join(" ", args.subList(2, args.size())), target, false);
-            }
-            return false;
+        if (!"python".equals(executable) && !"python3".equals(executable)) {
+            return MARKUP_VALIDATORS.contains(executable)
+                    && targetsArtifactInText(String.join(" ", args), target, false);
         }
-        return MARKUP_VALIDATORS.contains(executable) && targetsArtifactInText(String.join(" ", args), target, false);
+        return args.size() >= 3 && "-m".equals(args.getFirst())
+                && PYTHON_MARKUP_MODULES.contains(args.get(1).toLowerCase(Locale.ROOT))
+                && targetsArtifactInText(String.join(" ", args.subList(2, args.size())), target, false);
     }
 
     private static boolean isArtifactNodeScript(String executable, List<String> args, String target) {
@@ -225,13 +223,11 @@ final class ArtifactCheckClassifier {
         int restStart = args.size();
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
+            if (inlineFlags.contains(arg) && i + 1 >= args.size()) return false;
             if (inlineFlags.contains(arg)) {
-                if (i + 1 < args.size()) {
-                    payload = args.get(i + 1);
-                    restStart = i + 2;
-                    break;
-                }
-                return false;
+                payload = args.get(i + 1);
+                restStart = i + 2;
+                break;
             }
             if (equalsPrefix != null && arg.startsWith(equalsPrefix)) {
                 payload = arg.substring(equalsPrefix.length());

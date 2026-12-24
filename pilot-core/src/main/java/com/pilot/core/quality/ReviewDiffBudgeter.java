@@ -91,16 +91,7 @@ final class ReviewDiffBudgeter {
         for (int i = 0; i < diffs.size(); i++) {
             totalLength += diffs.get(i).getPatch().length() + (i > 0 ? 1 : 0);
         }
-        if (totalLength <= MAX_DIFF_CHARS) {
-            StringBuilder out = new StringBuilder(totalLength);
-            for (int i = 0; i < diffs.size(); i++) {
-                if (i > 0) {
-                    out.append('\n');
-                }
-                out.append(diffs.get(i).getPatch());
-            }
-            return out.toString();
-        }
+        if (totalLength <= MAX_DIFF_CHARS) return joinPatches(diffs, totalLength);
 
         // 1. 按水填充算法分配每个文件的可用字符配额
         int bodyBudget = Math.max(MIN_FILE_DIFF_CHARS, MAX_DIFF_CHARS - DIFF_SUMMARY_RESERVE);
@@ -120,10 +111,7 @@ final class ReviewDiffBudgeter {
                 continue;
             }
             if (diff.getPatch().length() <= avail) {
-                if (sep > 0) {
-                    body.append('\n');
-                }
-                body.append(diff.getPatch());
+                appendPatchBlock(body, sep, diff.getPatch());
                 continue;
             }
             String maxFooter = truncationFooter(diff.getPatch().length(), diff.getPatch().length(), diff);
@@ -134,10 +122,7 @@ final class ReviewDiffBudgeter {
                 continue;
             }
             String snippet = truncateAtLineBoundary(diff.getPatch(), snippetBudget);
-            if (sep > 0) {
-                body.append('\n');
-            }
-            body.append(snippet).append(truncationFooter(snippet.length(), diff.getPatch().length(), diff));
+            appendPatchBlock(body, sep, snippet + truncationFooter(snippet.length(), diff.getPatch().length(), diff));
             coverageNotes.add("- " + diff.getPath() + " [已截断 " + snippet.length() + "/"
                     + diff.getPatch().length() + " 字符，总变更 +" + diff.getAdded() + " / -"
                     + diff.getRemoved() + " 行]");
@@ -183,6 +168,20 @@ final class ReviewDiffBudgeter {
         return unique;
     }
 
+    private static String joinPatches(List<FileDiff> diffs, int totalLength) {
+        StringBuilder out = new StringBuilder(totalLength);
+        for (int i = 0; i < diffs.size(); i++) {
+            if (i > 0) out.append('\n');
+            out.append(diffs.get(i).getPatch());
+        }
+        return out.toString();
+    }
+
+    private static void appendPatchBlock(StringBuilder body, int sep, String text) {
+        if (sep > 0) body.append('\n');
+        body.append(text);
+    }
+
     private static String truncationFooter(int shown, int total, FileDiff diff) {
         return "\n…（该文件 diff 已截断，展示 " + shown + "/" + total + " 字符，总变更 +"
                 + diff.getAdded() + " / -" + diff.getRemoved() + " 行）";
@@ -207,12 +206,9 @@ final class ReviewDiffBudgeter {
             included++;
         }
         int omitted = notes.size() - included;
-        if (omitted > 0) {
-            String tail = "\n- …（另有 " + omitted + " 个文件未完整展开）";
-            if (out.length() + tail.length() <= budget) {
-                out.append(tail);
-            }
-        }
+        if (omitted <= 0) return out.toString();
+        String tail = "\n- …（另有 " + omitted + " 个文件未完整展开）";
+        if (out.length() + tail.length() <= budget) out.append(tail);
         return out.toString();
     }
 
@@ -231,43 +227,46 @@ final class ReviewDiffBudgeter {
             // 按最终渲染顺序预留 1 字节给文件间换行分隔符，避免最短文件非首文件时差 1 字节被误截断
             int needed = diffs.get(idx).getPatch().length() + (idx > 0 ? 1 : 0);
             int share = remainingBudget / remainingFiles;
-            if (needed <= share) {
+            if (needed <= share
+                    || (share < MIN_FILE_DIFF_CHARS && needed <= MIN_FILE_DIFF_CHARS && remainingBudget >= needed)) {
                 allocations[idx] = needed;
                 remainingBudget -= needed;
                 remainingFiles--;
                 continue;
             }
             if (share < MIN_FILE_DIFF_CHARS) {
-                if (needed <= MIN_FILE_DIFF_CHARS && remainingBudget >= needed) {
-                    allocations[idx] = needed;
-                    remainingBudget -= needed;
-                    remainingFiles--;
-                    continue;
-                }
-                int expandable = Math.min(remainingFiles, remainingBudget / MIN_FILE_DIFF_CHARS);
-                if (expandable <= 0) {
-                    break;
-                }
-                int left = expandable;
-                for (int k = pos; k < count && left > 0; k++, left--) {
-                    int targetIdx = order[k];
-                    int targetNeeded = diffs.get(targetIdx).getPatch().length() + 1;
-                    int grant = Math.min(targetNeeded, remainingBudget / left);
-                    allocations[targetIdx] = grant;
-                    remainingBudget -= grant;
-                }
+                allocateMinimumSlices(diffs, order, pos, remainingFiles, remainingBudget, allocations);
                 break;
             }
-            int base = remainingBudget / remainingFiles;
-            int extra = remainingBudget % remainingFiles;
-            for (int k = pos; k < count; k++) {
-                int targetIdx = order[k];
-                int grant = base + (extra-- > 0 ? 1 : 0);
-                allocations[targetIdx] = Math.min(diffs.get(targetIdx).getPatch().length() + 1, grant);
-            }
+            allocateEvenShare(diffs, order, pos, remainingFiles, remainingBudget, allocations);
             break;
         }
         return allocations;
+    }
+
+    private static void allocateMinimumSlices(List<FileDiff> diffs, Integer[] order, int pos, int remainingFiles,
+            int remainingBudget, int[] allocations) {
+        int expandable = Math.min(remainingFiles, remainingBudget / MIN_FILE_DIFF_CHARS);
+        if (expandable <= 0) return;
+        int budget = remainingBudget;
+        for (int k = pos, left = expandable; k < order.length && left > 0; k++, left--) {
+            int targetIdx = order[k];
+            int targetNeeded = diffs.get(targetIdx).getPatch().length() + 1;
+            int grant = Math.min(targetNeeded, budget / left);
+            allocations[targetIdx] = grant;
+            budget -= grant;
+        }
+    }
+
+    private static void allocateEvenShare(List<FileDiff> diffs, Integer[] order, int pos, int remainingFiles,
+            int remainingBudget, int[] allocations) {
+        int base = remainingBudget / remainingFiles;
+        int extra = remainingBudget % remainingFiles;
+        for (int k = pos; k < order.length; k++) {
+            int targetIdx = order[k];
+            int grant = base + (extra-- > 0 ? 1 : 0);
+            allocations[targetIdx] = Math.min(diffs.get(targetIdx).getPatch().length() + 1, grant);
+        }
     }
 
     private static String truncateAtLineBoundary(String text, int maxChars) {

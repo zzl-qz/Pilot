@@ -190,17 +190,7 @@ final class SearchToolQuery {
         for (int i = 0; i < normalized.length(); i++) {
             char ch = normalized.charAt(i);
             if (ch == '*') {
-                if (i + 1 < normalized.length() && normalized.charAt(i + 1) == '*') {
-                    i++;
-                    if (i + 1 < normalized.length() && normalized.charAt(i + 1) == '/') {
-                        i++;
-                        regex.append("(?:.*/)?");
-                    } else {
-                        regex.append(".*");
-                    }
-                } else {
-                    regex.append("[^/]*");
-                }
+                i = appendGlobWildcard(normalized, i, regex);
             } else if (ch == '?') {
                 regex.append("[^/]");
             } else if (ch == '{') {
@@ -213,17 +203,7 @@ final class SearchToolQuery {
             } else if (ch == ',' && braceDepth > 0) {
                 regex.append('|');
             } else if (ch == '[') {
-                int close = normalized.indexOf(']', i + 1);
-                Checks.isTrue(close >= 0, "未闭合的字符类 '['");
-                String content = normalized.substring(i + 1, close);
-                regex.append('[');
-                if (content.startsWith("!") || content.startsWith("^")) {
-                    regex.append('^');
-                    content = content.substring(1);
-                }
-                regex.append(content.replace("\\", "\\\\"));
-                regex.append(']');
-                i = close;
+                i = appendGlobCharClass(normalized, i, regex);
             } else if (ch == '/' && i + 3 == normalized.length() && normalized.endsWith("/**")) {
                 regex.append("(?:/.*)?");
                 i += 2;
@@ -234,6 +214,34 @@ final class SearchToolQuery {
         Checks.isTrue(braceDepth == 0, "未闭合的 '{'");
         regex.append('$');
         return Pattern.compile(regex.toString());
+    }
+
+    private static int appendGlobWildcard(String normalized, int index, StringBuilder regex) {
+        if (index + 1 >= normalized.length() || normalized.charAt(index + 1) != '*') {
+            regex.append("[^/]*");
+            return index;
+        }
+        int next = index + 1;
+        if (next + 1 < normalized.length() && normalized.charAt(next + 1) == '/') {
+            regex.append("(?:.*/)?");
+            return next + 1;
+        }
+        regex.append(".*");
+        return next;
+    }
+
+    private static int appendGlobCharClass(String normalized, int index, StringBuilder regex) {
+        int close = normalized.indexOf(']', index + 1);
+        Checks.isTrue(close >= 0, "未闭合的字符类 '['");
+        String content = normalized.substring(index + 1, close);
+        regex.append('[');
+        if (content.startsWith("!") || content.startsWith("^")) {
+            regex.append('^');
+            content = content.substring(1);
+        }
+        regex.append(content.replace("\\", "\\\\"));
+        regex.append(']');
+        return close;
     }
 
     static String formatFilesOnly(String displayPattern, Map<String, Integer> counts, WalkStatus status) {

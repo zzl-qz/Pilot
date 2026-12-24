@@ -113,18 +113,7 @@ final class MediaFileReader {
 
             StringBuilder out = new StringBuilder("PDF ").append(display).append("：共 ").append(total)
                     .append(" 页，本次读取第 ").append(range[0]).append('-').append(range[1]).append(" 页");
-            if (!text.isBlank()) {
-                boolean cut = text.length() > MAX_PDF_TEXT_CHARS;
-                out.append("\n").append(cut ? text.substring(0, MAX_PDF_TEXT_CHARS) : text);
-                if (cut) {
-                    out.append("\n… 文本已截断，缩小 pages 范围继续读取 …");
-                }
-                if (range[1] < total) {
-                    out.append("\n… 后续页未读取，用 pages=\"").append(range[1] + 1).append('-')
-                            .append(Math.min(total, range[1] + DEFAULT_PDF_PAGES)).append("\" 继续 …");
-                }
-                return ToolResult.text(out.toString());
-            }
+            if (!text.isBlank()) return formatPdfTextResult(out, text, range[1], total);
 
             List<Attachment> images = render(document, file, range);
             if (images.isEmpty()) {
@@ -135,6 +124,17 @@ final class MediaFileReader {
         } catch (InvalidPasswordException e) {
             return ToolResult.text("ERROR: PDF 已加密，无法读取: " + display);
         }
+    }
+
+    private static ToolResult formatPdfTextResult(StringBuilder out, String text, int endPage, int total) {
+        boolean cut = text.length() > MAX_PDF_TEXT_CHARS;
+        out.append('\n').append(cut ? text.substring(0, MAX_PDF_TEXT_CHARS) : text);
+        if (cut) out.append("\n… 文本已截断，缩小 pages 范围继续读取 …");
+        if (endPage < total) {
+            out.append("\n… 后续页未读取，用 pages=\"").append(endPage + 1).append('-')
+                    .append(Math.min(total, endPage + DEFAULT_PDF_PAGES)).append("\" 继续 …");
+        }
+        return ToolResult.text(out.toString());
     }
 
     private static List<Attachment> render(PDDocument document, Path source, int[] range) throws IOException {

@@ -45,13 +45,7 @@ final class HookDecisionParser {
             String additionalContext = Copies.firstNonBlank(node.path("additionalContext").asString(""),
                     specific.path("additionalContext").asString(""));
             JsonNode inputNode = node.has("updatedInput") ? node.path("updatedInput") : specific.path("updatedInput");
-            Map<String, Object> updatedInput = Map.of();
-            if (inputNode.isObject()) {
-                Map<String, Object> converted = Jsons.mapper().convertValue(inputNode, Map.class);
-                if (converted != null && !converted.isEmpty()) {
-                    updatedInput = Map.copyOf(converted);
-                }
-            }
+            Map<String, Object> updatedInput = readUpdatedInput(inputNode);
             if (decision.isEmpty() && reason.isEmpty() && additionalContext.isEmpty() && updatedInput.isEmpty()) {
                 return Hooks.Decision.NONE;
             }
@@ -81,6 +75,13 @@ final class HookDecisionParser {
     static String clip(String value) {
         String trimmed = value.strip();
         return trimmed.length() <= MAX_OUTPUT_CHARS ? trimmed : trimmed.substring(0, MAX_OUTPUT_CHARS) + "\n…";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readUpdatedInput(JsonNode inputNode) {
+        if (!inputNode.isObject()) return Map.of();
+        Map<String, Object> converted = Jsons.mapper().convertValue(inputNode, Map.class);
+        return converted == null || converted.isEmpty() ? Map.of() : Map.copyOf(converted);
     }
 
     private static boolean isPureJsonObject(String text) {

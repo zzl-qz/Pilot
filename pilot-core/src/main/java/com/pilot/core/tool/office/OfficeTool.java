@@ -108,13 +108,21 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
         } catch (Exception e) {
             return ToolResult.text("ERROR: Office 操作失败：" + e.getMessage());
         } finally {
-            for (Path temp : temps) {
-                try {
-                    Files.deleteIfExists(temp);
-                } catch (Exception ignored) {
-                    // 临时文件清理失败不影响已交付结果
-                }
-            }
+            deleteTempsBestEffort(temps);
+        }
+    }
+
+    private static void deleteTempsBestEffort(List<Path> temps) {
+        for (Path temp : temps) {
+            deleteTempBestEffort(temp);
+        }
+    }
+
+    private static void deleteTempBestEffort(Path temp) {
+        try {
+            Files.deleteIfExists(temp);
+        } catch (Exception ignored) {
+            // 临时文件清理失败不影响已交付结果
         }
     }
 
@@ -220,40 +228,53 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
             Checks.isTrue(book.getExternalLinksTable().isEmpty(), "工作簿含外部引用，不自动计算");
             DataFormatter formatter = new DataFormatter(Locale.ROOT);
             FormulaEvaluator evaluator = book.getCreationHelper().createFormulaEvaluator();
-            int count = 0;
-
+            int[] count = {0};
             for (Sheet sheet : book) {
-                List<Object> values = new ArrayList<>();
-                for (Row row : sheet) {
-                    for (Cell cell : row) {
-                        Checks.isTrue(++count <= 50_000, "超过 50000 单元格检查上限");
-                        CellValue computed = null;
-                        boolean evaluationFailed = false;
-                        try {
-                            computed = evaluator.evaluate(cell);
-                        } catch (RuntimeException | StackOverflowError failure) {
-                            evaluationFailed = true;
-                        }
-                        Checks.isTrue(computed == null || computed.getCellType() != CellType.ERROR,
-                                () -> new IllegalArgumentException("单元格计算错误：" + cell.getAddress()));
-                        if (values.size() < 200) {
-                            String rendered = evaluationFailed && cell.getCellType() == CellType.FORMULA
-                                    ? "=" + cell.getCellFormula()
-                                    : OfficeSupport.safeCellText(cell, formatter, evaluator);
-                            values.add(Map.of(
-                                    "cell", cell.getAddress().formatAsString(),
-                                    "value", rendered,
-                                    "formula", cell.getCellType() == CellType.FORMULA ? cell.getCellFormula() : ""));
-                        }
-                    }
-                }
-                items.add(Map.of(
-                        "name", sheet.getSheetName(),
-                        "rows", sheet.getLastRowNum() + 1,
-                        "sample_cells", values));
+                items.add(inspectSheet(sheet, formatter, evaluator, count));
             }
         }
         return JSON.writeValueAsString(Map.of("parsed", true, "format", "xlsx", "items", items));
+    }
+
+    private static Map<String, Object> inspectSheet(Sheet sheet, DataFormatter formatter, FormulaEvaluator evaluator,
+                                                    int[] count) {
+        List<Object> values = new ArrayList<>();
+        for (Row row : sheet) {
+            inspectRow(row, formatter, evaluator, count, values);
+        }
+        return Map.of(
+                "name", sheet.getSheetName(),
+                "rows", sheet.getLastRowNum() + 1,
+                "sample_cells", values);
+    }
+
+    private static void inspectRow(Row row, DataFormatter formatter, FormulaEvaluator evaluator, int[] count,
+                                   List<Object> values) {
+        for (Cell cell : row) {
+            Checks.isTrue(++count[0] <= 50_000, "超过 50000 单元格检查上限");
+            inspectCell(cell, formatter, evaluator, values);
+        }
+    }
+
+    private static void inspectCell(Cell cell, DataFormatter formatter, FormulaEvaluator evaluator,
+                                    List<Object> values) {
+        CellValue computed = null;
+        boolean evaluationFailed = false;
+        try {
+            computed = evaluator.evaluate(cell);
+        } catch (RuntimeException | StackOverflowError failure) {
+            evaluationFailed = true;
+        }
+        Checks.isTrue(computed == null || computed.getCellType() != CellType.ERROR,
+                () -> new IllegalArgumentException("单元格计算错误：" + cell.getAddress()));
+        if (values.size() >= 200) return;
+        String rendered = evaluationFailed && cell.getCellType() == CellType.FORMULA
+                ? "=" + cell.getCellFormula()
+                : OfficeSupport.safeCellText(cell, formatter, evaluator);
+        values.add(Map.of(
+                "cell", cell.getAddress().formatAsString(),
+                "value", rendered,
+                "formula", cell.getCellType() == CellType.FORMULA ? cell.getCellFormula() : ""));
     }
 
     private static String presentationInspect(Path file) throws Exception {
@@ -289,15 +310,7 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
                     "页面尺寸超过渲染上限");
             Files.createDirectory(directory);
             for (XSLFSlide slide : deck.getSlides()) {
-                BufferedImage image = FilePreviews.renderSlide(slide, size);
-                Path png = directory.resolve("slide-" + slide.getSlideNumber() + ".png");
-                snapshots.beforeWrite(png);
-                ImageIO.write(image, "png", png.toFile());
-                changed.add(paths.display(png));
-                snapshots.afterWrite(png);
-                if (images.size() < 4) {
-                    images.add(new Attachment(png.getFileName().toString(), "image/png", png.toString()));
-                }
+                renderSingleSlide(slide, size, directory, changed, images);
             }
         } catch (Exception failure) {
             return new ToolResult(
@@ -309,6 +322,19 @@ public class OfficeTool extends BoundTool<OfficeTool.Args> {
                 "已渲染 " + changed.size() + " 页，图片目录：" + paths.display(directory)
                         + "。仅附前四页，其余请 read_file 逐页检查；字体依赖本机，须检查缺字、重叠和裁切。",
                 changed, List.of("office render_pptx " + paths.display(file) + " → exit 0"), images);
+    }
+
+    private void renderSingleSlide(XSLFSlide slide, Dimension size, Path directory, List<String> changed,
+                                   List<Attachment> images) throws Exception {
+        BufferedImage image = FilePreviews.renderSlide(slide, size);
+        Path png = directory.resolve("slide-" + slide.getSlideNumber() + ".png");
+        snapshots.beforeWrite(png);
+        ImageIO.write(image, "png", png.toFile());
+        changed.add(paths.display(png));
+        snapshots.afterWrite(png);
+        if (images.size() < 4) {
+            images.add(new Attachment(png.getFileName().toString(), "image/png", png.toString()));
+        }
     }
 
     @FunctionalInterface

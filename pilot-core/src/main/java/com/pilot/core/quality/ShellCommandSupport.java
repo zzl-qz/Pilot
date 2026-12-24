@@ -61,10 +61,12 @@ final class ShellCommandSupport {
                 escaped = true;
                 continue;
             }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                current.append(ch);
+                continue;
+            }
             if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                }
                 current.append(ch);
                 continue;
             }
@@ -73,21 +75,12 @@ final class ShellCommandSupport {
                 current.append(ch);
                 continue;
             }
-            if (ch == '|' || ch == ';') {
-                return Optional.empty();
-            }
+            if (ch == '|' || ch == ';') return Optional.empty();
+            if (ch == '&' && (i + 1 >= command.length() || command.charAt(i + 1) != '&')) return Optional.empty();
+            if (ch == '&' && !flushAndSegment(segments, current)) return Optional.empty();
             if (ch == '&') {
-                if (i + 1 < command.length() && command.charAt(i + 1) == '&') {
-                    String part = current.toString().strip();
-                    if (part.isEmpty()) {
-                        return Optional.empty();
-                    }
-                    segments.add(part);
-                    current.setLength(0);
-                    i++;
-                    continue;
-                }
-                return Optional.empty();
+                i++;
+                continue;
             }
             current.append(ch);
         }
@@ -97,6 +90,14 @@ final class ShellCommandSupport {
         }
         segments.add(tail);
         return Optional.of(segments);
+    }
+
+    private static boolean flushAndSegment(List<String> segments, StringBuilder current) {
+        String part = current.toString().strip();
+        if (part.isEmpty()) return false;
+        segments.add(part);
+        current.setLength(0);
+        return true;
     }
 
     /**
@@ -121,12 +122,13 @@ final class ShellCommandSupport {
                 inToken = true;
                 continue;
             }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                inToken = true;
+                continue;
+            }
             if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
+                current.append(ch);
                 inToken = true;
                 continue;
             }
@@ -136,11 +138,7 @@ final class ShellCommandSupport {
                 continue;
             }
             if (Character.isWhitespace(ch)) {
-                if (inToken) {
-                    tokens.add(current.toString());
-                    current.setLength(0);
-                    inToken = false;
-                }
+                inToken = flushToken(tokens, current, inToken);
                 continue;
             }
             current.append(ch);
@@ -149,27 +147,34 @@ final class ShellCommandSupport {
         if (escaped) {
             current.append('\\');
         }
-        if (inToken) {
-            tokens.add(current.toString());
-        }
+        flushToken(tokens, current, inToken);
         return tokens;
+    }
+
+    private static boolean flushToken(List<String> tokens, StringBuilder current, boolean inToken) {
+        if (!inToken) return false;
+        tokens.add(current.toString());
+        current.setLength(0);
+        return false;
     }
 
     /**
      * 剥离前导 `env` / `cross-env` 与 `KEY=VALUE` 环境变量赋值（拒绝 `env -S` 等带选项形式），保留后续参数原始大小写
      */
     static List<String> stripEnvPrefix(List<String> tokens) {
-        int index = 0;
-        if (index < tokens.size() && ENV_WRAPPERS.contains(bare(tokens.get(index).toLowerCase(Locale.ROOT)))) {
-            if (index + 1 >= tokens.size() || tokens.get(index + 1).startsWith("-")) {
-                return List.of();
-            }
-            index++;
-        }
+        int index = skipEnvWrapper(tokens);
+        if (index < 0) return List.of();
         while (index < tokens.size() && isEnvAssignment(tokens.get(index))) {
             index++;
         }
         return tokens.subList(index, tokens.size());
+    }
+
+    private static int skipEnvWrapper(List<String> tokens) {
+        if (tokens.isEmpty() || !ENV_WRAPPERS.contains(bare(tokens.getFirst().toLowerCase(Locale.ROOT)))) {
+            return 0;
+        }
+        return tokens.size() < 2 || tokens.get(1).startsWith("-") ? -1 : 1;
     }
 
     /**

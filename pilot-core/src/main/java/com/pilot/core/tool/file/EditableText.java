@@ -105,6 +105,12 @@ final class EditableText {
             }
         }
 
+        private void acceptBytes(byte[] buf, int count) {
+            for (int i = 0; i < count; i++) {
+                accept(buf[i] & 0xFF);
+            }
+        }
+
         private int finish() {
             return hasPending ? lines + 1 : lines;
         }
@@ -208,15 +214,12 @@ final class EditableText {
             }
             pos += read;
         }
-        if (fileSize > pos) {
-            long tailStart = Math.max(pos, fileSize - CHARSET_SAMPLE_BYTES);
-            byte[] tail = readChunk(channel, tailStart, (int) (fileSize - tailStart));
-            if (hasNonAscii(tail, 0, tail.length)) {
-                int alignedStart = tailStart > pos ? alignSeekedStart(tail) : 0;
-                return classifyBytes(tail, alignedStart, tail.length - alignedStart);
-            }
-        }
-        return StandardCharsets.UTF_8;
+        if (fileSize <= pos) return StandardCharsets.UTF_8;
+        long tailStart = Math.max(pos, fileSize - CHARSET_SAMPLE_BYTES);
+        byte[] tail = readChunk(channel, tailStart, (int) (fileSize - tailStart));
+        if (!hasNonAscii(tail, 0, tail.length)) return StandardCharsets.UTF_8;
+        int alignedStart = tailStart > pos ? alignSeekedStart(tail) : 0;
+        return classifyBytes(tail, alignedStart, tail.length - alignedStart);
     }
 
     private static Charset classifyBytes(byte[] bytes, int offset, int length) {
@@ -246,17 +249,14 @@ final class EditableText {
     }
 
     private static int trimTrailingIncompleteUtf8(byte[] sample, int length, boolean truncated) {
+        if (!truncated) return length;
         int end = length;
-        if (truncated) {
-            int cut = 0;
-            while (end > 0 && cut < 4 && (sample[end - 1] & 0x80) != 0) {
-                boolean lead = (sample[end - 1] & 0xC0) != 0x80;
-                end--;
-                cut++;
-                if (lead) {
-                    break;
-                }
-            }
+        int cut = 0;
+        while (end > 0 && cut < 4 && (sample[end - 1] & 0x80) != 0) {
+            boolean lead = (sample[end - 1] & 0xC0) != 0x80;
+            end--;
+            cut++;
+            if (lead) break;
         }
         return end;
     }
@@ -304,33 +304,32 @@ final class EditableText {
     }
 
     static DecodedText decode(byte[] bytes) {
-        if (bytes.length >= 2) {
-            int b0 = bytes[0] & 0xFF;
-            int b1 = bytes[1] & 0xFF;
-            if (b0 == 0xFF && b1 == 0xFE) {
-                return new DecodedText(new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE),
-                        StandardCharsets.UTF_16LE, true);
-            }
-            if (b0 == 0xFE && b1 == 0xFF) {
-                return new DecodedText(new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE),
-                        StandardCharsets.UTF_16BE, true);
-            }
-        }
+        DecodedText utf16 = decodeUtf16Bom(bytes);
+        if (utf16 != null) return utf16;
         boolean utf8Bom = bytes.length >= 3
                 && (bytes[0] & 0xFF) == 0xEF
                 && (bytes[1] & 0xFF) == 0xBB
                 && (bytes[2] & 0xFF) == 0xBF;
         String utf8 = tryStrictDecode(bytes, 0, bytes.length, StandardCharsets.UTF_8);
-        if (utf8 != null) {
-            return new DecodedText(utf8, StandardCharsets.UTF_8, utf8Bom);
-        }
-        if (GB18030 != null) {
-            String gb = tryStrictDecode(bytes, 0, bytes.length, GB18030);
-            if (gb != null) {
-                return new DecodedText(gb, GB18030, false);
-            }
-        }
+        if (utf8 != null) return new DecodedText(utf8, StandardCharsets.UTF_8, utf8Bom);
+        String gb = GB18030 == null ? null : tryStrictDecode(bytes, 0, bytes.length, GB18030);
+        if (gb != null) return new DecodedText(gb, GB18030, false);
         return new DecodedText(new String(bytes, StandardCharsets.ISO_8859_1), StandardCharsets.ISO_8859_1, false);
+    }
+
+    private static DecodedText decodeUtf16Bom(byte[] bytes) {
+        if (bytes.length < 2) return null;
+        int b0 = bytes[0] & 0xFF;
+        int b1 = bytes[1] & 0xFF;
+        if (b0 == 0xFF && b1 == 0xFE) {
+            return new DecodedText(new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE),
+                    StandardCharsets.UTF_16LE, true);
+        }
+        if (b0 == 0xFE && b1 == 0xFF) {
+            return new DecodedText(new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE),
+                    StandardCharsets.UTF_16BE, true);
+        }
+        return null;
     }
 
     private static String tryStrictDecode(byte[] bytes, int offset, int length, Charset charset) {
@@ -372,9 +371,7 @@ final class EditableText {
         try (InputStream in = Files.newInputStream(file)) {
             int read;
             while ((read = in.read(buf)) > 0) {
-                for (int i = 0; i < read; i++) {
-                    counter.accept(buf[i] & 0xFF);
-                }
+                counter.acceptBytes(buf, read);
             }
         }
         return counter.finish();
@@ -383,41 +380,32 @@ final class EditableText {
     private static int countLinesUtf16(Path file, boolean littleEndian) throws IOException {
         LineCounter counter = new LineCounter();
         byte[] buf = new byte[FAST_COUNT_BUFFER_BYTES];
-        boolean checkedBom = false;
-        int carry = -1;
+        int[] state = {-1, 0}; // [0]=跨块残留字节, [1]=是否已检测首字符 BOM
         try (InputStream in = Files.newInputStream(file)) {
             int read;
             while ((read = in.read(buf)) > 0) {
-                int i = 0;
-                while (i < read) {
-                    int b0;
-                    int b1;
-                    if (carry >= 0) {
-                        b0 = carry;
-                        b1 = buf[i++] & 0xFF;
-                        carry = -1;
-                    } else if (i + 1 < read) {
-                        b0 = buf[i++] & 0xFF;
-                        b1 = buf[i++] & 0xFF;
-                    } else {
-                        carry = buf[i++] & 0xFF;
-                        break;
-                    }
-                    int ch = littleEndian ? (b0 | (b1 << 8)) : ((b0 << 8) | b1);
-                    if (!checkedBom) {
-                        checkedBom = true;
-                        if (ch == 0xFEFF) {
-                            continue;
-                        }
-                    }
-                    counter.accept(ch);
-                }
+                acceptUtf16Chunk(counter, buf, read, littleEndian, state);
             }
         }
-        if (carry >= 0) {
-            counter.accept(carry);
-        }
+        if (state[0] >= 0) counter.accept(state[0]);
         return counter.finish();
+    }
+
+    private static void acceptUtf16Chunk(LineCounter counter, byte[] buf, int read, boolean littleEndian, int[] state) {
+        int i = 0;
+        while (i < read) {
+            if (state[0] < 0 && i + 1 >= read) {
+                state[0] = buf[i++] & 0xFF;
+                break;
+            }
+            int b0 = state[0] >= 0 ? state[0] : (buf[i++] & 0xFF);
+            state[0] = -1;
+            int b1 = buf[i++] & 0xFF;
+            int ch = littleEndian ? (b0 | (b1 << 8)) : ((b0 << 8) | b1);
+            boolean skipBom = state[1] == 0 && ch == 0xFEFF;
+            state[1] = 1;
+            if (!skipBom) counter.accept(ch);
+        }
     }
 
     private static IllegalArgumentException tooLarge(String suffix) {

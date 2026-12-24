@@ -85,19 +85,27 @@ final class PythonSyntaxChecker {
         }
         Path dir = file.toAbsolutePath().normalize().getParent();
         for (int depth = 0; depth < MAX_VENV_SEARCH_DEPTH && dir != null; depth++) {
-            for (String venvName : VENV_DIR_NAMES) {
-                Path venvDir = dir.resolve(venvName);
-                if (!Files.isDirectory(venvDir)) {
-                    continue;
-                }
-                for (String rel : venvCandidates(windows)) {
-                    Path candidate = venvDir.resolve(rel);
-                    if (isUsableExecutable(candidate, windows)) {
-                        return candidate.toString();
-                    }
-                }
-            }
+            String found = findVenvPythonInDir(dir, windows);
+            if (found != null) return found;
             dir = dir.getParent();
+        }
+        return null;
+    }
+
+    private static String findVenvPythonInDir(Path dir, boolean windows) {
+        for (String venvName : VENV_DIR_NAMES) {
+            Path venvDir = dir.resolve(venvName);
+            if (!Files.isDirectory(venvDir)) continue;
+            String candidate = findVenvCandidate(venvDir, windows);
+            if (candidate != null) return candidate;
+        }
+        return null;
+    }
+
+    private static String findVenvCandidate(Path venvDir, boolean windows) {
+        for (String rel : venvCandidates(windows)) {
+            Path candidate = venvDir.resolve(rel);
+            if (isUsableExecutable(candidate, windows)) return candidate.toString();
         }
         return null;
     }
@@ -135,28 +143,30 @@ final class PythonSyntaxChecker {
         }
 
         // Windows 下优先真实解释器，将 Microsoft Store 占位别名延后为兜底候选
-        String windowsStoreFallback = null;
+        String[] windowsStoreFallback = {null};
         for (String name : names) {
-            for (String dir : dirs) {
-                Path candidate;
-                try {
-                    candidate = Path.of(dir, name);
-                } catch (InvalidPathException ignored) {
-                    continue;
-                }
-                if (!isUsableExecutable(candidate, windows)) {
-                    continue;
-                }
-                if (windows && isWindowsStoreAlias(candidate)) {
-                    if (windowsStoreFallback == null) {
-                        windowsStoreFallback = candidate.toString();
-                    }
-                    continue;
-                }
-                return candidate.toString();
-            }
+            String found = findPythonByName(name, dirs, windows, windowsStoreFallback);
+            if (found != null) return found;
         }
-        return windowsStoreFallback;
+        return windowsStoreFallback[0];
+    }
+
+    private static String findPythonByName(String name, List<String> dirs, boolean windows, String[] fallback) {
+        for (String dir : dirs) {
+            Path candidate = resolvePathSafely(dir, name);
+            if (candidate == null || !isUsableExecutable(candidate, windows)) continue;
+            if (!windows || !isWindowsStoreAlias(candidate)) return candidate.toString();
+            if (fallback[0] == null) fallback[0] = candidate.toString();
+        }
+        return null;
+    }
+
+    private static Path resolvePathSafely(String dir, String name) {
+        try {
+            return Path.of(dir, name);
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
     }
 
     private static boolean isUsableExecutable(Path candidate, boolean windows) {

@@ -177,12 +177,7 @@ final class ExactEditFormatter {
             }
             out.append("\n> ").append(start + 1).append(": ").append(clipPreviewLine(sourceLines.get(start)));
             int endIdx = Math.min(sourceLines.size() - 1, start + span - 1);
-            if (endIdx > start) {
-                if (endIdx - start > 1) {
-                    out.append("\n  …（共 ").append(span).append(" 行）");
-                }
-                out.append("\n  ").append(endIdx + 1).append(": ").append(clipPreviewLine(sourceLines.get(endIdx)));
-            }
+            appendAmbiguousEndLines(out, sourceLines, start, endIdx, span);
             int afterTo = Math.min(sourceLines.size(), endIdx + 1 + ctx);
             for (int a = endIdx + 1; a < afterTo; a++) {
                 out.append("\n  ").append(a + 1).append(": ").append(clipPreviewLine(sourceLines.get(a)));
@@ -222,6 +217,13 @@ final class ExactEditFormatter {
         return "首行「" + first + "」 … 末行「" + last + "」（共 " + nonBlank.size() + " 行）";
     }
 
+    private static void appendAmbiguousEndLines(StringBuilder out, List<String> sourceLines, int start, int endIdx,
+            int span) {
+        if (endIdx <= start) return;
+        if (endIdx - start > 1) out.append("\n  …（共 ").append(span).append(" 行）");
+        out.append("\n  ").append(endIdx + 1).append(": ").append(clipPreviewLine(sourceLines.get(endIdx)));
+    }
+
     private static PreviewChunk renderFilePreview(String content, List<LineRange> editedRanges, int lineBudget) {
         if (content == null || content.isEmpty() || editedRanges == null || editedRanges.isEmpty() || lineBudget <= 0) {
             return new PreviewChunk("", 0, false);
@@ -235,27 +237,29 @@ final class ExactEditFormatter {
         int rendered = 0;
         boolean truncated = false;
         for (int w = 0; w < windows.size(); w++) {
-            LineRange window = windows.get(w);
             if (rendered >= lineBudget) {
                 truncated = true;
                 break;
             }
-            if (w > 0) {
-                out.append("\n  ...");
-            }
-            for (int line = window.start(); line <= window.end(); line++) {
-                if (rendered >= lineBudget) {
-                    truncated = true;
-                    break;
-                }
-                if (!out.isEmpty()) {
-                    out.append('\n');
-                }
-                out.append(line).append(": ").append(clipLine(lines.get(line - 1), MAX_POST_EDIT_LINE_CHARS));
-                rendered++;
+            if (w > 0) out.append("\n  ...");
+            LineRange window = windows.get(w);
+            int windowLen = window.end() - window.start() + 1;
+            int toRender = Math.min(windowLen, lineBudget - rendered);
+            appendPreviewLines(out, lines, window.start(), window.start() + toRender - 1);
+            rendered += toRender;
+            if (toRender < windowLen) {
+                truncated = true;
+                break;
             }
         }
         return new PreviewChunk(out.toString(), rendered, truncated);
+    }
+
+    private static void appendPreviewLines(StringBuilder out, List<String> lines, int startLine, int endLine) {
+        for (int line = startLine; line <= endLine; line++) {
+            if (!out.isEmpty()) out.append('\n');
+            out.append(line).append(": ").append(clipLine(lines.get(line - 1), MAX_POST_EDIT_LINE_CHARS));
+        }
     }
 
     private static List<LineRange> expandAndMergePreviewWindows(List<LineRange> editedRanges, int totalLines) {

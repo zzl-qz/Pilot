@@ -157,13 +157,7 @@ abstract class EditFileOperation extends PromptedTool {
             if (path == null) {
                 return null;
             }
-            Map<String, Object> editItem = new LinkedHashMap<>();
-            for (Map.Entry<?, ?> kv : map.entrySet()) {
-                if (kv.getKey() instanceof String key) {
-                    editItem.put(key, kv.getValue());
-                }
-            }
-            grouped.computeIfAbsent(path, ignored -> new ArrayList<>()).add(editItem);
+            grouped.computeIfAbsent(path, ignored -> new ArrayList<>()).add(copyStringKeyMap(map));
         }
         if (grouped.size() < 2) {
             return null;
@@ -302,12 +296,7 @@ abstract class EditFileOperation extends PromptedTool {
         }
 
         Checks.isTrue(!entry.containsKey("content"), "files[" + index + "] 提供 content 新建文件时请同时设置 create: true");
-        Map<String, Object> editArgs = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> kv : entry.entrySet()) {
-            if (kv.getKey() instanceof String key) {
-                editArgs.put(key, kv.getValue());
-            }
-        }
+        Map<String, Object> editArgs = copyStringKeyMap(entry);
         try {
             return new FileSpec(rawPath, ExactEditBatch.parse(editArgs), false, null);
         } catch (IllegalArgumentException e) {
@@ -315,22 +304,23 @@ abstract class EditFileOperation extends PromptedTool {
         }
     }
 
+    private static Map<String, Object> copyStringKeyMap(Map<?, ?> source) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> kv : source.entrySet()) {
+            if (kv.getKey() instanceof String key) copy.put(key, kv.getValue());
+        }
+        return copy;
+    }
+
     private static boolean parseOptionalCreateFlag(Object raw, int index) {
-        if (raw == null) {
-            return false;
+        if (raw == null) return false;
+        if (raw instanceof Boolean flag) return flag;
+        if (!(raw instanceof String text)) {
+            throw new IllegalArgumentException("files[" + index + "] 的 create 必须是布尔值");
         }
-        if (raw instanceof Boolean flag) {
-            return flag;
-        }
-        if (raw instanceof String text) {
-            String trimmed = text.strip();
-            if ("true".equalsIgnoreCase(trimmed)) {
-                return true;
-            }
-            if ("false".equalsIgnoreCase(trimmed)) {
-                return false;
-            }
-        }
+        String trimmed = text.strip();
+        if ("true".equalsIgnoreCase(trimmed)) return true;
+        if ("false".equalsIgnoreCase(trimmed)) return false;
         throw new IllegalArgumentException("files[" + index + "] 的 create 必须是布尔值");
     }
 
@@ -361,18 +351,7 @@ abstract class EditFileOperation extends PromptedTool {
         if (args == null) {
             return List.of();
         }
-        if (args.get("files") instanceof List<?> rawFiles) {
-            List<String> result = new ArrayList<>();
-            for (Object item : rawFiles) {
-                if (item instanceof Map<?, ?> map) {
-                    String path = extractPathAlias(map);
-                    if (path != null) {
-                        result.add(path);
-                    }
-                }
-            }
-            return List.copyOf(result);
-        }
+        if (args.get("files") instanceof List<?> rawFiles) return extractBatchPaths(rawFiles);
         String single = resolveSinglePath(args);
         if (single != null) {
             return List.of(single);
@@ -382,6 +361,16 @@ abstract class EditFileOperation extends PromptedTool {
             return inferredBatch.stream().map(FileSpec::getRawPath).toList();
         }
         return List.of();
+    }
+
+    private static List<String> extractBatchPaths(List<?> rawFiles) {
+        List<String> result = new ArrayList<>();
+        for (Object item : rawFiles) {
+            if (!(item instanceof Map<?, ?> map)) continue;
+            String path = extractPathAlias(map);
+            if (path != null) result.add(path);
+        }
+        return List.copyOf(result);
     }
 
     @Override

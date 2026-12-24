@@ -128,29 +128,15 @@ public class HookCommandTool implements Tool {
         ExecutionRequest request = new ExecutionRequest(ProcessSupport.hookShell(command.spec().command()),
                 command.spec().command(), command.workspace(), command.workspace(), env, selected.settings().network(),
                 limits).withStdin(stdinPayload);
-        String sandboxLabel = "";
-        OsSandbox.Launch sandbox = null;
-        if (!selected.isolated()) {
-            SandboxMode sandboxMode = (permissionMode == PermissionMode.READ_ONLY || readOnly())
-                    ? SandboxMode.READ_ONLY : OsSandbox.currentMode();
-            sandbox = OsSandbox.wrap(request.argv(), command.workspace(), List.of(), sandboxMode);
-            if (sandbox.command().isEmpty()) {
-                sandbox.cleanup();
-                result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
-                return result.output();
-            }
-            Map<String, String> launchEnv = request.env();
-            if (sandbox.tempDir() != null) {
-                launchEnv = new LinkedHashMap<>(request.env());
-                String isolatedTemp = sandbox.tempDir().toString();
-                launchEnv.put("TMPDIR", isolatedTemp);
-                launchEnv.put("TEMP", isolatedTemp);
-                launchEnv.put("TMP", isolatedTemp);
-            }
-            request = new ExecutionRequest(sandbox.command(), request.script(), request.workdir(),
-                    request.workspaceRoot(), launchEnv, request.network(), request.limits(),
-                    request.dependencyCache(), request.stdin());
-            sandboxLabel = "\n" + sandbox.label();
+        OsSandbox.Launch sandbox = selected.isolated() ? null : wrapOsSandbox(request);
+        if (sandbox != null && sandbox.command().isEmpty()) {
+            sandbox.cleanup();
+            result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
+            return result.output();
+        }
+        String sandboxLabel = sandbox == null ? "" : "\n" + sandbox.label();
+        if (sandbox != null) {
+            request = applySandboxLaunch(request, sandbox);
         }
 
         ExecutionResult executed;
@@ -168,13 +154,34 @@ public class HookCommandTool implements Tool {
         return result.output();
     }
 
+    private OsSandbox.Launch wrapOsSandbox(ExecutionRequest request) {
+        SandboxMode sandboxMode = (permissionMode == PermissionMode.READ_ONLY || readOnly())
+                ? SandboxMode.READ_ONLY : OsSandbox.currentMode();
+        return OsSandbox.wrap(request.argv(), command.workspace(), List.of(), sandboxMode);
+    }
+
+    private static ExecutionRequest applySandboxLaunch(ExecutionRequest request, OsSandbox.Launch sandbox) {
+        Map<String, String> launchEnv = withSandboxTempEnv(request.env(), sandbox);
+        return new ExecutionRequest(sandbox.command(), request.script(), request.workdir(),
+                request.workspaceRoot(), launchEnv, request.network(), request.limits(),
+                request.dependencyCache(), request.stdin());
+    }
+
+    private static Map<String, String> withSandboxTempEnv(Map<String, String> baseEnv, OsSandbox.Launch sandbox) {
+        if (sandbox.tempDir() == null) return baseEnv;
+        Map<String, String> launchEnv = new LinkedHashMap<>(baseEnv);
+        String isolatedTemp = sandbox.tempDir().toString();
+        launchEnv.put("TMPDIR", isolatedTemp);
+        launchEnv.put("TEMP", isolatedTemp);
+        launchEnv.put("TMP", isolatedTemp);
+        return launchEnv;
+    }
+
     private Map<String, String> hookEnv(Map<String, Object> args) {
         Map<String, String> env = new LinkedHashMap<>();
         env.put("PILOT_WORKSPACE", command.workspace().toString());
         env.put("PILOT_HOOK_SOURCE", command.source().toString());
-        if (args == null) {
-            return env;
-        }
+        if (args == null) return env;
         putIfPresent(env, "PILOT_HOOK_EVENT", args.get("event"));
         putIfPresent(env, "PILOT_TOOL_NAME", args.get("trigger_tool"));
         putIfPresent(env, "PILOT_TOOL_CALL_ID", args.get("trigger_call_id"));
@@ -182,12 +189,11 @@ public class HookCommandTool implements Tool {
         if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
             putIfPresent(env, "PILOT_TOOL_PATH", toolArgs.get("path"));
         }
-        if (args.get("lifecycle_payload") instanceof Map<?, ?> lifecycle) {
-            putIfPresent(env, "PILOT_SESSION_ID", lifecycle.get("session_id"));
-            putIfPresent(env, "PILOT_RUN_ID", lifecycle.get("run_id"));
-            putIfPresent(env, "PILOT_SUBAGENT_ID", lifecycle.get("agent_id"));
-            putIfPresent(env, "PILOT_NOTIFICATION_TYPE", lifecycle.get("notification_type"));
-        }
+        if (!(args.get("lifecycle_payload") instanceof Map<?, ?> lifecycle)) return env;
+        putIfPresent(env, "PILOT_SESSION_ID", lifecycle.get("session_id"));
+        putIfPresent(env, "PILOT_RUN_ID", lifecycle.get("run_id"));
+        putIfPresent(env, "PILOT_SUBAGENT_ID", lifecycle.get("agent_id"));
+        putIfPresent(env, "PILOT_NOTIFICATION_TYPE", lifecycle.get("notification_type"));
         return env;
     }
 
@@ -197,32 +203,7 @@ public class HookCommandTool implements Tool {
         payload.put("tool_name", args == null ? "" : String.valueOf(args.getOrDefault("trigger_tool", "")));
         payload.put("cwd", command.workspace().toString());
         payload.put("workspace", command.workspace().toString());
-        if (args != null) {
-            Object callId = args.get("trigger_call_id");
-            if (callId != null && !callId.toString().isBlank()) {
-                payload.put("tool_call_id", callId.toString());
-            }
-            if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
-                payload.put("tool_input", toolArgs);
-            }
-            Object response = args.get("trigger_response");
-            if (response != null) {
-                String text = response.toString();
-                payload.put("tool_response", text.length() > MAX_STDIN_RESPONSE_CHARS
-                        ? text.substring(0, MAX_STDIN_RESPONSE_CHARS) + "…" : text);
-            }
-            Object isError = args.get("trigger_error");
-            if (isError != null) {
-                payload.put("is_error", Boolean.parseBoolean(isError.toString()));
-            }
-            if (args.get("lifecycle_payload") instanceof Map<?, ?> extra) {
-                extra.forEach((k, v) -> {
-                    if (k != null && v != null) {
-                        payload.putIfAbsent(k.toString(), v);
-                    }
-                });
-            }
-        }
+        populateStdinPayload(payload, args);
         try {
             return MAPPER.writeValueAsString(payload) + "\n";
         } catch (RuntimeException ignored) {
@@ -230,13 +211,40 @@ public class HookCommandTool implements Tool {
         }
     }
 
-    private static void putIfPresent(Map<String, String> env, String key, Object value) {
-        if (value != null) {
-            String text = value.toString().strip();
-            if (!text.isEmpty()) {
-                env.put(key, text);
-            }
+    private static void populateStdinPayload(Map<String, Object> payload, Map<String, Object> args) {
+        if (args == null) return;
+        Object callId = args.get("trigger_call_id");
+        if (callId != null && !callId.toString().isBlank()) {
+            payload.put("tool_call_id", callId.toString());
         }
+        if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
+            payload.put("tool_input", toolArgs);
+        }
+        Object response = args.get("trigger_response");
+        if (response != null) {
+            String text = response.toString();
+            payload.put("tool_response", text.length() > MAX_STDIN_RESPONSE_CHARS
+                    ? text.substring(0, MAX_STDIN_RESPONSE_CHARS) + "…" : text);
+        }
+        Object isError = args.get("trigger_error");
+        if (isError != null) {
+            payload.put("is_error", Boolean.parseBoolean(isError.toString()));
+        }
+        mergeLifecyclePayload(payload, args.get("lifecycle_payload"));
+    }
+
+    private static void mergeLifecyclePayload(Map<String, Object> payload, Object raw) {
+        if (!(raw instanceof Map<?, ?> extra)) return;
+        for (Map.Entry<?, ?> entry : extra.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) continue;
+            payload.putIfAbsent(entry.getKey().toString(), entry.getValue());
+        }
+    }
+
+    private static void putIfPresent(Map<String, String> env, String key, Object value) {
+        if (value == null) return;
+        String text = value.toString().strip();
+        if (!text.isEmpty()) env.put(key, text);
     }
 
     public Hooks.CommandResult result(String deniedOutput) {

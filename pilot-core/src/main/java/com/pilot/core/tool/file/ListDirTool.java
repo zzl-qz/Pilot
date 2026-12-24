@@ -47,14 +47,8 @@ public class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
         }
 
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
-        if (!dir.equals(paths.root())) {
-            SensitiveFileGuard.Decision dirDecision = sensitiveGuard.checkDirectory(target, dir);
-            if (dirDecision.blocked()) {
-                return dirDecision.reason() == SensitiveFileGuard.BlockReason.WORKSPACE_IGNORE
-                        ? "ERROR: 拒绝列出被忽略规则排除的目录: " + paths.display(dir) + "（命中 " + dirDecision.source() + "）"
-                        : "ERROR: 拒绝列出敏感目录: " + paths.display(dir) + "（受 SensitiveFileGuard 保护）";
-            }
-        }
+        String blockedError = checkDirectoryBlocked(target, dir, sensitiveGuard);
+        if (blockedError != null) return blockedError;
 
         try (Stream<Path> stream = Files.list(dir)) {
             // 隐藏白名单之外、敏感凭据及工作区忽略的条目
@@ -69,13 +63,7 @@ public class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
             StringBuilder out = new StringBuilder()
                     .append("目录: ").append(paths.display(dir)).append("（").append(entries.size()).append(" 项）");
             for (int i = 0; i < limit; i++) {
-                Path entry = entries.get(i);
-                out.append('\n');
-                if (Files.isDirectory(entry)) {
-                    out.append(entry.getFileName()).append('/');
-                } else {
-                    out.append(entry.getFileName()).append("  (").append(sizeOf(entry)).append(" B)");
-                }
+                appendEntryLine(out, entries.get(i));
             }
             if (entries.size() > limit) {
                 out.append("\n… 已截断（仅显示前 ").append(limit).append(" 项）");
@@ -83,6 +71,24 @@ public class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
             return out.toString();
         } catch (IOException e) {
             return "ERROR: 读取目录失败: " + e.getMessage();
+        }
+    }
+
+    private String checkDirectoryBlocked(String target, Path dir, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        if (dir.equals(paths.root())) return null;
+        SensitiveFileGuard.Decision dirDecision = sensitiveGuard.checkDirectory(target, dir);
+        if (!dirDecision.blocked()) return null;
+        return dirDecision.reason() == SensitiveFileGuard.BlockReason.WORKSPACE_IGNORE
+                ? "ERROR: 拒绝列出被忽略规则排除的目录: " + paths.display(dir) + "（命中 " + dirDecision.source() + "）"
+                : "ERROR: 拒绝列出敏感目录: " + paths.display(dir) + "（受 SensitiveFileGuard 保护）";
+    }
+
+    private static void appendEntryLine(StringBuilder out, Path entry) {
+        out.append('\n');
+        if (Files.isDirectory(entry)) {
+            out.append(entry.getFileName()).append('/');
+        } else {
+            out.append(entry.getFileName()).append("  (").append(sizeOf(entry)).append(" B)");
         }
     }
 

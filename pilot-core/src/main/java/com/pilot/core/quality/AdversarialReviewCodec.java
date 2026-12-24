@@ -207,13 +207,7 @@ final class AdversarialReviewCodec {
         }
         Map<String, ToolCall> callsById = new LinkedHashMap<>();
         for (Message msg : messages) {
-            if ("assistant".equals(msg.role()) && msg.toolCalls() != null) {
-                for (ToolCall call : msg.toolCalls()) {
-                    if (call.callId() != null) {
-                        callsById.put(call.callId(), call);
-                    }
-                }
-            }
+            indexToolCalls(msg, callsById);
         }
         List<String> items = new ArrayList<>();
         int totalChars = 0;
@@ -239,40 +233,49 @@ final class AdversarialReviewCodec {
         return List.copyOf(items.reversed());
     }
 
+    private static void indexToolCalls(Message msg, Map<String, ToolCall> callsById) {
+        if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) return;
+        for (ToolCall call : msg.toolCalls()) {
+            if (call.callId() != null) callsById.put(call.callId(), call);
+        }
+    }
+
     private static String extractJsonObject(String raw) {
         String cleaned = THINK_BLOCK.matcher(raw).replaceAll("").strip();
         Matcher fenced = FENCED_JSON.matcher(cleaned);
-        if (fenced.find()) {
-            return fenced.group(1).strip();
-        }
+        if (fenced.find()) return fenced.group(1).strip();
         int start = cleaned.indexOf('{');
         while (start >= 0) {
-            int depth = 0;
-            boolean inString = false;
-            boolean escaped = false;
-            for (int i = start; i < cleaned.length(); i++) {
-                char c = cleaned.charAt(i);
-                if (escaped) {
-                    escaped = false;
-                    continue;
-                }
-                if (c == '\\' && inString) {
-                    escaped = true;
-                    continue;
-                }
-                if (c == '"') {
-                    inString = !inString;
-                } else if (!inString) {
-                    if (c == '{') {
-                        depth++;
-                    } else if (c == '}' && --depth == 0) {
-                        return cleaned.substring(start, i + 1);
-                    }
-                }
-            }
+            int end = findBalancedJsonEnd(cleaned, start);
+            if (end >= 0) return cleaned.substring(start, end + 1);
             start = cleaned.indexOf('{', start + 1);
         }
         return null;
+    }
+
+    private static int findBalancedJsonEnd(String text, int start) {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (c == '\\' && inString) {
+                escaped = true;
+                continue;
+            }
+            if (c == '"') {
+                inString = !inString;
+                continue;
+            }
+            if (inString) continue;
+            if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     /**

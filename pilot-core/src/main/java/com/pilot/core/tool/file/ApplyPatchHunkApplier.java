@@ -222,30 +222,40 @@ final class ApplyPatchHunkApplier {
                 continue;
             }
             if (line.text().isBlank()) {
-                if (fileIdx < spanLimit && lines.get(position + fileIdx).isBlank()) {
-                    if (mark == ' ') {
-                        replacement.add(lines.get(position + fileIdx));
-                    }
-                    fileIdx++;
-                }
+                fileIdx = consumeMatchingBlank(lines, position, fileIdx, spanLimit, mark, replacement);
                 prevMark = mark;
                 continue;
             }
-            while (fileIdx < spanLimit && lines.get(position + fileIdx).isBlank()) {
-                if (mark == ' ' || prevMark != '-') {
-                    replacement.add(lines.get(position + fileIdx));
-                }
-                fileIdx++;
-            }
-            if (fileIdx < spanLimit) {
-                if (mark == ' ') {
-                    replacement.add(lines.get(position + fileIdx));
-                }
-                fileIdx++;
-            }
+            fileIdx = copySkippedBlanks(lines, position, fileIdx, spanLimit, mark == ' ' || prevMark != '-',
+                    replacement);
+            fileIdx = consumeAlignedLine(lines, position, fileIdx, spanLimit, mark, replacement);
             prevMark = mark;
         }
         return replacement;
+    }
+
+    private static int consumeMatchingBlank(List<String> lines, int position, int fileIdx, int spanLimit,
+            char mark, List<String> replacement) {
+        if (fileIdx >= spanLimit || !lines.get(position + fileIdx).isBlank()) return fileIdx;
+        if (mark == ' ') replacement.add(lines.get(position + fileIdx));
+        return fileIdx + 1;
+    }
+
+    private static int copySkippedBlanks(List<String> lines, int position, int fileIdx, int spanLimit,
+            boolean preserve, List<String> replacement) {
+        int idx = fileIdx;
+        while (idx < spanLimit && lines.get(position + idx).isBlank()) {
+            if (preserve) replacement.add(lines.get(position + idx));
+            idx++;
+        }
+        return idx;
+    }
+
+    private static int consumeAlignedLine(List<String> lines, int position, int fileIdx, int spanLimit,
+            char mark, List<String> replacement) {
+        if (fileIdx >= spanLimit) return fileIdx;
+        if (mark == ' ') replacement.add(lines.get(position + fileIdx));
+        return fileIdx + 1;
     }
 
     private static void replaceLines(List<String> lines, int position, int oldCount, List<String> replacement) {
@@ -281,21 +291,22 @@ final class ApplyPatchHunkApplier {
             char mark = ordered.get(i).mark();
             if (mark == ' ') {
                 oldOffset++;
-            } else if (mark == '-') {
+                continue;
+            }
+            if (mark == '-') {
                 int lineNo = originalPosition + oldOffset + 1;
                 first = Math.min(first, lineNo);
                 last = Math.max(last, lineNo);
                 oldOffset++;
-            } else {
-                boolean pairedWithDelete = (i > 0 && ordered.get(i - 1).mark() == '-')
-                        || (i + 1 < ordered.size() && ordered.get(i + 1).mark() == '-');
-                if (!pairedWithDelete) {
-                    int anchor = oldOffset == 0 && oldCount > 0 ? originalPosition + 1
-                            : Math.max(1, originalPosition + oldOffset);
-                    first = Math.min(first, anchor);
-                    last = Math.max(last, anchor);
-                }
+                continue;
             }
+            boolean pairedWithDelete = (i > 0 && ordered.get(i - 1).mark() == '-')
+                    || (i + 1 < ordered.size() && ordered.get(i + 1).mark() == '-');
+            if (pairedWithDelete) continue;
+            int anchor = oldOffset == 0 && oldCount > 0 ? originalPosition + 1
+                    : Math.max(1, originalPosition + oldOffset);
+            first = Math.min(first, anchor);
+            last = Math.max(last, anchor);
         }
         if (first <= last) {
             return new int[] {first, last};

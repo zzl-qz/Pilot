@@ -57,12 +57,9 @@ class PromptTemplateLoader {
      */
     String get(String name) {
         requireValidName(name);
-        if (externalDir != null) {
-            Path file = externalDir.resolve(name + SUFFIX);
-            if (Files.isRegularFile(file)) {
-                return readFile(file);
-            }
-        }
+        if (externalDir == null) return cache.computeIfAbsent(name, this::readClasspath);
+        Path file = externalDir.resolve(name + SUFFIX);
+        if (Files.isRegularFile(file)) return readFile(file);
         return cache.computeIfAbsent(name, this::readClasspath);
     }
 

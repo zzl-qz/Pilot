@@ -59,12 +59,8 @@ final class HookConfigLoader {
         Set<Path> bundleHooks = new LinkedHashSet<>();
         Path userPlugins = userHome == null ? null : userHome.resolve(".pilot").resolve("plugins");
         bundleHooks.addAll(PluginBundleRegistry.forWorkspace(userPlugins, workspace).activeHookFiles());
-        if (extraHookFiles != null) {
-            for (Path extra : extraHookFiles) {
-                if (extra != null) {
-                    bundleHooks.add(extra.toAbsolutePath().normalize());
-                }
-            }
+        for (Path extra : extraHookFiles == null ? List.<Path>of() : extraHookFiles) {
+            if (extra != null) bundleHooks.add(extra.toAbsolutePath().normalize());
         }
         for (Path hookFile : bundleHooks) {
             merge(merged, hookFile, workspace, false, skipped);

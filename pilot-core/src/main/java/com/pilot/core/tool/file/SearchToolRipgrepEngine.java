@@ -155,35 +155,24 @@ final class SearchToolRipgrepEngine {
 
         for (String line : text.lines().toList()) {
             if (contextLines > 0 && "--".equals(line)) {
-                if (!matches.isEmpty()) {
-                    pendingSeparator = true;
-                }
+                pendingSeparator = pendingSeparator || !matches.isEmpty();
                 continue;
             }
             SearchTool.ParsedRgLine parsed = parseLine(base, isDir, line, contextLines > 0, existingFiles);
-            if (parsed == null) {
-                continue;
-            }
+            if (parsed == null) continue;
             Path matched = isDir ? base.resolve(parsed.getFile()) : base;
             // 二次过滤：按子 Agent 视图、.git 边界与敏感凭据守卫收口 rg 输出
             if (!paths.allows(matched) || SearchToolQuery.isInsideGitDir(paths.root(), matched)
                     || isSensitiveFile(paths, sensitiveGuard, matched)) {
                 continue;
             }
-            if (pendingSeparator) {
-                matches.add("--");
-                pendingSeparator = false;
-                if (matches.size() > limit) {
-                    break;
-                }
-            }
+            if (pendingSeparator && appendSeparatorOverLimit(matches, limit)) break;
+            pendingSeparator = false;
             String display = paths.display(matched);
             matches.add(parsed.isContext()
                     ? SearchToolQuery.formatContext(display, parsed.getLineNumber(), parsed.getContent())
                     : SearchToolQuery.formatMatch(display, parsed.getLineNumber(), parsed.getContent()));
-            if (matches.size() > limit) {
-                break;
-            }
+            if (matches.size() > limit) break;
         }
         return Optional.of(matches);
     }
@@ -199,12 +188,8 @@ final class SearchToolRipgrepEngine {
         }
 
         // 单文件检索时优先按目标文件名精准定位分隔符
-        if (!isDir && base != null && base.getFileName() != null) {
-            SearchTool.ParsedRgLine matchedSingle = parseSingleFileContextLine(line, base.getFileName().toString());
-            if (matchedSingle != null) {
-                return matchedSingle;
-            }
-        }
+        SearchTool.ParsedRgLine matchedSingle = tryParseSingleFileContextLine(base, isDir, line);
+        if (matchedSingle != null) return matchedSingle;
 
         Matcher matcher = SearchToolQuery.RG_LINE_MARKER.matcher(line);
         matcher.region(searchFrom, line.length());
@@ -248,23 +233,29 @@ final class SearchToolRipgrepEngine {
                 pendingSeparator = pendingSeparator || (contextLines > 0 && line.separatorBefore() && !matches.isEmpty());
                 continue;
             }
-            if (contextLines > 0 && (line.separatorBefore() || pendingSeparator) && !matches.isEmpty()) {
-                matches.add("--");
-                pendingSeparator = false;
-                if (matches.size() > limit) {
-                    break;
-                }
-            }
+            boolean needSeparator = contextLines > 0
+                    && (line.separatorBefore() || pendingSeparator)
+                    && !matches.isEmpty();
+            if (needSeparator && appendSeparatorOverLimit(matches, limit)) break;
+            if (needSeparator) pendingSeparator = false;
             String display = paths.display(matched);
             String lineNum = Integer.toString(line.lineNumber());
             matches.add(line.context()
                     ? SearchToolQuery.formatContext(display, lineNum, line.content())
                     : SearchToolQuery.formatMatch(display, lineNum, line.content()));
-            if (matches.size() > limit) {
-                break;
-            }
+            if (matches.size() > limit) break;
         }
         return matches;
+    }
+
+    private static boolean appendSeparatorOverLimit(List<String> matches, int limit) {
+        matches.add("--");
+        return matches.size() > limit;
+    }
+
+    private static SearchTool.ParsedRgLine tryParseSingleFileContextLine(Path base, boolean isDir, String line) {
+        if (isDir || base == null || base.getFileName() == null) return null;
+        return parseSingleFileContextLine(line, base.getFileName().toString());
     }
 
     private static boolean isSingleFileExcludedByGlob(Path base, boolean isDir, String glob) {

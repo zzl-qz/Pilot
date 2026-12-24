@@ -104,19 +104,20 @@ final class OfficeDocx {
             List<String> values = rows.get(r);
             boolean header = r == 0;
             for (int c = 0; c < columns; c++) {
-                XWPFTableCell cell = table.getRow(r).getCell(c);
-                if (header) {
-                    cell.setColor("F3F4F6");
-                }
                 String value = c < values.size() ? values.get(c) : "";
-                XWPFParagraph p = cell.getParagraphs().isEmpty() ? cell.addParagraph() : cell.getParagraphs().getFirst();
-                p.setSpacingAfter(40);
-                XWPFRun run = p.createRun();
-                run.setText(value);
-                run.setBold(header);
-                run.setFontSize(10);
-                run.setColor(header ? "111827" : "374151");
+                writeTableCell(table.getRow(r).getCell(c), value, header);
             }
         }
+    }
+
+    private static void writeTableCell(XWPFTableCell cell, String value, boolean header) {
+        if (header) cell.setColor("F3F4F6");
+        XWPFParagraph p = cell.getParagraphs().isEmpty() ? cell.addParagraph() : cell.getParagraphs().getFirst();
+        p.setSpacingAfter(40);
+        XWPFRun run = p.createRun();
+        run.setText(value);
+        run.setBold(header);
+        run.setFontSize(10);
+        run.setColor(header ? "111827" : "374151");
     }
 }

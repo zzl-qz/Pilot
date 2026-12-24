@@ -56,11 +56,7 @@ final class VerificationCommandClassifier {
             List<String> lowerTokens = origTokens.stream().map(t -> t.toLowerCase(Locale.ROOT)).toList();
             if (currentDir != null && lowerTokens.size() == 2
                     && "cd".equals(ShellCommandSupport.bare(lowerTokens.getFirst()))) {
-                try {
-                    currentDir = currentDir.resolve(origTokens.get(1)).toAbsolutePath().normalize();
-                } catch (InvalidPathException ignored) {
-                    currentDir = null;
-                }
+                currentDir = resolveCdDir(currentDir, origTokens.get(1));
                 continue;
             }
             Kind kind = classifyTokens(lowerTokens, origTokens, currentDir, depth);
@@ -72,6 +68,14 @@ final class VerificationCommandClassifier {
             }
         }
         return best;
+    }
+
+    private static Path resolveCdDir(Path currentDir, String target) {
+        try {
+            return currentDir.resolve(target).toAbsolutePath().normalize();
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
     }
 
     private static Kind classifyTokens(List<String> tokens) {
@@ -302,24 +306,16 @@ final class VerificationCommandClassifier {
     }
 
     private static Kind classifyPython(List<String> args) {
-        if (args.size() >= 2 && "-m".equals(args.getFirst())) {
-            String module = args.get(1);
-            List<String> rest = args.subList(2, args.size());
-            if ("pytest".equals(module)) {
-                return ShellCommandSupport.hasAnyFlag(rest, ShellCommandSupport.PYTEST_DRY_RUN_FLAGS)
-                        ? Kind.OTHER : Kind.TEST;
-            }
-            if (PYTHON_TEST_MODULES.contains(module)) {
-                return Kind.TEST;
-            }
-            if (PYTHON_BUILD_MODULES.contains(module)) {
-                return Kind.BUILD;
-            }
-            if (PYTHON_ANALYZER_MODULES.contains(module)) {
-                return Kind.STATIC_ANALYSIS;
-            }
+        if (args.size() < 2 || !"-m".equals(args.getFirst())) return Kind.OTHER;
+        String module = args.get(1);
+        List<String> rest = args.subList(2, args.size());
+        if ("pytest".equals(module)) {
+            return ShellCommandSupport.hasAnyFlag(rest, ShellCommandSupport.PYTEST_DRY_RUN_FLAGS)
+                    ? Kind.OTHER : Kind.TEST;
         }
-        return Kind.OTHER;
+        if (PYTHON_TEST_MODULES.contains(module)) return Kind.TEST;
+        if (PYTHON_BUILD_MODULES.contains(module)) return Kind.BUILD;
+        return PYTHON_ANALYZER_MODULES.contains(module) ? Kind.STATIC_ANALYSIS : Kind.OTHER;
     }
 
     private static Kind classifyDeno(List<String> args) {

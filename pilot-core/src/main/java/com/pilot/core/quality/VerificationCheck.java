@@ -63,26 +63,27 @@ public final class VerificationCheck {
      * 按命令维度更新最新通过/失败状态，返回是否仍存在未恢复的失败命令
      */
     public static boolean updateCommandStatuses(Map<String, Boolean> statusByCommand, Collection<String> checks) {
-        if (checks != null) {
-            for (String line : checks) {
-                String key = commandKey(line);
-                if (key.isEmpty()) {
-                    continue;
-                }
-                if (isFailing(line)) {
-                    statusByCommand.put(key, false);
-                } else if (passingKind(line).qualifies()) {
-                    statusByCommand.put(key, true);
-                    // 后续通过的同级或更宽覆盖命令自然覆盖同范围的前序失败
-                    for (Map.Entry<String, Boolean> entry : statusByCommand.entrySet()) {
-                        if (Boolean.FALSE.equals(entry.getValue()) && supersedes(key, entry.getKey())) {
-                            entry.setValue(true);
-                        }
-                    }
-                }
+        if (checks == null) return statusByCommand.values().stream().anyMatch(passed -> !passed);
+        for (String line : checks) {
+            String key = commandKey(line);
+            if (key.isEmpty()) continue;
+            if (isFailing(line)) {
+                statusByCommand.put(key, false);
+            } else if (passingKind(line).qualifies()) {
+                statusByCommand.put(key, true);
+                markSupersededFailures(statusByCommand, key);
             }
         }
         return statusByCommand.values().stream().anyMatch(passed -> !passed);
+    }
+
+    private static void markSupersededFailures(Map<String, Boolean> statusByCommand, String passingKey) {
+        // 后续通过的同级或更宽覆盖命令自然覆盖同范围的前序失败
+        for (Map.Entry<String, Boolean> entry : statusByCommand.entrySet()) {
+            if (Boolean.FALSE.equals(entry.getValue()) && supersedes(passingKey, entry.getKey())) {
+                entry.setValue(true);
+            }
+        }
     }
 
     /**

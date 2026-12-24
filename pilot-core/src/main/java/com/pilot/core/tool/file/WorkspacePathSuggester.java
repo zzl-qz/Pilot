@@ -52,29 +52,9 @@ final class WorkspacePathSuggester {
             return "";
         }
         SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(paths.root());
-        List<String> entries = new ArrayList<>();
+        List<String> entries;
         try (Stream<Path> stream = Files.list(dir)) {
-            for (Path child : stream.toList()) {
-                Path fn = child.getFileName();
-                if (fn == null) {
-                    continue;
-                }
-                String name = fn.toString();
-                boolean isDir = Files.isDirectory(child);
-                if (isDir && SearchTool.SKIPPED_DIRECTORIES.contains(name)) {
-                    continue;
-                }
-                if (!paths.allows(child)) {
-                    continue;
-                }
-                String rel = paths.display(child);
-                boolean blocked = isDir
-                        ? guard.checkDirectory(rel, child).blocked()
-                        : guard.checkFile(rel, child).blocked();
-                if (!blocked) {
-                    entries.add(isDir ? name + "/" : name);
-                }
-            }
+            entries = collectPreviewEntries(paths, guard, stream);
         } catch (IOException | RuntimeException e) {
             log.debug("读取目录预览失败 {}: {}", dir, e.getMessage());
             return "";
@@ -90,6 +70,26 @@ final class WorkspacePathSuggester {
             out.append("\n- ").append(entries.get(i));
         }
         return out.toString();
+    }
+
+    private static List<String> collectPreviewEntries(PathValidator paths,
+                                                      SensitiveFileGuard.WorkspaceGuard guard,
+                                                      Stream<Path> stream) {
+        List<String> entries = new ArrayList<>();
+        for (Path child : stream.toList()) {
+            Path fn = child.getFileName();
+            if (fn == null) continue;
+            String name = fn.toString();
+            boolean isDir = Files.isDirectory(child);
+            if (isDir && SearchTool.SKIPPED_DIRECTORIES.contains(name)) continue;
+            if (!paths.allows(child)) continue;
+            String rel = paths.display(child);
+            boolean blocked = isDir
+                    ? guard.checkDirectory(rel, child).blocked()
+                    : guard.checkFile(rel, child).blocked();
+            if (!blocked) entries.add(isDir ? name + "/" : name);
+        }
+        return entries;
     }
 
     static String formatHint(PathValidator paths, String rawPath, boolean filesOnly) {
@@ -151,22 +151,17 @@ final class WorkspacePathSuggester {
             Files.walkFileTree(root, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (++visited[0] > MAX_VISITED_NODES) {
-                        return FileVisitResult.TERMINATE;
+                    if (++visited[0] > MAX_VISITED_NODES) return FileVisitResult.TERMINATE;
+                    if (dir.equals(root)) return FileVisitResult.CONTINUE;
+                    Path name = dir.getFileName();
+                    if (name != null && SearchTool.SKIPPED_DIRECTORIES.contains(name.toString())) {
+                        return FileVisitResult.SKIP_SUBTREE;
                     }
-                    if (!dir.equals(root)) {
-                        Path name = dir.getFileName();
-                        if (name != null && SearchTool.SKIPPED_DIRECTORIES.contains(name.toString())) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                        String display = paths.display(dir);
-                        if (guard.checkDirectory(display, dir).blocked()) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                        if (!filesOnly && paths.allows(dir)) {
-                            scoreEntry(display, name == null ? "" : name.toString(), targetName, targetStem,
-                                    parentTokens, matches);
-                        }
+                    String display = paths.display(dir);
+                    if (guard.checkDirectory(display, dir).blocked()) return FileVisitResult.SKIP_SUBTREE;
+                    if (!filesOnly && paths.allows(dir)) {
+                        scoreEntry(display, name == null ? "" : name.toString(), targetName, targetStem,
+                                parentTokens, matches);
                     }
                     return FileVisitResult.CONTINUE;
                 }
@@ -220,19 +215,19 @@ final class WorkspacePathSuggester {
                 baseScore = 30;
             }
         }
-        if (baseScore == 0) {
-            return;
-        }
-        int parentBonus = 0;
-        if (!parentTokens.isEmpty()) {
-            String[] segments = display.toLowerCase(Locale.ROOT).split("/");
-            for (int i = 0; i < segments.length - 1; i++) {
-                if (parentTokens.contains(segments[i])) {
-                    parentBonus += 10;
-                }
-            }
-        }
+        if (baseScore == 0) return;
+        int parentBonus = computeParentBonus(display, parentTokens);
         out.add(new Candidate(display, baseScore + parentBonus));
+    }
+
+    private static int computeParentBonus(String display, Set<String> parentTokens) {
+        if (parentTokens.isEmpty()) return 0;
+        int bonus = 0;
+        String[] segments = display.toLowerCase(Locale.ROOT).split("/");
+        for (int i = 0; i < segments.length - 1; i++) {
+            if (parentTokens.contains(segments[i])) bonus += 10;
+        }
+        return bonus;
     }
 
     private static String stripExtension(String name) {

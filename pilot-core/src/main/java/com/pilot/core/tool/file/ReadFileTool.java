@@ -51,6 +51,25 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         }
     }
 
+    /**
+     * 同轮读取去重后的实际补读窗口与提示语
+     */
+    @Getter
+    private static class CoverageWindow {
+
+        private final String immediateReply; // 100% 覆盖时的直接复用答复
+        private final String reusePrefix; // 部分覆盖时的前置提示语
+        private final int startLine; // 调整后的起始行
+        private final int lineCount; // 调整后的行数
+
+        private CoverageWindow(String immediateReply, String reusePrefix, int startLine, int lineCount) {
+            this.immediateReply = immediateReply;
+            this.reusePrefix = reusePrefix;
+            this.startLine = startLine;
+            this.lineCount = lineCount;
+        }
+    }
+
     public static final int DEFAULT_LINES = 400; // 默认单次读取行数
     private static final int MAX_LINES = 2_000; // 单次允许读取的最大行数
     static final int MAX_SLICE_CHARS = 20_000; // 单次返回切片字符上限（低于 ToolOutputPresenter 24,000 首尾压缩阈值）
@@ -113,32 +132,31 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
     @Override
     protected ToolResult executeResult(Args args) {
         String rawPath = args == null ? null : args.path();
-        if (rawPath != null) {
-            try {
-                ResolvedTarget target = resolveForRead(rawPath);
-                Path file = target.getFile();
-                String denied = deniedReadMessage(rawPath, target);
-                if (denied != null) {
-                    return ToolResult.text(denied);
-                }
-                if (Files.isRegularFile(file)) {
-                    if (MediaFileReader.isImage(file)) {
-                        return MediaFileReader.readImage(file, rawPath);
-                    }
-                    if (MediaFileReader.isPdf(file)) {
-                        return MediaFileReader.readPdf(file, rawPath, args.pages());
-                    }
-                    if (MediaFileReader.isOfficeText(file)) {
-                        return MediaFileReader.readOfficeText(file, rawPath);
-                    }
-                }
-            } catch (RuntimeException ignored) {
-                // 路径非法错误交由下方文本分支统一输出
-            } catch (IOException e) {
-                return ToolResult.text("ERROR: 读取失败: " + e.getMessage());
-            }
+        if (rawPath == null) return ToolResult.text(execute(args));
+        ToolResult direct = tryReadDirectResult(rawPath, args.pages());
+        return direct != null ? direct : ToolResult.text(execute(args));
+    }
+
+    private ToolResult tryReadDirectResult(String rawPath, String pages) {
+        try {
+            ResolvedTarget target = resolveForRead(rawPath);
+            String denied = deniedReadMessage(rawPath, target);
+            if (denied != null) return ToolResult.text(denied);
+            return readMediaIfSupported(target.getFile(), rawPath, pages);
+        } catch (RuntimeException ignored) {
+            // 路径非法错误交由下方文本分支统一输出
+            return null;
+        } catch (IOException e) {
+            return ToolResult.text("ERROR: 读取失败: " + e.getMessage());
         }
-        return ToolResult.text(execute(args));
+    }
+
+    private ToolResult readMediaIfSupported(Path file, String rawPath, String pages) throws IOException {
+        if (!Files.isRegularFile(file)) return null;
+        if (MediaFileReader.isImage(file)) return MediaFileReader.readImage(file, rawPath);
+        if (MediaFileReader.isPdf(file)) return MediaFileReader.readPdf(file, rawPath, pages);
+        if (MediaFileReader.isOfficeText(file)) return MediaFileReader.readOfficeText(file, rawPath);
+        return null;
     }
 
     @Override
@@ -207,54 +225,61 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
                 && tracker.isTargetedNarrowSlice(file, seen, coverage.resolvedStart(), coverage.resolvedEnd());
 
         // 若请求区间大部分已在同轮交付，则直接提示复用或仅补读缺失子区间
-        String reuse = "";
-        int effectiveStart = startLine;
-        int effectiveCount = lineCount;
-        if (!seen.isEmpty() && !targetedNarrowReread && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
-            int pct = (int) (coverage.overlapRatio() * 100);
-            String requested = coverage.resolvedStart() == coverage.resolvedEnd()
-                    ? "第 " + coverage.resolvedStart() + " 行"
-                    : "第 " + coverage.resolvedStart() + "-" + coverage.resolvedEnd() + " 行";
-            reuse = "文件未变化，沿用刚才读过的 " + displayPath + "（请求" + requested + "已有 " + pct + "% 覆盖；已交付区间："
-                    + ReadGuard.LineRange.formatAll(coverage.delivered()) + "）。";
-            if (coverage.overlapRatio() == 1.0) {
-                return reuse + "原文已在上文历史消息中完整返回，请直接基于上文推进修改或验证，勿重复调用 read_file；如需查看其他部分，请指定未覆盖的 start_line。";
-            }
-            effectiveStart = coverage.resolvedStart();
-            int end = coverage.resolvedEnd();
-            for (ReadGuard.LineRange range : coverage.delivered()) {
-                if (range.start() <= effectiveStart && range.end() >= effectiveStart) {
-                    effectiveStart = range.end() + 1;
-                }
-                if (range.start() <= end && range.end() >= end) {
-                    end = range.start() - 1;
-                }
-            }
-            effectiveCount = end - effectiveStart + 1;
-            reuse += "以下补充缺失区间。\n";
-        }
+        CoverageWindow window = resolveCoverageWindow(
+                displayPath, seen, targetedNarrowReread, coverage, startLine, lineCount);
+        if (window.getImmediateReply() != null) return window.getImmediateReply();
+        String reuse = window.getReusePrefix();
 
         if (Files.size(file) > MAX_TEXT_FILE_BYTES) {
             return "ERROR: 文件超过 16 MB 文本读取上限（" + Files.size(file) + " 字节），请改用 search_text 定位或用脚本分段查看: " + rawPath;
         }
 
-        ReadFileSlicer.ReadResult slice = ReadFileSlicer.readSlice(file, effectiveStart, effectiveCount, showAnchors);
+        ReadFileSlicer.ReadResult slice = ReadFileSlicer.readSlice(
+                file, window.getStartLine(), window.getLineCount(), showAnchors);
 
         // 实际返回行内容或 0 字节空文件时登记观察态以允许编辑/删除；越界与只读附件不解锁写操作
-        if (!attachment && (slice.isHasLines() || slice.getTotalLines() == 0)) {
-            if (!reads.observedRead(file, seen, slice.getStartLine(), slice.getEndLine(), slice.getTotalLines())) {
-                return "ERROR: 读取期间文件已变化，请重新 read_file 核对原文: " + rawPath;
-            }
-            if (slice.isHasLines() && !slice.isCharCapped()) {
-                int deliveredLines = slice.getEndLine() - slice.getStartLine() + 1;
-                if (deliveredLines <= ReadTracker.TINY_READ_LINES && slice.getEndLine() < slice.getTotalLines()
-                        && coverage.tinyReadCount() + 1 >= ReadTracker.TINY_READ_HINT_AT) {
-                    return reuse + slice.getText()
-                            + "\n（提示：已多次小窗口读取此文件，建议增大 line_count（如 400–800）一次读全相关类或函数，避免逐段碎读；同轮可并行读取多个文件并合并修改）";
-                }
-            }
+        if (attachment || (!slice.isHasLines() && slice.getTotalLines() != 0)) {
+            return reuse + slice.getText();
         }
-        return reuse + slice.getText();
+        if (!reads.observedRead(file, seen, slice.getStartLine(), slice.getEndLine(), slice.getTotalLines())) {
+            return "ERROR: 读取期间文件已变化，请重新 read_file 核对原文: " + rawPath;
+        }
+        return reuse + slice.getText() + tinyReadHint(slice, coverage);
+    }
+
+    private CoverageWindow resolveCoverageWindow(String displayPath, String seen, boolean targetedNarrowReread,
+                                                 ReadGuard.ReadCoverage coverage, int startLine, int lineCount) {
+        if (seen.isEmpty() || targetedNarrowReread || coverage.overlapRatio() < ReadTracker.OVERLAP_DEDUP_RATIO) {
+            return new CoverageWindow(null, "", startLine, lineCount);
+        }
+        int pct = (int) (coverage.overlapRatio() * 100);
+        String requested = coverage.resolvedStart() == coverage.resolvedEnd()
+                ? "第 " + coverage.resolvedStart() + " 行"
+                : "第 " + coverage.resolvedStart() + "-" + coverage.resolvedEnd() + " 行";
+        String reuse = "文件未变化，沿用刚才读过的 " + displayPath + "（请求" + requested + "已有 " + pct + "% 覆盖；已交付区间："
+                + ReadGuard.LineRange.formatAll(coverage.delivered()) + "）。";
+        if (coverage.overlapRatio() == 1.0) {
+            return new CoverageWindow(
+                    reuse + "原文已在上文历史消息中完整返回，请直接基于上文推进修改或验证，勿重复调用 read_file；如需查看其他部分，请指定未覆盖的 start_line。",
+                    reuse, startLine, lineCount);
+        }
+        int effectiveStart = coverage.resolvedStart();
+        int end = coverage.resolvedEnd();
+        for (ReadGuard.LineRange range : coverage.delivered()) {
+            if (range.start() <= effectiveStart && range.end() >= effectiveStart) effectiveStart = range.end() + 1;
+            if (range.start() <= end && range.end() >= end) end = range.start() - 1;
+        }
+        return new CoverageWindow(null, reuse + "以下补充缺失区间。\n", effectiveStart, end - effectiveStart + 1);
+    }
+
+    private static String tinyReadHint(ReadFileSlicer.ReadResult slice, ReadGuard.ReadCoverage coverage) {
+        if (!slice.isHasLines() || slice.isCharCapped()) return "";
+        int deliveredLines = slice.getEndLine() - slice.getStartLine() + 1;
+        if (deliveredLines > ReadTracker.TINY_READ_LINES || slice.getEndLine() >= slice.getTotalLines()
+                || coverage.tinyReadCount() + 1 < ReadTracker.TINY_READ_HINT_AT) {
+            return "";
+        }
+        return "\n（提示：已多次小窗口读取此文件，建议增大 line_count（如 400–800）一次读全相关类或函数，避免逐段碎读；同轮可并行读取多个文件并合并修改）";
     }
 
     private ResolvedTarget resolveForRead(String rawPath) {

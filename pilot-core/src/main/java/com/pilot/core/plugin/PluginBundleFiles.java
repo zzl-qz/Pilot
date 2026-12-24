@@ -36,14 +36,8 @@ final class PluginBundleFiles {
      */
     static PluginBundle.ComponentInventory inspectComponents(Path rootDir, PluginManifest.Components components) {
         Path skillsRoot = safeResolveInside(rootDir, components.skillsDir());
-        List<Path> skillDirs = List.of();
-        int skillCount = 0;
-        if (skillsRoot != null && isSafeDir(skillsRoot)) {
-            skillCount = countSkills(skillsRoot);
-            if (skillCount > 0) {
-                skillDirs = List.of(skillsRoot);
-            }
-        }
+        int skillCount = skillsRoot != null && isSafeDir(skillsRoot) ? countSkills(skillsRoot) : 0;
+        List<Path> skillDirs = skillCount > 0 ? List.of(skillsRoot) : List.of();
         List<Path> agentFiles = listMarkdownFiles(safeResolveInside(rootDir, components.agentsDir()));
         List<Path> ruleFiles = listMarkdownFiles(safeResolveInside(rootDir, components.rulesDir()));
         List<Path> mcpFiles = singleRegularFile(safeResolveInside(rootDir, components.mcpConfig()));

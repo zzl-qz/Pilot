@@ -196,26 +196,28 @@ final class ReviewPromptAndVerdict {
             return "（本轮未记录到有效构建/测试/静态分析验证命令）";
         }
         StringBuilder out = new StringBuilder();
-        if (!evidence.verificationChecks().isEmpty()) {
-            out.append("验证命令摘要：");
-            for (String check : evidence.verificationChecks()) {
-                out.append("\n- ").append(SecretScrubber.scrub(check));
-            }
-        }
-        if (!evidence.commandOutputs().isEmpty()) {
-            if (!out.isEmpty()) {
-                out.append("\n\n");
-            }
-            out.append("实测命令客观输出摘录（最新 ").append(evidence.commandOutputs().size()).append(" 条）：");
-            for (CommandObservation obs : evidence.commandOutputs()) {
-                out.append("\n[命令] ").append(SecretScrubber.scrub(obs.command())).append(" | 状态: ")
-                        .append(obs.status());
-                if (!obs.outputTail().isBlank()) {
-                    out.append('\n').append(SecretScrubber.scrub(obs.outputTail()));
-                }
-            }
-        }
+        appendVerificationChecks(out, evidence.verificationChecks());
+        appendCommandObservations(out, evidence.commandOutputs());
         return out.toString();
+    }
+
+    private static void appendVerificationChecks(StringBuilder out, List<String> checks) {
+        if (checks.isEmpty()) return;
+        out.append("验证命令摘要：");
+        for (String check : checks) {
+            out.append("\n- ").append(SecretScrubber.scrub(check));
+        }
+    }
+
+    private static void appendCommandObservations(StringBuilder out, List<CommandObservation> observations) {
+        if (observations.isEmpty()) return;
+        if (!out.isEmpty()) out.append("\n\n");
+        out.append("实测命令客观输出摘录（最新 ").append(observations.size()).append(" 条）：");
+        for (CommandObservation obs : observations) {
+            out.append("\n[命令] ").append(SecretScrubber.scrub(obs.command())).append(" | 状态: ")
+                    .append(obs.status());
+            if (!obs.outputTail().isBlank()) out.append('\n').append(SecretScrubber.scrub(obs.outputTail()));
+        }
     }
 
     private static String parseRefactorGuidance(Map<String, Object> args) {

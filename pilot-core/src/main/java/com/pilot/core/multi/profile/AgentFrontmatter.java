@@ -163,30 +163,23 @@ final class AgentFrontmatter {
             String trimmed = line.strip();
 
             // 块标量内部行原样透传，直到缩进回退到声明层或更外层
-            if (blockScalarIndent >= 0) {
-                if (trimmed.isEmpty() || indent > blockScalarIndent) {
-                    out.append(line);
-                    continue;
-                }
-                blockScalarIndent = -1;
+            if (blockScalarIndent >= 0 && (trimmed.isEmpty() || indent > blockScalarIndent)) {
+                out.append(line);
+                continue;
             }
+            blockScalarIndent = -1;
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
                 out.append(line);
                 continue;
             }
-            if (indent == 0 && !trimmed.startsWith("- ")) {
-                int colon = line.indexOf(':');
-                if (colon > 0) {
-                    currentKey = line.substring(0, colon).strip();
-                    String rawValue = line.substring(colon + 1).strip();
-                    if (BLOCK_SCALAR_HEADER.matcher(rawValue).matches()) {
-                        blockScalarIndent = indent;
-                        out.append(line);
-                        continue;
-                    }
-                    out.append(preprocessKeyLine(line, colon, currentKey, rawValue));
-                    continue;
-                }
+            int colon = indent == 0 && !trimmed.startsWith("- ") ? line.indexOf(':') : -1;
+            if (colon > 0) {
+                currentKey = line.substring(0, colon).strip();
+                String rawValue = line.substring(colon + 1).strip();
+                boolean blockScalar = BLOCK_SCALAR_HEADER.matcher(rawValue).matches();
+                blockScalarIndent = blockScalar ? indent : -1;
+                out.append(blockScalar ? line : preprocessKeyLine(line, colon, currentKey, rawValue));
+                continue;
             }
             if (trimmed.startsWith("- ") && currentKey != null && LIST_KEYS.contains(currentKey)) {
                 out.append(preprocessListItemLine(line, trimmed));
@@ -254,14 +247,15 @@ final class AgentFrontmatter {
         char quote = 0;
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if (quote != 0) {
-                if (quote == '"' && c == '\\' && i + 1 < value.length()) {
-                    i++;
-                } else if (c == quote) {
-                    quote = 0;
-                }
+            if (quote == '"' && c == '\\' && i + 1 < value.length()) {
+                i++;
                 continue;
             }
+            if (quote != 0 && c == quote) {
+                quote = 0;
+                continue;
+            }
+            if (quote != 0) continue;
             if (c == '\'' || c == '"') {
                 quote = c;
             } else if (c == '#' && i > 0 && Character.isWhitespace(value.charAt(i - 1))) {
@@ -280,14 +274,15 @@ final class AgentFrontmatter {
         char quote = 0;
         for (int i = 0; i < inner.length(); i++) {
             char c = inner.charAt(i);
-            if (quote != 0) {
-                if (quote == '"' && c == '\\' && i + 1 < inner.length()) {
-                    i++;
-                } else if (c == quote) {
-                    quote = 0;
-                }
+            if (quote == '"' && c == '\\' && i + 1 < inner.length()) {
+                i++;
                 continue;
             }
+            if (quote != 0 && c == quote) {
+                quote = 0;
+                continue;
+            }
+            if (quote != 0) continue;
             if (c == '\'' || c == '"') {
                 quote = c;
             } else if (c == ',') {
@@ -316,33 +311,37 @@ final class AgentFrontmatter {
      * 兼容 YAML 列表与逗号分隔文本；仅按逗号拆分以保留带空格的命令前缀（如 mvn test）
      */
     private static List<String> listValue(Object raw, String key) {
-        if (raw == null) {
-            return List.of();
-        }
-        List<String> items = new ArrayList<>();
+        if (raw == null) return List.of();
+        List<String> items;
         if (raw instanceof List<?> list) {
-            for (Object entry : list) {
-                if (entry == null) {
-                    continue;
-                }
-                Checks.isTrue(entry instanceof String, key + " 的元素必须是文本：" + entry);
-                String item = ((String) entry).strip();
-                if (!item.isEmpty()) {
-                    items.add(item);
-                }
-            }
+            items = parseListEntries(list, key);
         } else if (raw instanceof String text) {
-            for (String part : text.split("[,，]")) {
-                String item = part.strip();
-                if (!item.isEmpty()) {
-                    items.add(item);
-                }
-            }
+            items = parseCommaSeparated(text);
         } else {
             throw new IllegalArgumentException(key + " 必须是列表或逗号分隔文本");
         }
         Checks.isTrue(items.stream().distinct().count() == items.size(), key + " 存在重复项：" + raw);
         return List.copyOf(items);
+    }
+
+    private static List<String> parseListEntries(List<?> list, String key) {
+        List<String> items = new ArrayList<>();
+        for (Object entry : list) {
+            if (entry == null) continue;
+            Checks.isTrue(entry instanceof String, key + " 的元素必须是文本：" + entry);
+            String item = ((String) entry).strip();
+            if (!item.isEmpty()) items.add(item);
+        }
+        return items;
+    }
+
+    private static List<String> parseCommaSeparated(String text) {
+        List<String> items = new ArrayList<>();
+        for (String part : text.split("[,，]")) {
+            String item = part.strip();
+            if (!item.isEmpty()) items.add(item);
+        }
+        return items;
     }
 
     private static boolean parseWritable(Object raw) {

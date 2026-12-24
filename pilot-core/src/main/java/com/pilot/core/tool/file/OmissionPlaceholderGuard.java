@@ -50,27 +50,23 @@ final class OmissionPlaceholderGuard {
         if (addedLines == null || addedLines.isEmpty()) {
             return null;
         }
-        Set<String> allowed = new HashSet<>();
-        if (existingLines != null) {
-            for (String line : existingLines) {
-                if (line != null && !line.isBlank()) {
-                    allowed.add(line.strip());
-                }
-            }
-        }
+        Set<String> allowed = collectAllowedLines(existingLines);
         for (String line : addedLines) {
-            if (line == null || line.isBlank()) {
-                continue;
-            }
+            if (line == null || line.isBlank()) continue;
             String trimmed = line.strip();
-            if (allowed.contains(trimmed)) {
-                continue;
-            }
-            if (isOmissionPlaceholder(trimmed)) {
-                return trimmed;
-            }
+            if (allowed.contains(trimmed)) continue;
+            if (isOmissionPlaceholder(trimmed)) return trimmed;
         }
         return null;
+    }
+
+    private static Set<String> collectAllowedLines(List<String> existingLines) {
+        if (existingLines == null || existingLines.isEmpty()) return Set.of();
+        Set<String> allowed = new HashSet<>();
+        for (String line : existingLines) {
+            if (line != null && !line.isBlank()) allowed.add(line.strip());
+        }
+        return allowed;
     }
 
     static boolean isOmissionPlaceholder(String trimmedLine) {

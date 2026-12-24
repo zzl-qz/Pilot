@@ -82,89 +82,10 @@ public final class DocumentRenderer {
         List<String> applied = new ArrayList<>();
 
         try (PDDocument document = Loader.loadPDF(source.toFile())) {
-            // 1. 合并附加 PDF 页面
-            JsonNode merge = spec.path("merge");
-            if (merge.isArray()) {
-                OfficeSupport.requireArray(merge, 0, 8, "merge");
-                for (JsonNode item : merge) {
-                    Checks.isTrue(item.isString(), "merge 项必须是 PDF 文件名或工作区内路径");
-                    String name = item.asString();
-                    Path extra = resolveMergeTarget(name, paths, mergeBase);
-                    OfficeSupport.bounded(extra, OfficeSupport.MAX_OFFICE_BYTES);
-                    try (PDDocument other = Loader.loadPDF(extra.toFile())) {
-                        for (PDPage page : other.getPages()) {
-                            document.importPage(page);
-                        }
-                    }
-                    applied.add("合并 " + name);
-                }
-            }
-
-            // 2. 计算保留页集合并从后向前删除多余页
-            int total = document.getNumberOfPages();
-            Checks.isTrue(total >= 1 && total <= 200, "PDF 页数须为 1–200");
-            Set<Integer> keep = new HashSet<>();
-            for (int page = 1; page <= total; page++) {
-                keep.add(page);
-            }
-            JsonNode keepPages = spec.path("keep_pages");
-            if (keepPages.isArray()) {
-                keep.clear();
-                for (JsonNode item : keepPages) {
-                    int page = item.asInt();
-                    Checks.isTrue(page >= 1 && page <= total, "页码超出范围：" + page);
-                    keep.add(page);
-                }
-                applied.add("保留指定页");
-            }
-            JsonNode dropPages = spec.path("drop_pages");
-            if (dropPages.isArray()) {
-                for (JsonNode item : dropPages) {
-                    int page = item.asInt();
-                    Checks.isTrue(page >= 1 && page <= total, "页码超出范围：" + page);
-                    keep.remove(page);
-                }
-                applied.add("删除指定页");
-            }
-            Checks.isTrue(!keep.isEmpty(), "不能删除全部页面");
-            for (int page = total; page >= 1; page--) {
-                if (!keep.contains(page)) {
-                    document.removePage(page - 1);
-                }
-            }
-
-            // 3. 按需旋转指定页面
-            JsonNode rotate = spec.path("rotate");
-            if (rotate.isObject()) {
-                int degrees = rotate.path("degrees").asInt();
-                Checks.isTrue(degrees % 90 == 0 && Math.abs(degrees) <= 270, "旋转角度须为 90 的倍数且不超过 270");
-                JsonNode pages = rotate.path("pages");
-                OfficeSupport.requireArray(pages, 1, 200, "rotate.pages");
-                for (JsonNode item : pages) {
-                    int index = item.asInt() - 1;
-                    Checks.isTrue(index >= 0 && index < document.getNumberOfPages(),
-                            "旋转页码超出范围：" + item.asInt());
-                    PDPage page = document.getPage(index);
-                    page.setRotation((page.getRotation() + degrees + 360) % 360);
-                }
-                applied.add("旋转 " + pages.size() + " 页");
-            }
-
-            // 4. 叠加 ASCII 水印与页码
-            String watermark = OfficeSupport.text(spec, "watermark", 120, false);
-            Checks.isTrue(watermark.isBlank() || !OfficeFonts.needsEmbeddedFont(watermark),
-                    "水印只支持 ASCII 文本；中文水印请用 create_pdf 生成正式文档");
-            boolean pageNumbers = spec.path("page_numbers").asBoolean(false);
-            if (!watermark.isBlank() || pageNumbers) {
-                stampPages(document, watermark, pageNumbers);
-                if (!watermark.isBlank()) {
-                    applied.add("加水印");
-                }
-                if (pageNumbers) {
-                    applied.add("加页码");
-                }
-            }
-
+            mergePdfPages(document, spec.path("merge"), paths, mergeBase, applied);
+            prunePdfPages(document, spec, applied);
+            rotatePdfPages(document, spec.path("rotate"), applied);
+            applyPdfStamps(document, spec, applied);
             try (OutputStream out = Files.newOutputStream(target)) {
                 document.save(out);
             }
@@ -183,46 +104,136 @@ public final class DocumentRenderer {
         return FORMATS.stream().anyMatch(format -> lower.endsWith("." + format));
     }
 
-    private static Path resolveMergeTarget(String name, PathValidator paths, Path mergeBase) throws IOException {
-        if (mergeBase != null
-                && !name.contains("/")
-                && !name.contains("\\")
-                && name.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
-            Path normalizedBase = mergeBase.toAbsolutePath().normalize();
-            Path candidate = normalizedBase.resolve(name).normalize();
-            Checks.isTrue(candidate.startsWith(normalizedBase)
-                            && !Files.isSymbolicLink(candidate)
-                            && candidate.toRealPath().startsWith(normalizedBase.toRealPath()),
-                    "merge 文件名非法：" + name);
-            return candidate;
+    private static void mergePdfPages(PDDocument document, JsonNode merge, PathValidator paths, Path mergeBase,
+                                      List<String> applied) throws IOException {
+        if (!merge.isArray()) return;
+        OfficeSupport.requireArray(merge, 0, 8, "merge");
+        for (JsonNode item : merge) {
+            Checks.isTrue(item.isString(), "merge 项必须是 PDF 文件名或工作区内路径");
+            String name = item.asString();
+            importPdfPages(document, resolveMergeTarget(name, paths, mergeBase));
+            applied.add("合并 " + name);
         }
-        return paths.resolve(name);
+    }
+
+    private static void importPdfPages(PDDocument document, Path extra) throws IOException {
+        OfficeSupport.bounded(extra, OfficeSupport.MAX_OFFICE_BYTES);
+        try (PDDocument other = Loader.loadPDF(extra.toFile())) {
+            for (PDPage page : other.getPages()) {
+                document.importPage(page);
+            }
+        }
+    }
+
+    private static void prunePdfPages(PDDocument document, JsonNode spec, List<String> applied) {
+        int total = document.getNumberOfPages();
+        Checks.isTrue(total >= 1 && total <= 200, "PDF 页数须为 1–200");
+        Set<Integer> keep = new HashSet<>();
+        for (int page = 1; page <= total; page++) {
+            keep.add(page);
+        }
+        applyKeepPages(keep, spec.path("keep_pages"), total, applied);
+        applyDropPages(keep, spec.path("drop_pages"), total, applied);
+        Checks.isTrue(!keep.isEmpty(), "不能删除全部页面");
+        for (int page = total; page >= 1; page--) {
+            if (!keep.contains(page)) document.removePage(page - 1);
+        }
+    }
+
+    private static void applyKeepPages(Set<Integer> keep, JsonNode keepPages, int total, List<String> applied) {
+        if (!keepPages.isArray()) return;
+        keep.clear();
+        for (JsonNode item : keepPages) {
+            int page = item.asInt();
+            Checks.isTrue(page >= 1 && page <= total, "页码超出范围：" + page);
+            keep.add(page);
+        }
+        applied.add("保留指定页");
+    }
+
+    private static void applyDropPages(Set<Integer> keep, JsonNode dropPages, int total, List<String> applied) {
+        if (!dropPages.isArray()) return;
+        for (JsonNode item : dropPages) {
+            int page = item.asInt();
+            Checks.isTrue(page >= 1 && page <= total, "页码超出范围：" + page);
+            keep.remove(page);
+        }
+        applied.add("删除指定页");
+    }
+
+    private static void rotatePdfPages(PDDocument document, JsonNode rotate, List<String> applied) {
+        if (!rotate.isObject()) return;
+        int degrees = rotate.path("degrees").asInt();
+        Checks.isTrue(degrees % 90 == 0 && Math.abs(degrees) <= 270, "旋转角度须为 90 的倍数且不超过 270");
+        JsonNode pages = rotate.path("pages");
+        OfficeSupport.requireArray(pages, 1, 200, "rotate.pages");
+        for (JsonNode item : pages) {
+            int index = item.asInt() - 1;
+            Checks.isTrue(index >= 0 && index < document.getNumberOfPages(),
+                    "旋转页码超出范围：" + item.asInt());
+            PDPage page = document.getPage(index);
+            page.setRotation((page.getRotation() + degrees + 360) % 360);
+        }
+        applied.add("旋转 " + pages.size() + " 页");
+    }
+
+    private static void applyPdfStamps(PDDocument document, JsonNode spec, List<String> applied) throws IOException {
+        String watermark = OfficeSupport.text(spec, "watermark", 120, false);
+        Checks.isTrue(watermark.isBlank() || !OfficeFonts.needsEmbeddedFont(watermark),
+                "水印只支持 ASCII 文本；中文水印请用 create_pdf 生成正式文档");
+        boolean pageNumbers = spec.path("page_numbers").asBoolean(false);
+        if (watermark.isBlank() && !pageNumbers) return;
+        stampPages(document, watermark, pageNumbers);
+        if (!watermark.isBlank()) applied.add("加水印");
+        if (pageNumbers) applied.add("加页码");
+    }
+
+    private static Path resolveMergeTarget(String name, PathValidator paths, Path mergeBase) throws IOException {
+        if (mergeBase == null || name.contains("/") || name.contains("\\")
+                || !name.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+            return paths.resolve(name);
+        }
+        Path normalizedBase = mergeBase.toAbsolutePath().normalize();
+        Path candidate = normalizedBase.resolve(name).normalize();
+        Checks.isTrue(candidate.startsWith(normalizedBase)
+                        && !Files.isSymbolicLink(candidate)
+                        && candidate.toRealPath().startsWith(normalizedBase.toRealPath()),
+                "merge 文件名非法：" + name);
+        return candidate;
     }
 
     private static void stampPages(PDDocument document, String watermark, boolean pageNumbers) throws IOException {
         PDFont font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
         int pages = document.getNumberOfPages();
         for (int i = 0; i < pages; i++) {
-            PDPage page = document.getPage(i);
-            try (PDPageContentStream stream = new PDPageContentStream(
-                    document, page, PDPageContentStream.AppendMode.APPEND, true)) {
-                stream.beginText();
-                stream.setFont(font, 10f);
-                stream.setNonStrokingColor(0.6f, 0.6f, 0.6f);
-                if (!watermark.isBlank()) {
-                    stream.newLineAtOffset(60f, page.getMediaBox().getHeight() / 2f);
-                    stream.showText(watermark);
-                    stream.endText();
-                    stream.beginText();
-                    stream.setFont(font, 10f);
-                    stream.setNonStrokingColor(0.6f, 0.6f, 0.6f);
-                }
-                if (pageNumbers) {
-                    stream.newLineAtOffset(60f, 24f);
-                    stream.showText((i + 1) + " / " + pages);
-                }
-                stream.endText();
-            }
+            stampPage(document, document.getPage(i), font, watermark, pageNumbers, i + 1, pages);
         }
+    }
+
+    private static void stampPage(PDDocument document, PDPage page, PDFont font, String watermark,
+                                  boolean pageNumbers, int pageNumber, int totalPages) throws IOException {
+        try (PDPageContentStream stream = new PDPageContentStream(
+                document, page, PDPageContentStream.AppendMode.APPEND, true)) {
+            stream.beginText();
+            stream.setFont(font, 10f);
+            stream.setNonStrokingColor(0.6f, 0.6f, 0.6f);
+            writeWatermark(stream, font, page, watermark);
+            if (pageNumbers) {
+                stream.newLineAtOffset(60f, 24f);
+                stream.showText(pageNumber + " / " + totalPages);
+            }
+            stream.endText();
+        }
+    }
+
+    private static void writeWatermark(PDPageContentStream stream, PDFont font, PDPage page, String watermark)
+            throws IOException {
+        if (watermark.isBlank()) return;
+        stream.newLineAtOffset(60f, page.getMediaBox().getHeight() / 2f);
+        stream.showText(watermark);
+        stream.endText();
+        stream.beginText();
+        stream.setFont(font, 10f);
+        stream.setNonStrokingColor(0.6f, 0.6f, 0.6f);
     }
 }

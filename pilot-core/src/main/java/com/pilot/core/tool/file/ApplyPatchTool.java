@@ -89,15 +89,7 @@ public class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> implements Wr
         try {
             plan = planner.plan(operations);
         } catch (PatchException e) {
-            String errorText = formatPlanError(e.getMessage());
-            if (e.getFailedFile() != null) {
-                int failures = oscillationTracker.recordPatchFailure(e.getFailedFile());
-                if (failures >= EditOscillationTracker.PATCH_FAILURE_WARN_THRESHOLD) {
-                    errorText = errorText + "\n" + EditOscillationTracker.formatPatchFailureWarning(e.getDisplayPath(),
-                            failures, e.getHintLine());
-                }
-            }
-            return ToolResult.text(errorText);
+            return ToolResult.text(formatPatchFailure(e));
         } catch (IllegalArgumentException e) {
             return ToolResult.text(formatPlanError(e.getMessage()));
         } catch (RuntimeException e) {
@@ -159,17 +151,29 @@ public class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> implements Wr
         }
         // 同时用 PatchParser 复核归一化后的原始路径，防止超长填充路径或标准 Unified Diff 绕过审批门禁
         try {
-            List<Operation> ops = new PatchParser(normalized).parse();
-            for (Operation op : ops) {
-                if (FileWriteTool.isSensitiveTarget(paths, op.path())
-                        || (op.moveTo() != null && FileWriteTool.isSensitiveTarget(paths, op.moveTo()))) {
-                    return true;
-                }
-            }
+            return hasSensitiveOperation(new PatchParser(normalized).parse());
         } catch (RuntimeException ignored) {
             return false;
         }
+    }
+
+    private boolean hasSensitiveOperation(List<Operation> ops) {
+        for (Operation op : ops) {
+            if (FileWriteTool.isSensitiveTarget(paths, op.path())
+                    || (op.moveTo() != null && FileWriteTool.isSensitiveTarget(paths, op.moveTo()))) {
+                return true;
+            }
+        }
         return false;
+    }
+
+    private String formatPatchFailure(PatchException e) {
+        String errorText = formatPlanError(e.getMessage());
+        if (e.getFailedFile() == null) return errorText;
+        int failures = oscillationTracker.recordPatchFailure(e.getFailedFile());
+        if (failures < EditOscillationTracker.PATCH_FAILURE_WARN_THRESHOLD) return errorText;
+        return errorText + "\n"
+                + EditOscillationTracker.formatPatchFailureWarning(e.getDisplayPath(), failures, e.getHintLine());
     }
 
     private String finalizeCommitted(List<PlannedStep> committed, List<String> applied, List<Path> writtenTargets,

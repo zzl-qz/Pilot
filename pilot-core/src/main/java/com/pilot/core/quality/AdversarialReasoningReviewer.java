@@ -222,33 +222,39 @@ public class AdversarialReasoningReviewer {
         String sessionId = callerScope == null ? "" : callerScope.sessionId();
         String runId = callerScope == null ? "" : callerScope.runId();
         String effort = resolveReviewerEffort(callerScope == null ? "" : callerScope.reasoningEffort());
-        RuntimeException lastError = null;
+        RuntimeException[] lastError = {null};
         for (int attempt = 0; attempt < 2; attempt++) {
-            if (isCancelled.getAsBoolean()) {
-                return ReviewOutcome.skipped("cancelled");
-            }
-            try {
-                ModelResponse response = ModelRequestScope.within("adversarial-review", null, false,
-                        sessionId, runId, effort, () -> modelClient.chat(cleanMessages, List.of()));
-                if (isCancelled.getAsBoolean()) {
-                    return ReviewOutcome.skipped("cancelled");
-                }
-                return AdversarialReviewCodec.parseResponse(response == null ? "" : response.content());
-            } catch (RuntimeException e) {
-                lastError = e;
-                if (attempt >= 1 || !isTransientReviewerFailure(e) || isCancelled.getAsBoolean()) {
-                    break;
-                }
-                try {
-                    Thread.sleep(500L);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return ReviewOutcome.skipped("interrupted");
-                }
-            }
+            if (isCancelled.getAsBoolean()) return ReviewOutcome.skipped("cancelled");
+            ReviewOutcome outcome = runSingleAttempt(cleanMessages, sessionId, runId, effort, isCancelled, lastError);
+            if (outcome != null) return outcome;
+            if (attempt >= 1 || !isTransientReviewerFailure(lastError[0]) || isCancelled.getAsBoolean()) break;
+            if (!sleepRetryDelay()) return ReviewOutcome.skipped("interrupted");
         }
-        log.warn("对抗性审查 Agent 调用失败，已安全放行: {}", lastError == null ? "unknown" : lastError.getMessage());
-        return ReviewOutcome.failed(lastError == null ? "unknown" : lastError.getMessage());
+        log.warn("对抗性审查 Agent 调用失败，已安全放行: {}", lastError[0] == null ? "unknown" : lastError[0].getMessage());
+        return ReviewOutcome.failed(lastError[0] == null ? "unknown" : lastError[0].getMessage());
+    }
+
+    private ReviewOutcome runSingleAttempt(List<Message> cleanMessages, String sessionId, String runId,
+            String effort, BooleanSupplier isCancelled, RuntimeException[] lastError) {
+        try {
+            ModelResponse response = ModelRequestScope.within("adversarial-review", null, false,
+                    sessionId, runId, effort, () -> modelClient.chat(cleanMessages, List.of()));
+            if (isCancelled.getAsBoolean()) return ReviewOutcome.skipped("cancelled");
+            return AdversarialReviewCodec.parseResponse(response == null ? "" : response.content());
+        } catch (RuntimeException e) {
+            lastError[0] = e;
+            return null;
+        }
+    }
+
+    private static boolean sleepRetryDelay() {
+        try {
+            Thread.sleep(500L);
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**
@@ -267,19 +273,15 @@ public class AdversarialReasoningReviewer {
 
     private static boolean isTransientReviewerFailure(RuntimeException error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof ModelClientException client) {
-                if (client.kind().retryable()) {
-                    return true;
-                }
-                int status = client.statusCode();
-                if (status == 408 || status == 429 || status >= 500) {
-                    return true;
-                }
-            }
-            if (cause instanceof IOException) {
-                return true;
-            }
+            if (cause instanceof ModelClientException client && isTransientModelClientError(client)) return true;
+            if (cause instanceof IOException) return true;
         }
         return false;
+    }
+
+    private static boolean isTransientModelClientError(ModelClientException client) {
+        if (client.kind().retryable()) return true;
+        int status = client.statusCode();
+        return status == 408 || status == 429 || status >= 500;
     }
 }

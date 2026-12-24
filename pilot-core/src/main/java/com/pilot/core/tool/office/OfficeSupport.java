@@ -291,17 +291,26 @@ public final class OfficeSupport {
             DataFormatter formatter = new DataFormatter(Locale.ROOT);
             FormulaEvaluator evaluator = book.getCreationHelper().createFormulaEvaluator();
             for (Sheet sheet : book) {
-                out.append("[sheet] ").append(sheet.getSheetName()).append('\n');
-                for (Row row : sheet) {
-                    List<String> values = new ArrayList<>();
-                    for (Cell cell : row) {
-                        values.add(safeCellText(cell, formatter, evaluator));
-                    }
-                    out.append(String.join(" | ", values)).append('\n');
-                }
+                appendSheetText(out, sheet, formatter, evaluator);
             }
         }
         return out.toString();
+    }
+
+    private static void appendSheetText(StringBuilder out, Sheet sheet, DataFormatter formatter,
+                                        FormulaEvaluator evaluator) {
+        out.append("[sheet] ").append(sheet.getSheetName()).append('\n');
+        for (Row row : sheet) {
+            out.append(formatRowText(row, formatter, evaluator)).append('\n');
+        }
+    }
+
+    private static String formatRowText(Row row, DataFormatter formatter, FormulaEvaluator evaluator) {
+        List<String> values = new ArrayList<>();
+        for (Cell cell : row) {
+            values.add(safeCellText(cell, formatter, evaluator));
+        }
+        return String.join(" | ", values);
     }
 
     private static String presentationText(Path file) throws IOException {
@@ -309,15 +318,17 @@ public final class OfficeSupport {
         hardenZip();
         try (InputStream in = Files.newInputStream(file); XMLSlideShow deck = new XMLSlideShow(in)) {
             for (XSLFSlide slide : deck.getSlides()) {
-                out.append("[slide ").append(slide.getSlideNumber()).append("]\n");
-                for (XSLFShape shape : slide.getShapes()) {
-                    if (shape instanceof XSLFTextShape textShape) {
-                        out.append(textShape.getText()).append('\n');
-                    }
-                }
+                appendSlideText(out, slide);
             }
         }
         return out.toString();
+    }
+
+    private static void appendSlideText(StringBuilder out, XSLFSlide slide) {
+        out.append("[slide ").append(slide.getSlideNumber()).append("]\n");
+        for (XSLFShape shape : slide.getShapes()) {
+            if (shape instanceof XSLFTextShape textShape) out.append(textShape.getText()).append('\n');
+        }
     }
 
     private static String documentText(Path file) throws IOException {
@@ -325,20 +336,29 @@ public final class OfficeSupport {
         hardenZip();
         try (InputStream in = Files.newInputStream(file); XWPFDocument document = new XWPFDocument(in)) {
             for (IBodyElement element : document.getBodyElements()) {
-                if (element instanceof XWPFParagraph paragraph) {
-                    out.append(paragraph.getText()).append('\n');
-                } else if (element instanceof XWPFTable table) {
-                    for (XWPFTableRow row : table.getRows()) {
-                        List<String> cells = new ArrayList<>();
-                        for (XWPFTableCell cell : row.getTableCells()) {
-                            cells.add(cell.getText());
-                        }
-                        out.append(String.join(" | ", cells)).append('\n');
-                    }
-                }
+                appendBodyElement(out, element);
             }
         }
         return out.toString();
+    }
+
+    private static void appendBodyElement(StringBuilder out, IBodyElement element) {
+        if (element instanceof XWPFParagraph paragraph) {
+            out.append(paragraph.getText()).append('\n');
+            return;
+        }
+        if (!(element instanceof XWPFTable table)) return;
+        for (XWPFTableRow row : table.getRows()) {
+            out.append(formatDocxRow(row)).append('\n');
+        }
+    }
+
+    private static String formatDocxRow(XWPFTableRow row) {
+        List<String> cells = new ArrayList<>();
+        for (XWPFTableCell cell : row.getTableCells()) {
+            cells.add(cell.getText());
+        }
+        return String.join(" | ", cells);
     }
 
     private static String pdfText(Path file) throws IOException {

@@ -228,30 +228,24 @@ public class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
      * 将正文命中文件登记为片段已观察，支持 search_text 后直接 apply_patch 且不削弱整文件覆盖保护
      */
     private void observeMatchedFiles(List<String> matches) {
-        if (reads == null || matches == null || matches.isEmpty()) {
-            return;
-        }
+        if (reads == null || matches == null || matches.isEmpty()) return;
         Set<String> seen = new HashSet<>();
         for (String line : matches) {
-            if ("--".equals(line)) {
-                continue;
-            }
+            if ("--".equals(line)) continue;
             Matcher marker = SearchToolQuery.RG_LINE_MARKER.matcher(line);
-            if (!marker.find() || marker.start() <= 0) {
-                continue;
-            }
+            if (!marker.find() || marker.start() <= 0) continue;
             String rel = line.substring(0, marker.start());
-            if (!seen.add(rel)) {
-                continue;
-            }
-            try {
-                Path file = paths.resolve(rel);
-                if (Files.isRegularFile(file)) {
-                    reads.observedSnippet(file);
-                }
-            } catch (RuntimeException e) {
-                log.debug("跳过非路径匹配行 {}: {}", rel, e.getMessage());
-            }
+            if (!seen.add(rel)) continue;
+            observeMatchedFile(rel);
+        }
+    }
+
+    private void observeMatchedFile(String rel) {
+        try {
+            Path file = paths.resolve(rel);
+            if (Files.isRegularFile(file)) reads.observedSnippet(file);
+        } catch (RuntimeException e) {
+            log.debug("跳过非路径匹配行 {}: {}", rel, e.getMessage());
         }
     }
 

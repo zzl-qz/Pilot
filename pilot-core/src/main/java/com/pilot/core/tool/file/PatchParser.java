@@ -140,15 +140,12 @@ class PatchParser {
             ordered.add(new Line(mark, text));
         }
 
-        if (ordered.isEmpty()) {
-            // 单独出现的文件末尾标记不构成 hunk
-            if (header == null) {
-                return null;
-            }
-            // 允许连续符号定位头逐层缩窄作用域；裸 @@ 或悬空 @@ 立即报错
-            boolean chainedScopeHeader = !header.isBlank() && hasUpdateLine() && lines.get(index).startsWith("@@");
-            Checks.isTrue(chainedScopeHeader, "修改 " + path + " 存在空 hunk（缺少上下文或 +/- 变更行）");
-        }
+        if (!ordered.isEmpty()) return new Hunk(header, oldLines, newLineCount, ordered, eof);
+        // 单独出现的文件末尾标记不构成 hunk
+        if (header == null) return null;
+        // 允许连续符号定位头逐层缩窄作用域；裸 @@ 或悬空 @@ 立即报错
+        boolean chainedScopeHeader = !header.isBlank() && hasUpdateLine() && lines.get(index).startsWith("@@");
+        Checks.isTrue(chainedScopeHeader, "修改 " + path + " 存在空 hunk（缺少上下文或 +/- 变更行）");
         return new Hunk(header, oldLines, newLineCount, ordered, eof);
     }
 

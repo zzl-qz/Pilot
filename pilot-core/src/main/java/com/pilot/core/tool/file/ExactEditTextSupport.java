@@ -24,13 +24,11 @@ final class ExactEditTextSupport {
         int cr = 0;
         for (int i = 0; i < body.length(); i++) {
             char c = body.charAt(i);
-            if (c == '\r') {
-                if (i + 1 < body.length() && body.charAt(i + 1) == '\n') {
-                    crlf++;
-                    i++;
-                } else {
-                    cr++;
-                }
+            if (c == '\r' && i + 1 < body.length() && body.charAt(i + 1) == '\n') {
+                crlf++;
+                i++;
+            } else if (c == '\r') {
+                cr++;
             } else if (c == '\n') {
                 lf++;
             }
@@ -235,12 +233,10 @@ final class ExactEditTextSupport {
         for (int i = 0; i < lines.length; i++) {
             if (lines[i].isBlank()) {
                 result[i] = "";
-            } else {
-                if (!lines[i].startsWith(baseIndent)) {
-                    return null;
-                }
-                result[i] = lines[i].substring(stripLen).stripTrailing();
+                continue;
             }
+            if (!lines[i].startsWith(baseIndent)) return null;
+            result[i] = lines[i].substring(stripLen).stripTrailing();
         }
         return result;
     }
@@ -301,18 +297,11 @@ final class ExactEditTextSupport {
         for (int i = 0; i < length; i++) {
             char mapped = mapUnicodeChar(raw.charAt(i));
             if (isCollapsibleWhitespace(mapped)) {
-                if (outLen > 0 && spaceRunStart < 0) {
-                    spaceRunStart = i;
-                }
+                spaceRunStart = (outLen > 0 && spaceRunStart < 0) ? i : spaceRunStart;
                 continue;
             }
-            if (spaceRunStart >= 0) {
-                out.append(' ');
-                startOffsets[outLen] = spaceRunStart;
-                endOffsets[outLen] = i;
-                outLen++;
-                spaceRunStart = -1;
-            }
+            outLen = flushCollapsedSpace(out, startOffsets, endOffsets, outLen, spaceRunStart, i);
+            spaceRunStart = -1;
             out.append(mapped);
             startOffsets[outLen] = i;
             endOffsets[outLen] = i + 1;
@@ -320,6 +309,15 @@ final class ExactEditTextSupport {
         }
         return new CollapsedText(out.toString(), Arrays.copyOf(startOffsets, outLen),
                 Arrays.copyOf(endOffsets, outLen));
+    }
+
+    private static int flushCollapsedSpace(StringBuilder out, int[] startOffsets, int[] endOffsets, int outLen,
+            int spaceRunStart, int currentIdx) {
+        if (spaceRunStart < 0) return outLen;
+        out.append(' ');
+        startOffsets[outLen] = spaceRunStart;
+        endOffsets[outLen] = currentIdx;
+        return outLen + 1;
     }
 
     /**
@@ -333,15 +331,12 @@ final class ExactEditTextSupport {
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             char mapped = mapUnicodeChar(c);
-            if (mapped != c) {
-                if (out == null) {
-                    out = new StringBuilder(text.length());
-                    out.append(text, 0, i);
-                }
-                out.append(mapped);
-            } else if (out != null) {
-                out.append(c);
+            if (mapped == c && out == null) continue;
+            if (out == null) {
+                out = new StringBuilder(text.length());
+                out.append(text, 0, i);
             }
+            out.append(mapped);
         }
         return out == null ? text : out.toString();
     }

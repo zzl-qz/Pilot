@@ -57,13 +57,11 @@ public class HookTrustStore {
         if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
             return;
         }
-        Set<String> hashes = trustedByWorkspace.get(key(workspace));
-        if (hashes != null && hashes.remove(fingerprint)) {
-            if (hashes.isEmpty()) {
-                trustedByWorkspace.remove(key(workspace));
-            }
-            save();
-        }
+        String workspaceKey = key(workspace);
+        Set<String> hashes = trustedByWorkspace.get(workspaceKey);
+        if (hashes == null || !hashes.remove(fingerprint)) return;
+        if (hashes.isEmpty()) trustedByWorkspace.remove(workspaceKey);
+        save();
     }
 
     public synchronized void revokeWorkspace(Path workspace) {
@@ -86,21 +84,23 @@ public class HookTrustStore {
                 return;
             }
             for (String ws : workspaces.propertyNames()) {
-                Set<String> hashes = ConcurrentHashMap.newKeySet();
-                for (JsonNode item : workspaces.path(ws)) {
-                    if (item.isString() && !item.asString().isBlank()) {
-                        hashes.add(item.asString().strip());
-                    }
-                }
-                if (!hashes.isEmpty()) {
-                    String canonicalKey = canonicalWorkspaceKey(ws);
-                    trustedByWorkspace.computeIfAbsent(canonicalKey, ignored -> ConcurrentHashMap.newKeySet())
-                            .addAll(hashes);
-                }
+                loadWorkspaceHashes(ws, workspaces.path(ws));
             }
         } catch (IOException | RuntimeException ignored) {
             // 损坏或无法读取的信任记录按全部未信任处理（fail-closed）
         }
+    }
+
+    private void loadWorkspaceHashes(String ws, JsonNode items) {
+        Set<String> hashes = ConcurrentHashMap.newKeySet();
+        for (JsonNode item : items) {
+            if (item.isString() && !item.asString().isBlank()) {
+                hashes.add(item.asString().strip());
+            }
+        }
+        if (hashes.isEmpty()) return;
+        String canonicalKey = canonicalWorkspaceKey(ws);
+        trustedByWorkspace.computeIfAbsent(canonicalKey, ignored -> ConcurrentHashMap.newKeySet()).addAll(hashes);
     }
 
     private void save() {
@@ -130,13 +130,11 @@ public class HookTrustStore {
 
     private static String key(Path workspace) {
         Path normalized = workspace.toAbsolutePath().normalize();
-        if (Files.exists(normalized)) {
-            try {
-                return normalized.toRealPath().toString();
-            } catch (IOException ignored) {
-                return normalized.toString();
-            }
+        if (!Files.exists(normalized)) return normalized.toString();
+        try {
+            return normalized.toRealPath().toString();
+        } catch (IOException ignored) {
+            return normalized.toString();
         }
-        return normalized.toString();
     }
 }

@@ -43,13 +43,7 @@ final class ApprovalDiffPreview {
         try {
             for (EditFileOperation.FileSpec spec : EditFileOperation.parseFiles(args)) {
                 paths.add(spec.getRawPath());
-                if (spec.isCreate()) {
-                    out.append("--- /dev/null\n+++ b/").append(spec.getRawPath()).append("\n@@ 新建文件 @@\n");
-                    appendPrefixed(out, "+", spec.getContent());
-                } else {
-                    out.append("--- a/").append(spec.getRawPath()).append("\n+++ b/").append(spec.getRawPath()).append('\n');
-                    appendEdits(out, spec.getEdits());
-                }
+                appendBatchSpec(out, spec);
             }
         } catch (IllegalArgumentException invalid) {
             out.setLength(0);
@@ -57,6 +51,16 @@ final class ApprovalDiffPreview {
         }
         String summaryPath = paths.size() == 1 ? paths.getFirst() : null;
         return result(summaryPath, out.toString());
+    }
+
+    private static void appendBatchSpec(StringBuilder out, EditFileOperation.FileSpec spec) {
+        if (spec.isCreate()) {
+            out.append("--- /dev/null\n+++ b/").append(spec.getRawPath()).append("\n@@ 新建文件 @@\n");
+            appendPrefixed(out, "+", spec.getContent());
+            return;
+        }
+        out.append("--- a/").append(spec.getRawPath()).append("\n+++ b/").append(spec.getRawPath()).append('\n');
+        appendEdits(out, spec.getEdits());
     }
 
     private static void appendEdits(StringBuilder out, List<ExactEditBatch.Edit> edits) {
@@ -137,10 +141,7 @@ final class ApprovalDiffPreview {
         for (int i = 0; i < count; i++) {
             String line = lines.get(i);
             if (sb.length() + line.length() + 1 > MAX_CHARS) {
-                int remain = Math.max(0, MAX_CHARS - sb.length());
-                if (remain > 0) {
-                    sb.append(line, 0, Math.min(remain, line.length())).append('\n');
-                }
+                appendTruncatedLine(sb, line);
                 truncated = true;
                 break;
             }
@@ -150,5 +151,10 @@ final class ApprovalDiffPreview {
             sb.append("…（差异已截断，完整内容将在改动后查看）");
         }
         return sb.toString().stripTrailing();
+    }
+
+    private static void appendTruncatedLine(StringBuilder sb, String line) {
+        int remain = Math.max(0, MAX_CHARS - sb.length());
+        if (remain > 0) sb.append(line, 0, Math.min(remain, line.length())).append('\n');
     }
 }

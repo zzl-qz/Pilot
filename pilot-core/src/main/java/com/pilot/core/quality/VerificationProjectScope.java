@@ -136,20 +136,20 @@ final class VerificationProjectScope {
             Map<String, Object> root = Jsons.mapper()
                     .readValue(Files.readString(packageJson, StandardCharsets.UTF_8), Map.class);
             Object scriptsObj = root == null ? null : root.get("scripts");
-            if (scriptsObj instanceof Map<?, ?> scripts) {
-                Object val = scripts.get(scriptName);
-                if (val == null) {
-                    for (Map.Entry<?, ?> entry : scripts.entrySet()) {
-                        if (scriptName.equalsIgnoreCase(String.valueOf(entry.getKey()))) {
-                            val = entry.getValue();
-                            break;
-                        }
-                    }
-                }
-                return val == null ? "" : String.valueOf(val).strip();
-            }
+            if (!(scriptsObj instanceof Map<?, ?> scripts)) return "";
+            return findScriptValue(scripts, scriptName);
         } catch (IOException | RuntimeException ignored) {
             return "";
+        }
+    }
+
+    private static String findScriptValue(Map<?, ?> scripts, String scriptName) {
+        Object val = scripts.get(scriptName);
+        if (val != null) return String.valueOf(val).strip();
+        for (Map.Entry<?, ?> entry : scripts.entrySet()) {
+            if (scriptName.equalsIgnoreCase(String.valueOf(entry.getKey()))) {
+                return entry.getValue() == null ? "" : String.valueOf(entry.getValue()).strip();
+            }
         }
         return "";
     }
@@ -158,44 +158,45 @@ final class VerificationProjectScope {
             Set<String> remaining) {
         Path cwd = root;
         for (String segment : ShellCommandSupport.splitAndChain(command).orElse(List.of())) {
+            if (cwd == null) break;
             List<String> tokens = ShellCommandSupport.stripEnvPrefix(
                     ShellCommandSupport.tokenizeQuoted(segment.replace('\\', '/')));
-            if (tokens.isEmpty()) {
-                break;
-            }
+            if (tokens.isEmpty()) break;
             String executable = ShellCommandSupport.bare(tokens.getFirst().toLowerCase(Locale.ROOT));
-            try {
-                if ("cd".equals(executable)) {
-                    if (tokens.size() != 2) {
-                        break;
-                    }
-                    cwd = cwd.resolve(tokens.get(1)).normalize();
-                    continue;
-                }
-                if (VerificationCommandClassifier.classifyCommand(segment, cwd) != VerificationCheck.Kind.TEST) {
-                    continue;
-                }
-                if (ShellCommandSupport.isShellWrapper(executable) && tokens.size() > 1) {
-                    executable = ShellCommandSupport.bare(tokens.get(1).toLowerCase(Locale.ROOT));
-                }
-                if (!matchesRunner(ecosystem, executable) || !selectedProject(cwd, tokens).equals(targetDir)) {
-                    continue;
-                }
-            } catch (InvalidPathException ignored) {
-                break;
+            if ("cd".equals(executable)) {
+                cwd = tokens.size() == 2 ? resolveCdSafely(cwd, tokens.get(1)) : null;
+                continue;
             }
-            if (!"maven".equals(ecosystem)) {
-                return true;
+            if (VerificationCommandClassifier.classifyCommand(segment, cwd) != VerificationCheck.Kind.TEST) continue;
+            if (ShellCommandSupport.isShellWrapper(executable) && tokens.size() > 1) {
+                executable = ShellCommandSupport.bare(tokens.get(1).toLowerCase(Locale.ROOT));
             }
+            if (!matchesRunner(ecosystem, executable)) continue;
+            Path selected = selectedProjectSafely(cwd, tokens);
+            if (selected == null) break;
+            if (!selected.equals(targetDir)) continue;
+            if (!"maven".equals(ecosystem)) return true;
             List<String> actual = selectedModules(tokens);
-            if (actual.isEmpty()) {
-                return true;
-            }
-            if (!remaining.isEmpty() && remaining.removeAll(actual) && remaining.isEmpty()) {
-                return true;
-            }
+            if (actual.isEmpty()) return true;
+            if (!remaining.isEmpty() && remaining.removeAll(actual) && remaining.isEmpty()) return true;
         }
         return false;
+    }
+
+    private static Path resolveCdSafely(Path cwd, String target) {
+        try {
+            return cwd.resolve(target).normalize();
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
+    }
+
+    private static Path selectedProjectSafely(Path cwd, List<String> tokens) {
+        try {
+            return selectedProject(cwd, tokens);
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
     }
 
     private static List<String> selectedModules(List<String> tokens) {
@@ -225,21 +226,19 @@ final class VerificationProjectScope {
     }
 
     private static Path resolveProjectSelector(Path cwd, String rawSelector, boolean allowPackageNameLookup) {
-        String selector = rawSelector.strip();
-        if (allowPackageNameLookup) {
-            if (selector.endsWith("...")) {
-                selector = selector.substring(0, selector.length() - 3);
-            }
-            if (selector.startsWith("...")) {
-                selector = selector.substring(3);
-            }
-        }
+        String selector = stripPackageEllipsis(rawSelector.strip(), allowPackageNameLookup);
         Path direct = cwd.resolve(selector).toAbsolutePath().normalize();
         if (!allowPackageNameLookup || Files.isDirectory(direct)) {
             return direct;
         }
         Path matchedByName = findWorkspacePackageByName(cwd, selector);
         return matchedByName != null ? matchedByName : direct;
+    }
+
+    private static String stripPackageEllipsis(String selector, boolean allowPackageNameLookup) {
+        if (!allowPackageNameLookup) return selector;
+        String trimmed = selector.endsWith("...") ? selector.substring(0, selector.length() - 3) : selector;
+        return trimmed.startsWith("...") ? trimmed.substring(3) : trimmed;
     }
 
     private static Path findWorkspacePackageByName(Path root, String packageName) {

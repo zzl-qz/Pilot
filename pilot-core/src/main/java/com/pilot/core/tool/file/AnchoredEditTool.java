@@ -98,21 +98,16 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
     }
 
     private static String formatFailureMessage(Throwable failure) {
-        StringBuilder message = new StringBuilder();
-        message.append(failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
+        String base = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
         Throwable[] suppressed = failure.getSuppressed();
-        if (suppressed != null && suppressed.length > 0) {
-            message.append(" (rollback errors: ");
-            for (int i = 0; i < suppressed.length; i++) {
-                if (i > 0) {
-                    message.append("; ");
-                }
-                Throwable err = suppressed[i];
-                message.append(err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage());
-            }
-            message.append(')');
+        if (suppressed == null || suppressed.length == 0) return base;
+        StringBuilder message = new StringBuilder(base).append(" (rollback errors: ");
+        for (int i = 0; i < suppressed.length; i++) {
+            if (i > 0) message.append("; ");
+            Throwable err = suppressed[i];
+            message.append(err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage());
         }
-        return message.toString();
+        return message.append(')').toString();
     }
 
     @Override

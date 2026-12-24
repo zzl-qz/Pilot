@@ -116,16 +116,13 @@ final class VerificationRunnerClassifier {
         int index = 0;
         while (index < args.size()) {
             String option = args.get(index);
-            if (PM_VALUE_FLAGS.contains(option)) {
-                if (index + 1 >= args.size() || args.get(index + 1).startsWith("-")) {
-                    return -1;
-                }
-                index += 2;
-            } else if (hasEqualsPrefixFlag(option) || PM_BOOL_FLAGS.contains(option)) {
-                index++;
-            } else {
-                break;
+            if (PM_VALUE_FLAGS.contains(option)
+                    && (index + 1 >= args.size() || args.get(index + 1).startsWith("-"))) {
+                return -1;
             }
+            if (PM_VALUE_FLAGS.contains(option)) index += 2;
+            else if (hasEqualsPrefixFlag(option) || PM_BOOL_FLAGS.contains(option)) index++;
+            else break;
         }
         return index;
     }

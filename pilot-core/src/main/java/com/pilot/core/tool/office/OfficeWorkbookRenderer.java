@@ -32,50 +32,13 @@ public final class OfficeWorkbookRenderer {
     public static void create(JsonNode spec, Path target) throws Exception {
         JsonNode sheets = spec.path("sheets");
         OfficeSupport.requireArray(sheets, 1, 32, "sheets");
-        int cells = 0;
+        int[] cells = {0};
 
         try (XSSFWorkbook book = new XSSFWorkbook()) {
             CellStyle numberStyle = numberStyle(book, OfficeSupport.text(spec, "number_format", 64, false));
             for (JsonNode item : sheets) {
-                Sheet sheet = book.createSheet(item.path("name").asString(""));
-                JsonNode rows = item.path("rows");
-                OfficeSupport.requireArray(rows, 1, 10_000, "rows");
-                boolean header = item.path("header").asBoolean(false);
-                CellStyle headerStyle = header ? headerStyle(book) : null;
-
-                // 1. 填充单元格数据与样式
-                int r = 0;
-                for (JsonNode values : rows) {
-                    OfficeSupport.requireArray(values, 0, 256, "row");
-                    Row row = sheet.createRow(r++);
-                    int c = 0;
-                    for (JsonNode value : values) {
-                        Checks.isTrue(++cells <= 50_000, "一次最多 50000 单元格");
-                        Cell cell = row.createCell(c++);
-                        setCell(cell, value);
-                        if (r == 1 && headerStyle != null) {
-                            cell.setCellStyle(headerStyle);
-                        } else if (numberStyle != null && cell.getCellType() == CellType.NUMERIC) {
-                            cell.setCellStyle(numberStyle);
-                        }
-                    }
-                }
-
-                // 2. 冻结表头、设置默认列宽并应用合并区域
-                sheet.createFreezePane(0, 1);
-                for (int col = 0; col < rows.get(0).size(); col++) {
-                    sheet.setColumnWidth(col, 22 * 256);
-                }
-                JsonNode merges = item.path("merges");
-                if (merges.isArray()) {
-                    OfficeSupport.requireArray(merges, 0, 32, "merges");
-                    for (JsonNode merge : merges) {
-                        Checks.isTrue(merge.isString(), "merges 项必须是 A1:B2 形式的区域");
-                        sheet.addMergedRegion(CellRangeAddress.valueOf(merge.asString()));
-                    }
-                }
+                populateSheet(book, item, numberStyle, cells);
             }
-
             verifyFormulas(book);
             try (OutputStream out = Files.newOutputStream(target)) {
                 book.write(out);
@@ -88,53 +51,99 @@ public final class OfficeWorkbookRenderer {
         try (InputStream in = Files.newInputStream(source);
              XSSFWorkbook book = new XSSFWorkbook(in);
              OutputStream out = Files.newOutputStream(target)) {
-            // 1. 原地更新指定行列单元格
             JsonNode cells = spec.path("cells");
-            if (cells.isArray()) {
-                OfficeSupport.requireArray(cells, 0, 5_000, "cells");
-                for (JsonNode item : cells) {
-                    String sheetName = OfficeSupport.text(item, "sheet", 128, true);
-                    Sheet sheet = Checks.isNotNull(book.getSheet(sheetName), "找不到工作表：" + sheetName);
-                    int rowIndex = item.path("row").asInt(-1);
-                    int colIndex = item.path("col").asInt(-1);
-                    Checks.isTrue(rowIndex >= 0 && rowIndex <= 10_000 && colIndex >= 0 && colIndex <= 256,
-                            "row/col 须从 0 开始且不超出行列上限");
-                    Row row = sheet.getRow(rowIndex);
-                    if (row == null) {
-                        row = sheet.createRow(rowIndex);
-                    }
-                    Cell cell = row.getCell(colIndex);
-                    if (cell == null) {
-                        cell = row.createCell(colIndex);
-                    }
-                    setCell(cell, item.path("value"));
-                }
-            }
-
-            // 2. 向指定工作表末尾追加行
             JsonNode appendRows = spec.path("append_rows");
-            if (appendRows.isArray()) {
-                OfficeSupport.requireArray(appendRows, 0, 32, "append_rows");
-                for (JsonNode group : appendRows) {
-                    String sheetName = OfficeSupport.text(group, "sheet", 128, true);
-                    Sheet sheet = Checks.isNotNull(book.getSheet(sheetName), "找不到工作表：" + sheetName);
-                    JsonNode rows = group.path("rows");
-                    OfficeSupport.requireArray(rows, 1, 10_000, "append_rows.rows");
-                    int next = sheet.getLastRowNum() + 1;
-                    for (JsonNode values : rows) {
-                        OfficeSupport.requireArray(values, 0, 256, "append_rows.row");
-                        Row row = sheet.createRow(next++);
-                        int col = 0;
-                        for (JsonNode value : values) {
-                            setCell(row.createCell(col++), value);
-                        }
-                    }
-                }
-            }
-
+            applyCellEdits(book, cells);
+            applyAppendRows(book, appendRows);
             Checks.isTrue(cells.isArray() || appendRows.isArray(), "edit_xlsx 规格需要 cells 或 append_rows");
             verifyFormulas(book);
             book.write(out);
+        }
+    }
+
+    private static void populateSheet(XSSFWorkbook book, JsonNode item, CellStyle numberStyle, int[] cells) {
+        Sheet sheet = book.createSheet(item.path("name").asString(""));
+        JsonNode rows = item.path("rows");
+        OfficeSupport.requireArray(rows, 1, 10_000, "rows");
+        CellStyle headerStyle = item.path("header").asBoolean(false) ? headerStyle(book) : null;
+
+        int r = 0;
+        for (JsonNode values : rows) {
+            populateSheetRow(sheet.createRow(r++), values, r == 1 ? headerStyle : null, numberStyle, cells);
+        }
+        sheet.createFreezePane(0, 1);
+        for (int col = 0; col < rows.get(0).size(); col++) {
+            sheet.setColumnWidth(col, 22 * 256);
+        }
+        applySheetMerges(sheet, item.path("merges"));
+    }
+
+    private static void populateSheetRow(Row row, JsonNode values, CellStyle headerStyle, CellStyle numberStyle,
+                                         int[] cells) {
+        OfficeSupport.requireArray(values, 0, 256, "row");
+        int c = 0;
+        for (JsonNode value : values) {
+            Checks.isTrue(++cells[0] <= 50_000, "一次最多 50000 单元格");
+            Cell cell = row.createCell(c++);
+            setCell(cell, value);
+            if (headerStyle != null) {
+                cell.setCellStyle(headerStyle);
+            } else if (numberStyle != null && cell.getCellType() == CellType.NUMERIC) {
+                cell.setCellStyle(numberStyle);
+            }
+        }
+    }
+
+    private static void applySheetMerges(Sheet sheet, JsonNode merges) {
+        if (!merges.isArray()) return;
+        OfficeSupport.requireArray(merges, 0, 32, "merges");
+        for (JsonNode merge : merges) {
+            Checks.isTrue(merge.isString(), "merges 项必须是 A1:B2 形式的区域");
+            sheet.addMergedRegion(CellRangeAddress.valueOf(merge.asString()));
+        }
+    }
+
+    private static void applyCellEdits(XSSFWorkbook book, JsonNode cells) {
+        if (!cells.isArray()) return;
+        OfficeSupport.requireArray(cells, 0, 5_000, "cells");
+        for (JsonNode item : cells) {
+            String sheetName = OfficeSupport.text(item, "sheet", 128, true);
+            Sheet sheet = Checks.isNotNull(book.getSheet(sheetName), "找不到工作表：" + sheetName);
+            int rowIndex = item.path("row").asInt(-1);
+            int colIndex = item.path("col").asInt(-1);
+            Checks.isTrue(rowIndex >= 0 && rowIndex <= 10_000 && colIndex >= 0 && colIndex <= 256,
+                    "row/col 须从 0 开始且不超出行列上限");
+            Row row = sheet.getRow(rowIndex);
+            if (row == null) row = sheet.createRow(rowIndex);
+            Cell cell = row.getCell(colIndex);
+            if (cell == null) cell = row.createCell(colIndex);
+            setCell(cell, item.path("value"));
+        }
+    }
+
+    private static void applyAppendRows(XSSFWorkbook book, JsonNode appendRows) {
+        if (!appendRows.isArray()) return;
+        OfficeSupport.requireArray(appendRows, 0, 32, "append_rows");
+        for (JsonNode group : appendRows) {
+            String sheetName = OfficeSupport.text(group, "sheet", 128, true);
+            Sheet sheet = Checks.isNotNull(book.getSheet(sheetName), "找不到工作表：" + sheetName);
+            appendRowsToSheet(sheet, group.path("rows"));
+        }
+    }
+
+    private static void appendRowsToSheet(Sheet sheet, JsonNode rows) {
+        OfficeSupport.requireArray(rows, 1, 10_000, "append_rows.rows");
+        int next = sheet.getLastRowNum() + 1;
+        for (JsonNode values : rows) {
+            OfficeSupport.requireArray(values, 0, 256, "append_rows.row");
+            writeRowCells(sheet.createRow(next++), values);
+        }
+    }
+
+    private static void writeRowCells(Row row, JsonNode values) {
+        int col = 0;
+        for (JsonNode value : values) {
+            setCell(row.createCell(col++), value);
         }
     }
 
@@ -181,24 +190,33 @@ public final class OfficeWorkbookRenderer {
     private static void verifyFormulas(XSSFWorkbook book) {
         FormulaEvaluator evaluator = book.getCreationHelper().createFormulaEvaluator();
         for (Sheet sheet : book) {
-            for (Row row : sheet) {
-                for (Cell cell : row) {
-                    if (cell.getCellType() == CellType.FORMULA) {
-                        try {
-                            CellType evaluated = evaluator.evaluateFormulaCell(cell);
-                            Checks.isTrue(evaluated != CellType.ERROR,
-                                    () -> new IllegalArgumentException("公式错误：" + sheet.getSheetName() + "!"
-                                            + cell.getAddress()));
-                        } catch (IllegalArgumentException failure) {
-                            if (failure.getMessage() != null && failure.getMessage().startsWith("公式错误：")) {
-                                throw failure;
-                            }
-                        } catch (RuntimeException | StackOverflowError failure) {
-                            // 单个循环引用或异常公式降级保留公式原文与既有缓存，不中断整本工作簿处理
-                        }
-                    }
-                }
-            }
+            verifySheetFormulas(sheet, evaluator);
+        }
+    }
+
+    private static void verifySheetFormulas(Sheet sheet, FormulaEvaluator evaluator) {
+        for (Row row : sheet) {
+            verifyRowFormulas(sheet, row, evaluator);
+        }
+    }
+
+    private static void verifyRowFormulas(Sheet sheet, Row row, FormulaEvaluator evaluator) {
+        for (Cell cell : row) {
+            verifyCellFormula(sheet, cell, evaluator);
+        }
+    }
+
+    private static void verifyCellFormula(Sheet sheet, Cell cell, FormulaEvaluator evaluator) {
+        if (cell.getCellType() != CellType.FORMULA) return;
+        try {
+            CellType evaluated = evaluator.evaluateFormulaCell(cell);
+            Checks.isTrue(evaluated != CellType.ERROR,
+                    () -> new IllegalArgumentException("公式错误：" + sheet.getSheetName() + "!"
+                            + cell.getAddress()));
+        } catch (IllegalArgumentException failure) {
+            if (failure.getMessage() != null && failure.getMessage().startsWith("公式错误：")) throw failure;
+        } catch (RuntimeException | StackOverflowError failure) {
+            // 单个循环引用或异常公式降级保留公式原文与既有缓存，不中断整本工作簿处理
         }
     }
 }

@@ -56,12 +56,12 @@ final class ExactEditDisambiguator {
         message.append("edits[").append(ctx.getEditIndex()).append("] 的 old_string").append(modePart).append(reason)
                 .append("（第 ").append(ExactEditFormatter.formatLineNumbers(oneBased)).append(" 行），无法唯一定位。")
                 .append(locationAdvice);
-        if (showHintWindow) {
-            String actualWindow = ExactEditFormatter.formatLinesAroundHint(ctx.getSourceLines(),
-                    ctx.getEdit().startLine(), ctx.getEdit().endLine());
-            if (!actualWindow.isEmpty()) {
-                message.append('\n').append(actualWindow).append("\n文件其他位置的命中：");
-            }
+        String actualWindow = showHintWindow
+                ? ExactEditFormatter.formatLinesAroundHint(ctx.getSourceLines(),
+                        ctx.getEdit().startLine(), ctx.getEdit().endLine())
+                : "";
+        if (!actualWindow.isEmpty()) {
+            message.append('\n').append(actualWindow).append("\n文件其他位置的命中：");
         }
         message.append('\n').append(
                 ExactEditFormatter.formatAmbiguousMatches(ctx.getSourceLines(), zeroBased, ctx.getMatchLines()));

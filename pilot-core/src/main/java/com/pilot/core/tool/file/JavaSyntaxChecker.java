@@ -59,31 +59,37 @@ public final class JavaSyntaxChecker {
             JavaFileObject source = new InMemoryJavaSource(file, text);
             int projectRelease = detectProjectJavaRelease(file);
 
-            try (StandardJavaFileManager fm = compiler.getStandardFileManager(
-                    collector, Locale.ROOT, StandardCharsets.UTF_8)) {
-                JavaCompiler.CompilationTask task = createJavaSyntaxTask(compiler, fm, collector, source, projectRelease);
-                if (!(task instanceof JavacTask javacTask)) {
-                    return List.of();
-                }
-                javacTask.parse();
-            }
-
-            List<FastSyntaxDiagnostics.SyntaxError> errors = new ArrayList<>();
-            for (Diagnostic<? extends JavaFileObject> diag : collector.getDiagnostics()) {
-                if (diag.getKind() != Diagnostic.Kind.ERROR) {
-                    continue;
-                }
-                int line = diag.getLineNumber() > 0 ? (int) diag.getLineNumber() : 1;
-                int col = diag.getColumnNumber() > 0 ? (int) diag.getColumnNumber() : 0;
-                String msg = diag.getMessage(Locale.ROOT);
-                String summary = msg == null || msg.isBlank() ? "Java syntax error" : msg.replace('\n', ' ').strip();
-                errors.add(new FastSyntaxDiagnostics.SyntaxError(displayPath, line, col, summary));
-            }
-            return filterJavaSyntaxDiagnostics(errors, projectRelease);
+            if (!parseJavaSource(compiler, collector, source, projectRelease)) return List.of();
+            return filterJavaSyntaxDiagnostics(collectSyntaxErrors(collector, displayPath), projectRelease);
         } catch (IOException | RuntimeException e) {
             log.debug("JavaSyntaxChecker skipped {}: {}", displayPath, e.getMessage());
             return List.of();
         }
+    }
+
+    private static boolean parseJavaSource(JavaCompiler compiler, DiagnosticCollector<JavaFileObject> collector,
+                                           JavaFileObject source, int projectRelease) throws IOException {
+        try (StandardJavaFileManager fm = compiler.getStandardFileManager(
+                collector, Locale.ROOT, StandardCharsets.UTF_8)) {
+            JavaCompiler.CompilationTask task = createJavaSyntaxTask(compiler, fm, collector, source, projectRelease);
+            if (!(task instanceof JavacTask javacTask)) return false;
+            javacTask.parse();
+            return true;
+        }
+    }
+
+    private static List<FastSyntaxDiagnostics.SyntaxError> collectSyntaxErrors(
+            DiagnosticCollector<JavaFileObject> collector, String displayPath) {
+        List<FastSyntaxDiagnostics.SyntaxError> errors = new ArrayList<>();
+        for (Diagnostic<? extends JavaFileObject> diag : collector.getDiagnostics()) {
+            if (diag.getKind() != Diagnostic.Kind.ERROR) continue;
+            int line = diag.getLineNumber() > 0 ? (int) diag.getLineNumber() : 1;
+            int col = diag.getColumnNumber() > 0 ? (int) diag.getColumnNumber() : 0;
+            String msg = diag.getMessage(Locale.ROOT);
+            String summary = msg == null || msg.isBlank() ? "Java syntax error" : msg.replace('\n', ' ').strip();
+            errors.add(new FastSyntaxDiagnostics.SyntaxError(displayPath, line, col, summary));
+        }
+        return errors;
     }
 
     /**
@@ -106,33 +112,30 @@ public final class JavaSyntaxChecker {
 
     private static List<FastSyntaxDiagnostics.SyntaxError> filterJavaSyntaxDiagnostics(
             List<FastSyntaxDiagnostics.SyntaxError> errors, int projectRelease) {
-        if (errors.isEmpty()) {
-            return List.of();
+        if (errors.isEmpty()) return List.of();
+        if (projectRelease < MIN_JAVA_RELEASE || projectRelease >= JAVA_COMPACT_SOURCE_RELEASE
+                || errors.size() <= 1) {
+            return List.copyOf(errors);
         }
-        if (projectRelease >= MIN_JAVA_RELEASE && projectRelease < JAVA_COMPACT_SOURCE_RELEASE && errors.size() > 1) {
-            List<FastSyntaxDiagnostics.SyntaxError> filtered = errors.stream()
-                    .filter(e -> !e.message().toLowerCase(Locale.ROOT).contains(COMPACT_SOURCE_PACKAGE_DIAG))
-                    .toList();
-            if (!filtered.isEmpty()) {
-                return filtered;
-            }
-        }
-        return List.copyOf(errors);
+        List<FastSyntaxDiagnostics.SyntaxError> filtered = errors.stream()
+                .filter(e -> !e.message().toLowerCase(Locale.ROOT).contains(COMPACT_SOURCE_PACKAGE_DIAG))
+                .toList();
+        return filtered.isEmpty() ? List.copyOf(errors) : filtered;
     }
 
     private static JavaCompiler.CompilationTask createJavaSyntaxTask(JavaCompiler compiler, StandardJavaFileManager fm,
                                                                      DiagnosticCollector<JavaFileObject> collector,
                                                                      JavaFileObject source, int projectRelease) {
         int hostRelease = Runtime.version().feature();
-        if (projectRelease >= MIN_JAVA_RELEASE && projectRelease <= hostRelease) {
-            List<String> options = List.of("-proc:none", "--release", Integer.toString(projectRelease));
-            try {
-                return compiler.getTask(Writer.nullWriter(), fm, collector, options, null, List.of(source));
-            } catch (IllegalArgumentException unsupportedRelease) {
-                return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
-            }
+        if (projectRelease < MIN_JAVA_RELEASE || projectRelease > hostRelease) {
+            return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
         }
-        return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
+        List<String> options = List.of("-proc:none", "--release", Integer.toString(projectRelease));
+        try {
+            return compiler.getTask(Writer.nullWriter(), fm, collector, options, null, List.of(source));
+        } catch (IllegalArgumentException unsupportedRelease) {
+            return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
+        }
     }
 
     private static int detectJavaReleaseInDirectory(Path dir) {
@@ -224,13 +227,17 @@ public final class JavaSyntaxChecker {
         }
         String text = uncommented.toString();
         for (Pattern pattern : GRADLE_JAVA_VERSION_PATTERNS) {
-            Matcher matcher = pattern.matcher(text);
-            while (matcher.find()) {
-                int parsed = parseJavaReleaseVersion(matcher.group(1));
-                if (parsed >= MIN_JAVA_RELEASE) {
-                    return parsed;
-                }
-            }
+            int parsed = findMatchingGradleRelease(pattern, text);
+            if (parsed >= MIN_JAVA_RELEASE) return parsed;
+        }
+        return 0;
+    }
+
+    private static int findMatchingGradleRelease(Pattern pattern, String text) {
+        Matcher matcher = pattern.matcher(text);
+        while (matcher.find()) {
+            int parsed = parseJavaReleaseVersion(matcher.group(1));
+            if (parsed >= MIN_JAVA_RELEASE) return parsed;
         }
         return 0;
     }

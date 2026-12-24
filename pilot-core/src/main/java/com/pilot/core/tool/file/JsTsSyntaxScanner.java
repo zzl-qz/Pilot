@@ -108,24 +108,22 @@ class JsTsSyntaxScanner {
             advance();
             return true;
         }
-        if (c == ')' || c == ']' || c == '}') {
-            int closeLine = line;
-            int closeCol = col;
-            advance();
-            if (c == '}' && !stack.isEmpty() && stack.peek().isTemplateExpr()) {
-                OpenDelim expr = stack.pop();
-                scanTemplateChunk(expr.getLine(), expr.getCol());
-                return true;
-            }
-            if (stack.isEmpty() || !matches(stack.peek().getSymbol(), c)) {
-                addError(closeLine, closeCol, "SyntaxError: unexpected closing '" + c + "'");
-            } else {
-                stack.pop();
-            }
-            regexAllowed = false;
+        if (c != ')' && c != ']' && c != '}') return false;
+        int closeLine = line;
+        int closeCol = col;
+        advance();
+        if (c == '}' && !stack.isEmpty() && stack.peek().isTemplateExpr()) {
+            OpenDelim expr = stack.pop();
+            scanTemplateChunk(expr.getLine(), expr.getCol());
             return true;
         }
-        return false;
+        if (stack.isEmpty() || !matches(stack.peek().getSymbol(), c)) {
+            addError(closeLine, closeCol, "SyntaxError: unexpected closing '" + c + "'");
+        } else {
+            stack.pop();
+        }
+        regexAllowed = false;
+        return true;
     }
 
     private void scanQuotedString(char quote) {
@@ -144,17 +142,17 @@ class JsTsSyntaxScanner {
                 return;
             }
             if (c == '\n' || c == '\r') {
-                if (!jsx) {
-                    addError(startLine, startCol, "SyntaxError: unterminated string literal");
-                }
+                reportUnterminatedString(startLine, startCol);
                 regexAllowed = false;
                 return;
             }
             advance();
         }
-        if (!jsx) {
-            addError(startLine, startCol, "SyntaxError: unterminated string literal");
-        }
+        reportUnterminatedString(startLine, startCol);
+    }
+
+    private void reportUnterminatedString(int startLine, int startCol) {
+        if (!jsx) addError(startLine, startCol, "SyntaxError: unterminated string literal");
     }
 
     private void scanTemplateChunk(int startLine, int startCol) {
@@ -219,10 +217,7 @@ class JsTsSyntaxScanner {
         while (pos < length) {
             char c = text.charAt(pos);
             if (c == '\\') {
-                advance();
-                if (pos < length && text.charAt(pos) != '\n') {
-                    advance();
-                }
+                skipRegexEscape();
                 continue;
             }
             if (c == '[') {
@@ -230,16 +225,25 @@ class JsTsSyntaxScanner {
             } else if (c == ']') {
                 inClass = false;
             } else if (c == '/' && !inClass) {
-                advance();
-                while (pos < length && Character.isLetter(text.charAt(pos))) {
-                    advance();
-                }
+                skipRegexFlags();
                 regexAllowed = false;
                 return;
             } else if (c == '\n' || c == '\r') {
                 regexAllowed = false;
                 return;
             }
+            advance();
+        }
+    }
+
+    private void skipRegexEscape() {
+        advance();
+        if (pos < length && text.charAt(pos) != '\n') advance();
+    }
+
+    private void skipRegexFlags() {
+        advance();
+        while (pos < length && Character.isLetter(text.charAt(pos))) {
             advance();
         }
     }

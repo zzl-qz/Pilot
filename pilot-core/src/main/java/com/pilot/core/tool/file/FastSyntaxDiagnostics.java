@@ -87,16 +87,20 @@ public final class FastSyntaxDiagnostics {
         String injectedPortion = withInjected.length() > baseResult.length()
                 ? withInjected.substring(baseResult.length())
                 : "";
-        Set<String> alreadyReported = new HashSet<>();
-        if (!injectedPortion.isBlank() && deltas != null) {
-            for (FileDelta delta : deltas) {
-                if (delta != null && injectedPortion.contains(delta.displayPath() + ":")) {
-                    alreadyReported.add(delta.displayPath());
-                }
-            }
-        }
+        Set<String> alreadyReported = findAlreadyReportedPaths(injectedPortion, deltas);
         String fastDiag = diagnoseNewErrors(deltas, alreadyReported);
         return fastDiag.isEmpty() ? withInjected : withInjected + "\n" + fastDiag;
+    }
+
+    private static Set<String> findAlreadyReportedPaths(String injectedPortion, List<FileDelta> deltas) {
+        if (injectedPortion.isBlank() || deltas == null) return Set.of();
+        Set<String> alreadyReported = new HashSet<>();
+        for (FileDelta delta : deltas) {
+            if (delta != null && injectedPortion.contains(delta.displayPath() + ":")) {
+                alreadyReported.add(delta.displayPath());
+            }
+        }
+        return alreadyReported;
     }
 
     /**

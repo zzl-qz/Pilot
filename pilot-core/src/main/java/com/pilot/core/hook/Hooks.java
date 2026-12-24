@@ -297,35 +297,41 @@ public class Hooks {
 
     private String checkExecutionGuard(Event event, String toolName, Command command) {
         String sourceName = command.source() == null ? "unknown" : String.valueOf(command.source().getFileName());
-        if (permissionMode == PermissionMode.READ_ONLY) {
-            if (command.requiresTrust()) {
-                log.warn("AUDIT hook skipped in READ_ONLY mode (workspace hook): event={}, tool={}, source={}",
-                        event.wireName(), toolName, command.source());
-                return "ERROR: [AUDIT] READ_ONLY 模式禁止执行工作区钩子（" + sourceName + "），已跳过";
-            }
-            if (!isAllowedInReadOnly(command)) {
-                log.warn(
-                        "AUDIT hook blocked in READ_ONLY mode (non-readonly command): event={}, tool={}, source={}, declaredReadOnly={}",
-                        event.wireName(), toolName, command.source(), command.spec().readOnly());
-                return "ERROR: [AUDIT] READ_ONLY 模式禁止执行可能产生写副作用的钩子命令（" + sourceName
-                        + "），需显式声明 readOnly=true 并通过只读安全校验";
-            }
-        }
+        String readOnlyDenial = checkReadOnlyGuard(event, toolName, command, sourceName);
+        if (readOnlyDenial != null) return readOnlyDenial;
+        return checkWorkspaceTrustGuard(event, toolName, command, sourceName);
+    }
+
+    private String checkReadOnlyGuard(Event event, String toolName, Command command, String sourceName) {
+        if (permissionMode != PermissionMode.READ_ONLY) return null;
         if (command.requiresTrust()) {
-            if (Boolean.FALSE.equals(workspaceTrusted)) {
-                log.warn("AUDIT workspace hook skipped (untrusted workspace): event={}, tool={}, source={}",
-                        event.wireName(), toolName, command.source());
-                return "ERROR: [AUDIT] 未受信任工作区禁止执行项目钩子（" + sourceName + "），请先显式信任工作区";
-            }
-            if (trustStore != null && !Boolean.TRUE.equals(workspaceTrusted)
-                    && !trustStore.isTrusted(command.workspace(), command.fingerprint())) {
-                log.warn(
-                        "AUDIT workspace hook skipped (untrusted fingerprint): event={}, tool={}, source={}, fingerprint={}",
-                        event.wireName(), toolName, command.source(), command.fingerprint());
-                return "ERROR: [AUDIT] 工作区钩子未获显式指纹信任（" + sourceName + "），已跳过执行";
-            }
+            log.warn("AUDIT hook skipped in READ_ONLY mode (workspace hook): event={}, tool={}, source={}",
+                    event.wireName(), toolName, command.source());
+            return "ERROR: [AUDIT] READ_ONLY 模式禁止执行工作区钩子（" + sourceName + "），已跳过";
         }
-        return null;
+        if (isAllowedInReadOnly(command)) return null;
+        log.warn(
+                "AUDIT hook blocked in READ_ONLY mode (non-readonly command): event={}, tool={}, source={}, declaredReadOnly={}",
+                event.wireName(), toolName, command.source(), command.spec().readOnly());
+        return "ERROR: [AUDIT] READ_ONLY 模式禁止执行可能产生写副作用的钩子命令（" + sourceName
+                + "），需显式声明 readOnly=true 并通过只读安全校验";
+    }
+
+    private String checkWorkspaceTrustGuard(Event event, String toolName, Command command, String sourceName) {
+        if (!command.requiresTrust()) return null;
+        if (Boolean.FALSE.equals(workspaceTrusted)) {
+            log.warn("AUDIT workspace hook skipped (untrusted workspace): event={}, tool={}, source={}",
+                    event.wireName(), toolName, command.source());
+            return "ERROR: [AUDIT] 未受信任工作区禁止执行项目钩子（" + sourceName + "），请先显式信任工作区";
+        }
+        if (trustStore == null || Boolean.TRUE.equals(workspaceTrusted)
+                || trustStore.isTrusted(command.workspace(), command.fingerprint())) {
+            return null;
+        }
+        log.warn(
+                "AUDIT workspace hook skipped (untrusted fingerprint): event={}, tool={}, source={}, fingerprint={}",
+                event.wireName(), toolName, command.source(), command.fingerprint());
+        return "ERROR: [AUDIT] 工作区钩子未获显式指纹信任（" + sourceName + "），已跳过执行";
     }
 
     static Decision parseDecision(String stdout) {

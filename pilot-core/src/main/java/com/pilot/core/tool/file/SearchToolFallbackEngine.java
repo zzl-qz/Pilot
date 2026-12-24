@@ -121,13 +121,8 @@ final class SearchToolFallbackEngine {
                             || ignoreRules.isIgnored(file, false)) {
                         return FileVisitResult.CONTINUE;
                     }
-                    if (compiledGlob != null) {
-                        String candidate = basenameOnly
-                                ? file.getFileName().toString()
-                                : base.relativize(file).toString().replace('\\', '/');
-                        if (!compiledGlob.matcher(candidate).matches()) {
-                            return FileVisitResult.CONTINUE;
-                        }
+                    if (!matchesCompiledGlob(base, file, compiledGlob, basenameOnly)) {
+                        return FileVisitResult.CONTINUE;
                     }
                     return stopAfter.test(file) ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
                 }
@@ -150,6 +145,14 @@ final class SearchToolFallbackEngine {
                     "兜底扫描已达文件数上限（" + FALLBACK_MAX_FILES + " 个文件），结果可能不完整，请缩小 path 或 glob");
         }
         return SearchToolQuery.WalkStatus.COMPLETE;
+    }
+
+    private static boolean matchesCompiledGlob(Path base, Path file, Pattern compiledGlob, boolean basenameOnly) {
+        if (compiledGlob == null) return true;
+        String candidate = basenameOnly
+                ? file.getFileName().toString()
+                : base.relativize(file).toString().replace('\\', '/');
+        return compiledGlob.matcher(candidate).matches();
     }
 
     private static String[] readTextLines(Path file) {
@@ -187,21 +190,9 @@ final class SearchToolFallbackEngine {
     private static boolean searchFile(PathValidator paths, Path file, Pattern pattern, int contextLines, int limit,
                                       List<String> matches) {
         String[] lines = readTextLines(file);
-        if (lines == null) {
-            return false;
-        }
+        if (lines == null) return false;
         String display = paths.display(file);
-        if (contextLines <= 0) {
-            for (int i = 0; i < lines.length; i++) {
-                if (pattern.matcher(lines[i]).find()) {
-                    matches.add(SearchToolQuery.formatMatch(display, Integer.toString(i + 1), lines[i]));
-                    if (matches.size() > limit) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
+        if (contextLines <= 0) return searchPlainLines(display, lines, pattern, limit, matches);
 
         // 先收集全部命中行号，再合并重叠或相邻的上下文窗口
         List<Integer> hits = new ArrayList<>();
@@ -212,9 +203,7 @@ final class SearchToolFallbackEngine {
                 hitSet.add(i);
             }
         }
-        if (hits.isEmpty()) {
-            return false;
-        }
+        if (hits.isEmpty()) return false;
 
         List<int[]> blocks = new ArrayList<>();
         for (int hit : hits) {
@@ -228,21 +217,33 @@ final class SearchToolFallbackEngine {
         }
 
         for (int[] block : blocks) {
-            if (!matches.isEmpty()) {
-                matches.add("--");
-                if (matches.size() > limit) {
-                    return true;
-                }
-            }
-            for (int idx = block[0]; idx <= block[1]; idx++) {
-                String num = Integer.toString(idx + 1);
-                matches.add(hitSet.contains(idx)
-                        ? SearchToolQuery.formatMatch(display, num, lines[idx])
-                        : SearchToolQuery.formatContext(display, num, lines[idx]));
-                if (matches.size() > limit) {
-                    return true;
-                }
-            }
+            if (appendContextBlock(display, lines, block, hitSet, limit, matches)) return true;
+        }
+        return false;
+    }
+
+    private static boolean searchPlainLines(String display, String[] lines, Pattern pattern, int limit,
+                                            List<String> matches) {
+        for (int i = 0; i < lines.length; i++) {
+            if (!pattern.matcher(lines[i]).find()) continue;
+            matches.add(SearchToolQuery.formatMatch(display, Integer.toString(i + 1), lines[i]));
+            if (matches.size() > limit) return true;
+        }
+        return false;
+    }
+
+    private static boolean appendContextBlock(String display, String[] lines, int[] block, Set<Integer> hitSet,
+                                              int limit, List<String> matches) {
+        if (!matches.isEmpty()) {
+            matches.add("--");
+            if (matches.size() > limit) return true;
+        }
+        for (int idx = block[0]; idx <= block[1]; idx++) {
+            String num = Integer.toString(idx + 1);
+            matches.add(hitSet.contains(idx)
+                    ? SearchToolQuery.formatMatch(display, num, lines[idx])
+                    : SearchToolQuery.formatContext(display, num, lines[idx]));
+            if (matches.size() > limit) return true;
         }
         return false;
     }

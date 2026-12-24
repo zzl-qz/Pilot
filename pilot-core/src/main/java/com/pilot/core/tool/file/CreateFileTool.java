@@ -68,13 +68,7 @@ public class CreateFileTool extends CreateFileOperation implements WritesFiles {
             baseResult = "已创建 " + paths.display(file) + "（" + payload.length + " 字节，"
                     + (int) content.lines().count() + " 行）";
         } catch (IOException e) {
-            if (created) {
-                try {
-                    Files.deleteIfExists(file);
-                } catch (IOException ignored) {
-                    // 清理失败不覆盖主异常
-                }
-            }
+            deleteCreatedFileBestEffort(file, created);
             return "ERROR: 创建失败: " + e.getMessage();
         }
 
@@ -82,6 +76,15 @@ public class CreateFileTool extends CreateFileOperation implements WritesFiles {
         FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(file, shown, null, content);
         return FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, List.of(file), List.of(delta),
                 diagBaseline);
+    }
+
+    private static void deleteCreatedFileBestEffort(Path file, boolean created) {
+        if (!created) return;
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException ignored) {
+            // 清理失败不覆盖主异常
+        }
     }
 
     @Override

@@ -103,13 +103,7 @@ public class RefactorEvidenceGate {
         if (intent.boundary() && prodChanged && !testChanged) {
             gaps.add("目标要求完善边界情况，但本轮只改了业务代码，未新增或更新任何边界单元测试作为证据；请补充覆盖空值/极值/异常路径的测试并跑通");
         }
-        if (intent.performance() || perfClaimed) {
-            if (!hasPassingVerification) {
-                gaps.add("性能优化或性能提升结论缺少已通过的测试/命令执行记录；请实际运行验证或基准命令取得证据");
-            } else if (lacksConcretePerfProof(candidateAnswer)) {
-                gaps.add("候选结论存在无数据支撑的性能提升表述；请补充前后真实耗时/调用次数/复杂度消减证据，未做压测的部分必须如实说明，严禁夸大或捏造收益");
-            }
-        }
+        collectPerformanceGap(intent.performance() || perfClaimed, hasPassingVerification, candidateAnswer, gaps);
         if (gaps.isEmpty()) {
             return null;
         }
@@ -137,6 +131,18 @@ public class RefactorEvidenceGate {
             return false;
         }
         return containsAny(text.toLowerCase(Locale.ROOT), PERF_CLAIM_HINTS);
+    }
+
+    private static void collectPerformanceGap(boolean checkPerf, boolean hasPassingVerification,
+            String candidateAnswer, List<String> gaps) {
+        if (!checkPerf) return;
+        if (!hasPassingVerification) {
+            gaps.add("性能优化或性能提升结论缺少已通过的测试/命令执行记录；请实际运行验证或基准命令取得证据");
+            return;
+        }
+        if (lacksConcretePerfProof(candidateAnswer)) {
+            gaps.add("候选结论存在无数据支撑的性能提升表述；请补充前后真实耗时/调用次数/复杂度消减证据，未做压测的部分必须如实说明，严禁夸大或捏造收益");
+        }
     }
 
     private static boolean lacksConcretePerfProof(String candidateAnswer) {

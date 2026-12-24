@@ -4,6 +4,7 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
 import lombok.Getter;
 import org.apache.fontbox.ttf.TrueTypeCollection;
+import org.apache.fontbox.ttf.TrueTypeFont;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
@@ -74,17 +75,7 @@ final class OfficeFonts {
         List<Path> candidates = new ArrayList<>();
 
         // 1. Windows 系统字体目录
-        String winDir = System.getenv("SystemRoot");
-        if (winDir == null || winDir.isBlank()) {
-            winDir = System.getenv("WINDIR");
-        }
-        if (winDir != null && !winDir.isBlank()) {
-            Path fonts = Path.of(winDir, "Fonts");
-            for (String name : List.of("simhei.ttf", "Deng.ttf", "simkai.ttf", "simfang.ttf", "msyh.ttc",
-                    "msyhbd.ttc", "simsun.ttc")) {
-                candidates.add(fonts.resolve(name));
-            }
-        }
+        addWindowsFontCandidates(candidates);
 
         // 2. macOS 与 Linux 常见中文字体路径
         for (String path : List.of(
@@ -106,15 +97,15 @@ final class OfficeFonts {
      * 解析可用字体列表：若配置了 font_path 则严格校验为工作区内字体文件，否则返回存在的系统候选
      */
     static List<Path> candidates(PathValidator paths, String configured) {
-        if (configured != null && !configured.isBlank()) {
-            Path resolved = paths.resolve(configured.strip());
-            String suffix = resolved.getFileName().toString().toLowerCase(Locale.ROOT);
-            Checks.isTrue(suffix.endsWith(".ttf") || suffix.endsWith(".otf") || suffix.endsWith(".ttc"),
-                    "font_path 必须是工作区内的 .ttf/.otf/.ttc 字体文件");
-            Checks.isTrue(Files.isRegularFile(resolved), "font_path 指向的字体文件不存在：" + configured);
-            return List.of(resolved);
+        if (configured == null || configured.isBlank()) {
+            return systemCandidates().stream().filter(Files::isRegularFile).toList();
         }
-        return systemCandidates().stream().filter(Files::isRegularFile).toList();
+        Path resolved = paths.resolve(configured.strip());
+        String suffix = resolved.getFileName().toString().toLowerCase(Locale.ROOT);
+        Checks.isTrue(suffix.endsWith(".ttf") || suffix.endsWith(".otf") || suffix.endsWith(".ttc"),
+                "font_path 必须是工作区内的 .ttf/.otf/.ttc 字体文件");
+        Checks.isTrue(Files.isRegularFile(resolved), "font_path 指向的字体文件不存在：" + configured);
+        return List.of(resolved);
     }
 
     /**
@@ -130,21 +121,34 @@ final class OfficeFonts {
         try {
             AtomicReference<PDType0Font> chosen = new AtomicReference<>();
             AtomicReference<IOException> last = new AtomicReference<>();
-            collection.processAllFonts(ttf -> {
-                if (chosen.get() == null) {
-                    try {
-                        chosen.set(PDType0Font.load(document, ttf, true));
-                    } catch (IOException e) {
-                        last.set(e);
-                    }
-                }
-            });
+            collection.processAllFonts(ttf -> tryLoadTtcFont(document, ttf, chosen, last));
             Checks.isNotNull(chosen.get(), () -> new IOException("字体集合中没有可加载的字体：" + font
                     + (last.get() == null ? "" : "（" + last.get().getMessage() + "）")));
             return new FontHandle(chosen.get(), collection, font.toString());
         } catch (IOException | RuntimeException e) {
             collection.close();
             throw e;
+        }
+    }
+
+    private static void addWindowsFontCandidates(List<Path> candidates) {
+        String winDir = System.getenv("SystemRoot");
+        if (winDir == null || winDir.isBlank()) winDir = System.getenv("WINDIR");
+        if (winDir == null || winDir.isBlank()) return;
+        Path fonts = Path.of(winDir, "Fonts");
+        for (String name : List.of("simhei.ttf", "Deng.ttf", "simkai.ttf", "simfang.ttf", "msyh.ttc",
+                "msyhbd.ttc", "simsun.ttc")) {
+            candidates.add(fonts.resolve(name));
+        }
+    }
+
+    private static void tryLoadTtcFont(PDDocument document, TrueTypeFont ttf, AtomicReference<PDType0Font> chosen,
+                                       AtomicReference<IOException> last) {
+        if (chosen.get() != null) return;
+        try {
+            chosen.set(PDType0Font.load(document, ttf, true));
+        } catch (IOException e) {
+            last.set(e);
         }
     }
 

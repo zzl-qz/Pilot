@@ -281,41 +281,49 @@ public class IndependentCodeReviewer {
 
     private ModelResponse invokeClientWithRetry(ModelClient target, List<Message> messages,
             List<ToolDefinition> tools) {
-        RuntimeException lastError = null;
+        RuntimeException[] lastError = {null};
         for (int attempt = 0; attempt <= MAX_REVIEW_RETRIES; attempt++) {
-            if (cancelled.getAsBoolean()) {
-                return null;
+            if (cancelled.getAsBoolean()) return null;
+            ModelResponse response = invokeClientOnce(target, messages, tools, lastError);
+            if (lastError[0] == null) return response;
+            RuntimeException error = lastError[0];
+            if (cancelled.getAsBoolean() || attempt >= MAX_REVIEW_RETRIES || !isRetryableReviewError(error)) {
+                throw error;
             }
-            try {
-                return ModelRequestScope.within("code-review", null, false, () -> target.chat(messages, tools));
-            } catch (RuntimeException error) {
-                lastError = error;
-                if (cancelled.getAsBoolean() || attempt >= MAX_REVIEW_RETRIES || !isRetryableReviewError(error)) {
-                    throw error;
-                }
-                long delayMs = retryBackoffMillis(attempt);
-                log.warn("Independent code review transient failure on attempt {}/{}; retrying in {}ms: {}",
-                        attempt + 1, MAX_REVIEW_RETRIES + 1, delayMs, error.getMessage());
-                if (delayMs > 0L) {
-                    try {
-                        Thread.sleep(delayMs);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw error;
-                    }
-                }
-            }
+            long delayMs = retryBackoffMillis(attempt);
+            log.warn("Independent code review transient failure on attempt {}/{}; retrying in {}ms: {}",
+                    attempt + 1, MAX_REVIEW_RETRIES + 1, delayMs, error.getMessage());
+            sleepRetryBackoff(delayMs, error);
         }
-        throw lastError;
+        throw lastError[0];
+    }
+
+    private ModelResponse invokeClientOnce(ModelClient target, List<Message> messages, List<ToolDefinition> tools,
+            RuntimeException[] lastError) {
+        lastError[0] = null;
+        try {
+            return ModelRequestScope.within("code-review", null, false, () -> target.chat(messages, tools));
+        } catch (RuntimeException error) {
+            lastError[0] = error;
+            return null;
+        }
+    }
+
+    private static void sleepRetryBackoff(long delayMs, RuntimeException error) {
+        if (delayMs <= 0L) return;
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw error;
+        }
     }
 
     private static boolean isRetryableReviewError(RuntimeException error) {
-        if (error instanceof ModelClientException modelError) {
+        if (error instanceof ModelClientException modelError && modelError.kind() != null) {
             ModelFailureKind kind = modelError.kind();
-            if (kind != null) {
-                return kind == ModelFailureKind.TRANSIENT || kind == ModelFailureKind.NETWORK
-                        || kind == ModelFailureKind.INCOMPLETE;
-            }
+            return kind == ModelFailureKind.TRANSIENT || kind == ModelFailureKind.NETWORK
+                    || kind == ModelFailureKind.INCOMPLETE;
         }
         String msg = error.getMessage();
         if (msg == null || msg.isBlank()) {

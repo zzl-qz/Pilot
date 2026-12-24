@@ -68,44 +68,11 @@ final class ExactEditExcerptFinder {
         double bestRawScore = 0.0;
         double bestEffectiveScore = 0.0;
         for (int start : candidateStarts) {
-            int end = Math.min(lineCount, start + windowSpan);
-            double weightedSum = 0.0;
-            int searchCursor = start;
-            for (Anchor anchor : anchors) {
-                double lineBest = 0.0;
-                int matchedAt = -1;
-                for (int j = searchCursor; j < end; j++) {
-                    String candidate = strippedAt(sourceLines, strippedCache, j);
-                    if (candidate.isEmpty()) {
-                        continue;
-                    }
-                    double sim = lineSimilarity(candidate, lowerCache, trigramCache, j, anchor);
-                    if (sim > lineBest) {
-                        lineBest = sim;
-                        matchedAt = j;
-                        if (sim >= 0.99) {
-                            break;
-                        }
-                    }
-                }
-                if (lineBest > 0.0) {
-                    weightedSum += lineBest * anchor.getWeight();
-                    if (matchedAt >= 0 && lineBest >= 0.45) {
-                        searchCursor = Math.min(end, matchedAt + 1);
-                    }
-                }
-            }
-            double rawScore = weightedSum / totalWeight;
-            double effectiveScore = rawScore;
-            if (rawScore >= MIN_EXCERPT_SIMILARITY) {
-                String startCandidate = strippedAt(sourceLines, strippedCache, start);
-                double firstSim = startCandidate.isEmpty() ? 0.0
-                        : lineSimilarity(startCandidate, lowerCache, trigramCache, start, anchors.getFirst());
-                effectiveScore = rawScore + 0.03 * firstSim;
-            }
-            if (effectiveScore > bestEffectiveScore) {
-                bestEffectiveScore = effectiveScore;
-                bestRawScore = rawScore;
+            double[] scores = scoreWindow(sourceLines, start, Math.min(lineCount, start + windowSpan), anchors,
+                    totalWeight, strippedCache, lowerCache, trigramCache);
+            if (scores[1] > bestEffectiveScore) {
+                bestEffectiveScore = scores[1];
+                bestRawScore = scores[0];
                 bestLine = start;
             }
         }
@@ -135,17 +102,51 @@ final class ExactEditExcerptFinder {
         return out.toString();
     }
 
+    private static double[] scoreWindow(List<String> sourceLines, int start, int end, List<Anchor> anchors,
+            int totalWeight, String[] strippedCache, String[] lowerCache, long[][] trigramCache) {
+        double weightedSum = 0.0;
+        int searchCursor = start;
+        for (Anchor anchor : anchors) {
+            double[] match = matchAnchorInWindow(sourceLines, searchCursor, end, anchor, strippedCache, lowerCache,
+                    trigramCache);
+            double lineBest = match[0];
+            if (lineBest <= 0.0) continue;
+            weightedSum += lineBest * anchor.getWeight();
+            int matchedAt = (int) match[1];
+            if (matchedAt >= 0 && lineBest >= 0.45) searchCursor = Math.min(end, matchedAt + 1);
+        }
+        double rawScore = weightedSum / totalWeight;
+        if (rawScore < MIN_EXCERPT_SIMILARITY) return new double[] {rawScore, rawScore};
+        String startCandidate = strippedAt(sourceLines, strippedCache, start);
+        double firstSim = startCandidate.isEmpty() ? 0.0
+                : lineSimilarity(startCandidate, lowerCache, trigramCache, start, anchors.getFirst());
+        return new double[] {rawScore, rawScore + 0.03 * firstSim};
+    }
+
+    private static double[] matchAnchorInWindow(List<String> sourceLines, int from, int end, Anchor anchor,
+            String[] strippedCache, String[] lowerCache, long[][] trigramCache) {
+        double lineBest = 0.0;
+        int matchedAt = -1;
+        for (int j = from; j < end; j++) {
+            String candidate = strippedAt(sourceLines, strippedCache, j);
+            if (candidate.isEmpty()) continue;
+            double sim = lineSimilarity(candidate, lowerCache, trigramCache, j, anchor);
+            if (sim <= lineBest) continue;
+            lineBest = sim;
+            matchedAt = j;
+            if (sim >= 0.99) break;
+        }
+        return new double[] {lineBest, matchedAt};
+    }
+
     private static List<Anchor> buildAnchors(List<String> searchLines) {
         List<Anchor> anchors = new ArrayList<>();
         for (String line : searchLines) {
             String trimmed = line == null ? "" : line.strip();
-            if (!trimmed.isEmpty()) {
-                anchors.add(new Anchor(trimmed, trimmed.toLowerCase(Locale.ROOT), sortedTrigrams(trimmed),
-                        Math.min(trimmed.length(), 40)));
-                if (anchors.size() >= MAX_ANCHORS) {
-                    break;
-                }
-            }
+            if (trimmed.isEmpty()) continue;
+            anchors.add(new Anchor(trimmed, trimmed.toLowerCase(Locale.ROOT), sortedTrigrams(trimmed),
+                    Math.min(trimmed.length(), 40)));
+            if (anchors.size() >= MAX_ANCHORS) break;
         }
         return anchors;
     }
@@ -174,18 +175,9 @@ final class ExactEditExcerptFinder {
         List<ScoredCandidate> hits = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             String raw = sourceLines.get(i);
-            if (raw == null || raw.isBlank()) {
-                continue;
-            }
-            int matched = 0;
-            for (String token : tokens) {
-                if (Texts.containsIgnoreCase(raw, token)) {
-                    matched++;
-                }
-            }
-            if (matched > 0) {
-                hits.add(new ScoredCandidate(i, matched));
-            }
+            if (raw == null || raw.isBlank()) continue;
+            int matched = countMatchedTokens(raw, tokens);
+            if (matched > 0) hits.add(new ScoredCandidate(i, matched));
         }
         if (hits.isEmpty()) {
             return new int[0];
@@ -198,23 +190,32 @@ final class ExactEditExcerptFinder {
         int lookback = Math.max(4, windowSpan - 1);
         for (int i = 0; i < topCount && selectedCount < MAX_FUNNEL_CANDIDATES; i++) {
             int line = hits.get(i).getLine();
-            int lo = Math.max(0, line - lookback);
-            int hi = Math.min(n - 1, line + 1);
-            for (int pos = lo; pos <= hi && selectedCount < MAX_FUNNEL_CANDIDATES; pos++) {
-                if (!mark[pos]) {
-                    mark[pos] = true;
-                    selectedCount++;
-                }
-            }
+            selectedCount = markRange(mark, Math.max(0, line - lookback), Math.min(n - 1, line + 1), selectedCount);
         }
         int[] starts = new int[selectedCount];
         int idx = 0;
         for (int i = 0; i < n && idx < selectedCount; i++) {
-            if (mark[i]) {
-                starts[idx++] = i;
-            }
+            if (mark[i]) starts[idx++] = i;
         }
         return starts;
+    }
+
+    private static int countMatchedTokens(String raw, List<String> tokens) {
+        int matched = 0;
+        for (String token : tokens) {
+            if (Texts.containsIgnoreCase(raw, token)) matched++;
+        }
+        return matched;
+    }
+
+    private static int markRange(boolean[] mark, int lo, int hi, int selectedCount) {
+        int count = selectedCount;
+        for (int pos = lo; pos <= hi && count < MAX_FUNNEL_CANDIDATES; pos++) {
+            if (mark[pos]) continue;
+            mark[pos] = true;
+            count++;
+        }
+        return count;
     }
 
     private static List<String> extractFunnelTokens(List<Anchor> anchors) {
@@ -223,40 +224,36 @@ final class ExactEditExcerptFinder {
         List<String> tokens = new ArrayList<>(MAX_FUNNEL_TOKENS);
         int limit = Math.min(3, longestFirst.size());
         for (int i = 0; i < limit && tokens.size() < MAX_FUNNEL_TOKENS; i++) {
-            String text = longestFirst.get(i).getText();
-            List<String> words = new ArrayList<>();
-            int pos = 0;
-            while (pos < text.length()) {
-                while (pos < text.length() && !isTokenChar(text.charAt(pos))) {
-                    pos++;
-                }
-                int start = pos;
-                while (pos < text.length() && isTokenChar(text.charAt(pos))) {
-                    pos++;
-                }
-                if (pos - start >= 4) {
-                    words.add(text.substring(start, pos).toLowerCase(Locale.ROOT));
-                }
-            }
-            words.sort(Comparator.comparingInt(String::length).reversed());
-            int addedForAnchor = 0;
-            for (String w : words) {
-                if (!tokens.contains(w)) {
-                    tokens.add(w);
-                    addedForAnchor++;
-                    if (addedForAnchor >= 2 || tokens.size() >= MAX_FUNNEL_TOKENS) {
-                        break;
-                    }
-                }
-            }
-            if (addedForAnchor == 0 && text.length() >= 4) {
-                String fallback = text.substring(0, Math.min(16, text.length())).toLowerCase(Locale.ROOT);
-                if (!tokens.contains(fallback)) {
-                    tokens.add(fallback);
-                }
-            }
+            addFunnelTokensFromText(longestFirst.get(i).getText(), tokens);
         }
         return tokens;
+    }
+
+    private static void addFunnelTokensFromText(String text, List<String> tokens) {
+        List<String> words = extractLongWords(text);
+        words.sort(Comparator.comparingInt(String::length).reversed());
+        int addedForAnchor = 0;
+        for (String w : words) {
+            if (tokens.contains(w)) continue;
+            tokens.add(w);
+            addedForAnchor++;
+            if (addedForAnchor >= 2 || tokens.size() >= MAX_FUNNEL_TOKENS) break;
+        }
+        if (addedForAnchor > 0 || text.length() < 4) return;
+        String fallback = text.substring(0, Math.min(16, text.length())).toLowerCase(Locale.ROOT);
+        if (!tokens.contains(fallback)) tokens.add(fallback);
+    }
+
+    private static List<String> extractLongWords(String text) {
+        List<String> words = new ArrayList<>();
+        int pos = 0;
+        while (pos < text.length()) {
+            while (pos < text.length() && !isTokenChar(text.charAt(pos))) pos++;
+            int start = pos;
+            while (pos < text.length() && isTokenChar(text.charAt(pos))) pos++;
+            if (pos - start >= 4) words.add(text.substring(start, pos).toLowerCase(Locale.ROOT));
+        }
+        return words;
     }
 
     private static boolean isTokenChar(char c) {
@@ -304,14 +301,8 @@ final class ExactEditExcerptFinder {
         if (minLen < 3 || minLen * 3 < maxLen) {
             return 0.0;
         }
-        double containsScore = 0.0;
-        if (minLen >= 4) {
-            boolean contained = candLen > needleLen ? Texts.containsIgnoreCase(candidate, anchor.getLowerText())
-                    : (candLen < needleLen && Texts.containsIgnoreCase(needle, lowerAt(candidate, lowerCache, lineIndex)));
-            if (contained) {
-                containsScore = 0.25 + 0.70 * ((double) minLen / maxLen);
-            }
-        }
+        double containsScore = containsSimilarity(candidate, needle, candLen, needleLen, minLen, maxLen, lowerCache,
+                lineIndex, anchor);
         long[] candGrams = trigramCache[lineIndex];
         if (candGrams == null) {
             candGrams = sortedTrigrams(candidate);
@@ -320,6 +311,14 @@ final class ExactEditExcerptFinder {
         double dice = sortedTrigramDice(candGrams, anchor.getTrigrams());
         double prefixBonus = 0.05 * ((double) commonPrefix(candidate, needle) / maxLen);
         return Math.min(0.98, Math.max(containsScore, dice + prefixBonus));
+    }
+
+    private static double containsSimilarity(String candidate, String needle, int candLen, int needleLen, int minLen,
+            int maxLen, String[] lowerCache, int lineIndex, Anchor anchor) {
+        if (minLen < 4) return 0.0;
+        boolean contained = candLen > needleLen ? Texts.containsIgnoreCase(candidate, anchor.getLowerText())
+                : (candLen < needleLen && Texts.containsIgnoreCase(needle, lowerAt(candidate, lowerCache, lineIndex)));
+        return contained ? 0.25 + 0.70 * ((double) minLen / maxLen) : 0.0;
     }
 
     private static long[] sortedTrigrams(String text) {

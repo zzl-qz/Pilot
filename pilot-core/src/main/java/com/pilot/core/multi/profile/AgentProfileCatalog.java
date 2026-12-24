@@ -122,27 +122,8 @@ public class AgentProfileCatalog {
         List<AgentProblem> problems = new ArrayList<>();
 
         // 1. 按优先级顺序扫描外部目录中的平铺 .md 文件
-        if (roots != null) {
-            for (Path root : roots) {
-                if (root == null || !Files.isDirectory(root)) {
-                    continue;
-                }
-                List<Path> files;
-                try (Stream<Path> entries = Files.list(root)) {
-                    files = entries.filter(Files::isRegularFile)
-                            .filter(path -> !Files.isSymbolicLink(path))
-                            .filter(path -> path.getFileName().toString().endsWith(".md"))
-                            .sorted(Comparator.comparing(path -> path.getFileName().toString()))
-                            .toList();
-                } catch (IOException e) {
-                    problems.add(new AgentProblem("（目录）", root.toString(),
-                            "扫描失败：" + e.getClass().getSimpleName()));
-                    continue;
-                }
-                for (Path file : files) {
-                    load(file, byName, problems);
-                }
-            }
+        for (Path root : roots == null ? List.<Path>of() : roots) {
+            scanRoot(root, byName, problems);
         }
 
         // 2. 按需追加随包内置角色（不覆盖外部同名角色）
@@ -150,6 +131,25 @@ public class AgentProfileCatalog {
             loadBuiltins(byName, problems);
         }
         return new AgentProfileCatalog(ordered(byName), List.copyOf(problems));
+    }
+
+    private static void scanRoot(Path root, Map<String, AgentProfile> byName, List<AgentProblem> problems) {
+        if (root == null || !Files.isDirectory(root)) return;
+        List<Path> files;
+        try (Stream<Path> entries = Files.list(root)) {
+            files = entries.filter(Files::isRegularFile)
+                    .filter(path -> !Files.isSymbolicLink(path))
+                    .filter(path -> path.getFileName().toString().endsWith(".md"))
+                    .sorted(Comparator.comparing(path -> path.getFileName().toString()))
+                    .toList();
+        } catch (IOException e) {
+            problems.add(new AgentProblem("（目录）", root.toString(),
+                    "扫描失败：" + e.getClass().getSimpleName()));
+            return;
+        }
+        for (Path file : files) {
+            load(file, byName, problems);
+        }
     }
 
     /**

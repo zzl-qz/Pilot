@@ -57,32 +57,15 @@ public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         }
 
         boolean existed = Files.exists(file, LinkOption.NOFOLLOW_LINKS);
-        if (existed) {
-            if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                return ToolResult.text("ERROR: 仅支持写入普通文件，不支持目录或符号链接: " + rawPath);
-            }
-            if (!reads.isObserved(file)) {
-                return ToolResult.text("ERROR: 本次运行尚未读取过 " + rawPath + "，整文件覆盖前先 read_file 确认内容；只想改一小段请用 edit_file。");
-            }
-            if (!reads.isFresh(file)) {
-                return ToolResult.text("ERROR: 文件 " + rawPath + " 自上次读取后已被外部修改，请重新 read_file 后再写。");
-            }
-        }
+        String validationError = existed ? validateExistingTarget(file, rawPath) : null;
+        if (validationError != null) return ToolResult.text(validationError);
 
         // 覆盖已有文件时先读回原编码与换行符，确保不破坏原文件格式
         String shown = paths.display(file);
-        EditableText.DecodedText existingDecoded = null;
-        String beforeText = null;
-        if (existed) {
-            try {
-                existingDecoded = EditableText.readDecodedForReplacement(file, shown);
-                beforeText = existingDecoded.text();
-            } catch (IllegalArgumentException e) {
-                return ToolResult.text("ERROR: " + e.getMessage());
-            } catch (IOException e) {
-                return ToolResult.text("ERROR: 读取原文件失败: " + e.getMessage());
-            }
-        }
+        ExistingLoad loaded = loadExistingFile(file, shown, existed);
+        if (loaded.error != null) return ToolResult.text(loaded.error);
+        EditableText.DecodedText existingDecoded = loaded.decoded;
+        String beforeText = existingDecoded == null ? null : existingDecoded.text();
 
         String contentToWrite = preserveExistingEol(content, beforeText);
         byte[] encodedBytes = existingDecoded != null
@@ -109,6 +92,41 @@ public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         String finalText = FastSyntaxDiagnostics.appendWithPostEdit(
                 baseResult, diagnostics, List.of(file), List.of(delta), diagBaseline);
         return new ToolResult(finalText, List.of(shown), List.of());
+    }
+
+    private String validateExistingTarget(Path file, String rawPath) {
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return "ERROR: 仅支持写入普通文件，不支持目录或符号链接: " + rawPath;
+        }
+        if (!reads.isObserved(file)) {
+            return "ERROR: 本次运行尚未读取过 " + rawPath + "，整文件覆盖前先 read_file 确认内容；只想改一小段请用 edit_file。";
+        }
+        if (!reads.isFresh(file)) {
+            return "ERROR: 文件 " + rawPath + " 自上次读取后已被外部修改，请重新 read_file 后再写。";
+        }
+        return null;
+    }
+
+    private static ExistingLoad loadExistingFile(Path file, String shown, boolean existed) {
+        if (!existed) return new ExistingLoad(null, null);
+        try {
+            return new ExistingLoad(EditableText.readDecodedForReplacement(file, shown), null);
+        } catch (IllegalArgumentException e) {
+            return new ExistingLoad(null, "ERROR: " + e.getMessage());
+        } catch (IOException e) {
+            return new ExistingLoad(null, "ERROR: 读取原文件失败: " + e.getMessage());
+        }
+    }
+
+    private static class ExistingLoad {
+
+        private final EditableText.DecodedText decoded; // 原文件解码结果
+        private final String error; // 读取失败提示
+
+        private ExistingLoad(EditableText.DecodedText decoded, String error) {
+            this.decoded = decoded;
+            this.error = error;
+        }
     }
 
     private static String preserveExistingEol(String content, String beforeText) {

@@ -102,19 +102,24 @@ final class WorkflowToolRules {
         }
         try {
             Path relative = workspace.getFileSystem().getPath(file);
-            if (relative.getRoot() != null || !SOURCE_OR_TEXT.matcher(relative.getFileName().toString()).matches()) {
+            if (relative.getRoot() != null
+                    || !SOURCE_OR_TEXT.matcher(relative.getFileName().toString()).matches()
+                    || hasHiddenPathSegment(relative)) {
                 return null;
-            }
-            for (Path part : relative) {
-                if (part.toString().startsWith(".") && !part.toString().equals(".")) {
-                    return null;
-                }
             }
             Path target = workspace.toRealPath().resolve(relative).normalize();
             return Files.isRegularFile(target) && target.equals(target.toRealPath()) ? target : null;
         } catch (IOException | InvalidPathException e) {
             return null;
         }
+    }
+
+    private static boolean hasHiddenPathSegment(Path relative) {
+        for (Path part : relative) {
+            String name = part.toString();
+            if (name.startsWith(".") && !".".equals(name)) return true;
+        }
+        return false;
     }
 
     static boolean allowedBeforeApproval(Phase phase, String toolName, boolean writesFiles, boolean readOnlyForArgs,

@@ -66,16 +66,13 @@ public class PromptLibrary {
      */
     public static PromptLibrary standard() {
         PromptLibrary current = standard;
-        if (current == null) {
-            synchronized (PromptLibrary.class) {
-                current = standard;
-                if (current == null) {
-                    current = new PromptLibrary(PromptTemplateLoader.configuredDir());
-                    standard = current;
-                }
+        if (current != null) return current;
+        synchronized (PromptLibrary.class) {
+            if (standard == null) {
+                standard = new PromptLibrary(PromptTemplateLoader.configuredDir());
             }
+            return standard;
         }
-        return current;
     }
 
     /**
@@ -138,12 +135,11 @@ public class PromptLibrary {
                 continue;
             }
             String text = PromptTemplateLoader.interpolate(sectionName, parsed.getBody(), resolvedVars).strip();
-            if (!text.isEmpty()) {
-                String category = "system/skills".equals(sectionName)
-                        ? "skills"
-                        : "system/tools-spawn".equals(sectionName) ? "agents" : "system";
-                sections.add(new Source(category, text));
-            }
+            if (text.isEmpty()) continue;
+            String category = "system/skills".equals(sectionName)
+                    ? "skills"
+                    : "system/tools-spawn".equals(sectionName) ? "agents" : "system";
+            sections.add(new Source(category, text));
         }
         return List.copyOf(sections);
     }

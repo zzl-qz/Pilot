@@ -145,25 +145,28 @@ public class PluginBundleRegistry {
 
         // 2. 同根暂存、安全拷贝、同步禁用标记并原子落位
         try {
-            Files.createDirectories(root.directory());
-            Path stageDir = Files.createTempDirectory(root.directory(), ".install-" + manifest.id() + "-");
-            try {
-                PluginBundleFiles.copyDirectorySafely(realSource, stageDir);
-                PluginStateStore.syncDisabledMarker(stageDir, manifest.enabled());
-                if (Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS)) {
-                    FileTrees.delete(targetDir);
-                }
-                Files.move(stageDir, targetDir, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException | RuntimeException e) {
-                FileTrees.deleteBestEffort(stageDir);
-                throw e;
-            }
+            stageAndMoveBundle(root.directory(), realSource, targetDir, manifest);
             PluginStateStore.StoredState state =
                     new PluginStateStore.StoredState(manifest.enabled(), Instant.now(), realSource.toString());
             PluginStateStore.update(root.directory(), manifest.id(), state);
             return buildBundle(root, targetDir, manifest, state);
         } catch (IOException e) {
             throw new UncheckedIOException("安装插件包失败：" + manifest.id(), e);
+        }
+    }
+
+    private void stageAndMoveBundle(Path rootDir, Path realSource, Path targetDir, PluginManifest manifest)
+            throws IOException {
+        Files.createDirectories(rootDir);
+        Path stageDir = Files.createTempDirectory(rootDir, ".install-" + manifest.id() + "-");
+        try {
+            PluginBundleFiles.copyDirectorySafely(realSource, stageDir);
+            PluginStateStore.syncDisabledMarker(stageDir, manifest.enabled());
+            if (Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS)) FileTrees.delete(targetDir);
+            Files.move(stageDir, targetDir, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException e) {
+            FileTrees.deleteBestEffort(stageDir);
+            throw e;
         }
     }
 
@@ -271,23 +274,24 @@ public class PluginBundleRegistry {
         }
 
         for (Path dir : children) {
-            Path manifestFile = dir.resolve(PluginManifest.FILE_NAME);
-            if (!Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
-                continue;
+            scanPluginDir(root, dir, states, byId);
+        }
+    }
+
+    private void scanPluginDir(RootSpec root, Path dir, Map<String, PluginStateStore.StoredState> states,
+                               Map<String, PluginBundle> byId) {
+        Path manifestFile = dir.resolve(PluginManifest.FILE_NAME);
+        if (!Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) return;
+        try {
+            PluginManifest manifest = PluginManifest.load(manifestFile);
+            if (!dir.getFileName().toString().equals(manifest.id())) {
+                log.warn("跳过目录名与 plugin.json id 不一致的插件包：dir={}, id={}", dir, manifest.id());
+                return;
             }
-            try {
-                PluginManifest manifest = PluginManifest.load(manifestFile);
-                if (!dir.getFileName().toString().equals(manifest.id())) {
-                    log.warn("跳过目录名与 plugin.json id 不一致的插件包：dir={}, id={}", dir, manifest.id());
-                    continue;
-                }
-                if (byId.containsKey(manifest.id())) {
-                    continue;
-                }
-                byId.put(manifest.id(), buildBundle(root, dir, manifest, states.get(manifest.id())));
-            } catch (IOException | RuntimeException e) {
-                log.warn("忽略无效插件包（{}）：{}", dir, e.getMessage());
-            }
+            if (byId.containsKey(manifest.id())) return;
+            byId.put(manifest.id(), buildBundle(root, dir, manifest, states.get(manifest.id())));
+        } catch (IOException | RuntimeException e) {
+            log.warn("忽略无效插件包（{}）：{}", dir, e.getMessage());
         }
     }
 
@@ -308,25 +312,27 @@ public class PluginBundleRegistry {
     private Optional<LocatedBundle> locateBundle(String id, String scope) {
         String normalizedScope = Copies.trimmed(scope);
         for (RootSpec root : roots) {
-            if (!normalizedScope.isEmpty() && !root.scope().equals(normalizedScope)) {
-                continue;
-            }
-            Path candidate = PluginBundleFiles.resolveChildDirectory(root.directory(), id);
-            Path manifestFile = candidate.resolve(PluginManifest.FILE_NAME);
-            if (!PluginBundleFiles.isSafeDir(candidate)
-                    || !Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
-                continue;
-            }
-            try {
-                PluginManifest manifest = PluginManifest.load(manifestFile);
-                if (manifest.id().equals(id)) {
-                    return Optional.of(new LocatedBundle(root, candidate, manifest));
-                }
-            } catch (IOException | RuntimeException e) {
-                log.warn("读取插件包清单失败（{}）：{}", candidate, e.getMessage());
-            }
+            if (!normalizedScope.isEmpty() && !root.scope().equals(normalizedScope)) continue;
+            LocatedBundle match = locateBundleInRoot(root, id);
+            if (match != null) return Optional.of(match);
         }
         return Optional.empty();
+    }
+
+    private LocatedBundle locateBundleInRoot(RootSpec root, String id) {
+        Path candidate = PluginBundleFiles.resolveChildDirectory(root.directory(), id);
+        Path manifestFile = candidate.resolve(PluginManifest.FILE_NAME);
+        if (!PluginBundleFiles.isSafeDir(candidate)
+                || !Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        try {
+            PluginManifest manifest = PluginManifest.load(manifestFile);
+            return manifest.id().equals(id) ? new LocatedBundle(root, candidate, manifest) : null;
+        } catch (IOException | RuntimeException e) {
+            log.warn("读取插件包清单失败（{}）：{}", candidate, e.getMessage());
+            return null;
+        }
     }
 
     private RootSpec resolveTargetRoot(String targetScope) {

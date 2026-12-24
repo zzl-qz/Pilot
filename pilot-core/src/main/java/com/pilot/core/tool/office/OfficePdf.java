@@ -156,39 +156,43 @@ final class OfficePdf {
 
     private static String write(Path target, String title, List<OfficeBlocks.Block> blocks, Path fontPath)
             throws IOException {
-        try (PDDocument document = new PDDocument()) {
-            OfficeFonts.FontHandle handle = fontPath == null
-                    ? OfficeFonts.standard()
-                    : OfficeFonts.load(document, fontPath);
-            try (OutputStream out = Files.newOutputStream(target)) {
-                try {
-                    PageWriter writer = new PageWriter(document, handle.getFont());
-                    if (!title.isBlank()) {
-                        writer.line(title, 18f);
-                        writer.line("", 11f);
-                    }
-                    for (OfficeBlocks.Block block : blocks) {
-                        switch (block.getType()) {
-                            case "heading" -> writer.line(block.getText(), block.getLevel() == 1 ? 16f : 13f);
-                            case "paragraph" -> writer.line(block.getText(), 11f);
-                            case "bullet" -> writer.line("• " + block.getText(), 11f);
-                            case "page_break" -> writer.newPage();
-                            case "table" -> writer.table(block.getRows());
-                            default -> throw new IllegalArgumentException("不支持的块类型：" + block.getType());
-                        }
-                    }
-                    writer.finish();
-                    if (handle.getFont() instanceof PDType0Font embedded && embedded.willBeSubset()) {
-                        embedded.subset();
-                    }
-                    document.save(out);
-                } catch (IllegalArgumentException e) {
-                    throw new IOException("当前字体无法编码文本（可能缺少字形）：" + e.getMessage(), e);
-                }
-            } finally {
-                handle.close();
-            }
+        try (PDDocument document = new PDDocument();
+             OfficeFonts.FontHandle handle = fontPath == null
+                     ? OfficeFonts.standard()
+                     : OfficeFonts.load(document, fontPath);
+             OutputStream out = Files.newOutputStream(target)) {
+            renderAndSaveDocument(document, handle.getFont(), title, blocks, out);
             return "字体=" + handle.getSource() + (fontPath == null ? "（纯 ASCII）" : "（已嵌入）");
+        }
+    }
+
+    private static void renderAndSaveDocument(PDDocument document, PDFont font, String title,
+                                              List<OfficeBlocks.Block> blocks, OutputStream out) throws IOException {
+        try {
+            PageWriter writer = new PageWriter(document, font);
+            if (!title.isBlank()) {
+                writer.line(title, 18f);
+                writer.line("", 11f);
+            }
+            writeBlocks(writer, blocks);
+            writer.finish();
+            if (font instanceof PDType0Font embedded && embedded.willBeSubset()) embedded.subset();
+            document.save(out);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("当前字体无法编码文本（可能缺少字形）：" + e.getMessage(), e);
+        }
+    }
+
+    private static void writeBlocks(PageWriter writer, List<OfficeBlocks.Block> blocks) throws IOException {
+        for (OfficeBlocks.Block block : blocks) {
+            switch (block.getType()) {
+                case "heading" -> writer.line(block.getText(), block.getLevel() == 1 ? 16f : 13f);
+                case "paragraph" -> writer.line(block.getText(), 11f);
+                case "bullet" -> writer.line("• " + block.getText(), 11f);
+                case "page_break" -> writer.newPage();
+                case "table" -> writer.table(block.getRows());
+                default -> throw new IllegalArgumentException("不支持的块类型：" + block.getType());
+            }
         }
     }
 
@@ -196,19 +200,21 @@ final class OfficePdf {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         try (PDDocument document = Loader.loadPDF(file.toFile())) {
             int pages = document.getNumberOfPages();
-            String text = "";
-            if (pages > 0) {
-                PDFTextStripper stripper = new PDFTextStripper();
-                stripper.setStartPage(1);
-                stripper.setEndPage(Math.min(pages, 10));
-                text = stripper.getText(document);
-            }
+            String text = extractPreviewText(document, pages);
             return JSON.writeValueAsString(Map.of(
                     "parsed", true,
                     "format", "pdf",
                     "pages", pages,
                     "text", text));
         }
+    }
+
+    private static String extractPreviewText(PDDocument document, int pages) throws IOException {
+        if (pages <= 0) return "";
+        PDFTextStripper stripper = new PDFTextStripper();
+        stripper.setStartPage(1);
+        stripper.setEndPage(Math.min(pages, 10));
+        return stripper.getText(document);
     }
 
     /**
@@ -314,21 +320,25 @@ final class OfficePdf {
 
                 // 逐格写入折行后的文本
                 for (int c = 0; c < cols; c++) {
-                    float cellLeft = LEFT + c * colW;
-                    List<String> cellLines = wrappedCells.get(c);
-                    for (int li = 0; li < cellLines.size(); li++) {
-                        stream.beginText();
-                        stream.setFont(font, fontSize);
-                        stream.setNonStrokingColor(
-                                header ? 0.07f : 0.20f, header ? 0.09f : 0.24f, header ? 0.15f : 0.30f);
-                        stream.newLineAtOffset(cellLeft + padX, topY - padY - 8.5f - li * lineStep);
-                        stream.showText(cellLines.get(li));
-                        stream.endText();
-                    }
+                    drawTableCellLines(LEFT + c * colW + padX, topY - padY - 8.5f, fontSize, lineStep, header,
+                            wrappedCells.get(c));
                 }
                 y -= rowH;
             }
             y -= 8f;
+        }
+
+        private void drawTableCellLines(float x, float firstLineY, float fontSize, float lineStep, boolean header,
+                                        List<String> cellLines) throws IOException {
+            for (int li = 0; li < cellLines.size(); li++) {
+                stream.beginText();
+                stream.setFont(font, fontSize);
+                stream.setNonStrokingColor(
+                        header ? 0.07f : 0.20f, header ? 0.09f : 0.24f, header ? 0.15f : 0.30f);
+                stream.newLineAtOffset(x, firstLineY - li * lineStep);
+                stream.showText(cellLines.get(li));
+                stream.endText();
+            }
         }
 
         private void newPage() throws IOException {

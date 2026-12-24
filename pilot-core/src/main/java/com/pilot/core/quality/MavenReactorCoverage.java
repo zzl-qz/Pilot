@@ -190,16 +190,16 @@ public final class MavenReactorCoverage {
         Deque<String> queue = new ArrayDeque<>(depsByModule.getOrDefault(start, Set.of()));
         while (!queue.isEmpty()) {
             String current = queue.poll();
-            if (!visited.add(current)) {
-                continue;
-            }
-            for (String next : depsByModule.getOrDefault(current, Set.of())) {
-                if (!visited.contains(next)) {
-                    queue.add(next);
-                }
-            }
+            if (!visited.add(current)) continue;
+            enqueueUnvisited(queue, visited, depsByModule.getOrDefault(current, Set.of()));
         }
         return visited;
+    }
+
+    private static void enqueueUnvisited(Deque<String> queue, Set<String> visited, Set<String> deps) {
+        for (String next : deps) {
+            if (!visited.contains(next)) queue.add(next);
+        }
     }
 
     private static String formatGapMessage(Map<String, Set<String>> staleByTarget) {

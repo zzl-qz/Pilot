@@ -161,23 +161,20 @@ public class WorkflowGuard {
                                                        PlanApprovalHandler approvalHandler,
                                                        BiConsumer<String, String> planArtifactPublisher,
                                                        boolean requirePlanWhenMissing) {
-        Optional<WorkflowState> saved = WorkflowRecordStore.loadState(workspace, sessionId);
-        if (saved.isPresent()) {
-            WorkflowState state = saved.get();
-            Phase restored = WorkflowToolRules.parsePhase(state.phase());
-            if (restored == Phase.IMPLEMENTING || restored == Phase.VERIFYING
-                    || restored == Phase.VERIFICATION_FAILED) {
-                WorkflowGuard guard = startAt(Phase.IMPLEMENTING,
-                        WorkflowToolRules.parseCategoryOrDefault(state.category(), RequestCategory.COMPLEX_CODING),
-                        workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
-                guard.controller.setCategoryReason(state.categoryReason());
-                guard.planFlow.restoreFromState(state);
-                return guard;
-            }
+        WorkflowState state = WorkflowRecordStore.loadState(workspace, sessionId).orElse(null);
+        Phase restored = state == null ? null : WorkflowToolRules.parsePhase(state.phase());
+        if (restored != Phase.IMPLEMENTING && restored != Phase.VERIFYING
+                && restored != Phase.VERIFICATION_FAILED) {
+            return requirePlanWhenMissing
+                    ? enforce(workspace, sessionId, goal, approvalHandler, planArtifactPublisher)
+                    : directExecution(workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
         }
-        return requirePlanWhenMissing
-                ? enforce(workspace, sessionId, goal, approvalHandler, planArtifactPublisher)
-                : directExecution(workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
+        WorkflowGuard guard = startAt(Phase.IMPLEMENTING,
+                WorkflowToolRules.parseCategoryOrDefault(state.category(), RequestCategory.COMPLEX_CODING),
+                workspace, sessionId, goal, approvalHandler, planArtifactPublisher);
+        guard.controller.setCategoryReason(state.categoryReason());
+        guard.planFlow.restoreFromState(state);
+        return guard;
     }
 
     public WorkflowGuard withAllowBrowserAgent(boolean allow) {

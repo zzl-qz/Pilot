@@ -54,20 +54,8 @@ final class OfficeBlocks {
                     blocks.add(new Block(type, text, 1, List.of()));
                 }
                 case "table" -> {
-                    JsonNode rows = item.path("rows");
-                    OfficeSupport.requireArray(rows, 1, 500, "table.rows");
-                    List<List<String>> values = new ArrayList<>();
-                    for (JsonNode row : rows) {
-                        OfficeSupport.requireArray(row, 1, 32, "table.row");
-                        List<String> cellsInRow = new ArrayList<>();
-                        for (JsonNode cell : row) {
-                            Checks.isTrue(cell.isString() && cell.asString().length() <= 2_000,
-                                    "表格单元格必须是字符串且不超过 2000 字符");
-                            cellsInRow.add(cell.asString());
-                        }
-                        values.add(cellsInRow);
-                        cells += cellsInRow.size();
-                    }
+                    List<List<String>> values = parseTableRows(item.path("rows"));
+                    cells += values.stream().mapToInt(List::size).sum();
                     Checks.isTrue(cells <= OfficeSupport.MAX_TABLE_CELLS,
                             "表格单元格总数超过 " + OfficeSupport.MAX_TABLE_CELLS);
                     blocks.add(new Block(type, "", 1, values));
@@ -77,6 +65,26 @@ final class OfficeBlocks {
             }
         }
         return blocks;
+    }
+
+    private static List<List<String>> parseTableRows(JsonNode rows) {
+        OfficeSupport.requireArray(rows, 1, 500, "table.rows");
+        List<List<String>> values = new ArrayList<>();
+        for (JsonNode row : rows) {
+            values.add(parseTableRow(row));
+        }
+        return values;
+    }
+
+    private static List<String> parseTableRow(JsonNode row) {
+        OfficeSupport.requireArray(row, 1, 32, "table.row");
+        List<String> cellsInRow = new ArrayList<>();
+        for (JsonNode cell : row) {
+            Checks.isTrue(cell.isString() && cell.asString().length() <= 2_000,
+                    "表格单元格必须是字符串且不超过 2000 字符");
+            cellsInRow.add(cell.asString());
+        }
+        return cellsInRow;
     }
 
     static String allText(String title, List<Block> blocks) {

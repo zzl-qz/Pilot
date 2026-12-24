@@ -47,19 +47,20 @@ class ApplyPatchPlanner {
             switch (op.kind()) {
                 case ADD -> plan.add(planAdd(op, file, shown));
                 case DELETE -> plan.add(planDelete(file, shown));
-                case UPDATE -> {
-                    PlannedStep update = planUpdate(op, file, shown);
-                    if (update.getTarget() != null) {
-                        boolean fresh = seen.add(update.getTarget());
-                        Checks.isTrue(fresh,
-                                () -> new PatchException("同一文件在补丁中出现多次：" + paths.display(update.getTarget())));
-                    }
-                    plan.add(update);
-                }
+                case UPDATE -> plan.add(planAndTrackUpdate(op, file, shown, seen));
                 default -> throw new IllegalStateException("不支持的补丁操作类型：" + op.kind());
             }
         }
         return plan;
+    }
+
+    private PlannedStep planAndTrackUpdate(Operation op, Path file, String shown, Set<Path> seen) throws IOException {
+        PlannedStep update = planUpdate(op, file, shown);
+        if (update.getTarget() == null) return update;
+        boolean fresh = seen.add(update.getTarget());
+        Checks.isTrue(fresh,
+                () -> new PatchException("同一文件在补丁中出现多次：" + paths.display(update.getTarget())));
+        return update;
     }
 
     private PlannedStep planAdd(Operation op, Path file, String shown) {
@@ -166,16 +167,8 @@ class ApplyPatchPlanner {
         }
 
         // 3. 校验可选重命名目标与有效改动，封装落盘载荷与摘要
-        Path target = file;
-        String targetShown = shown;
-        if (op.moveTo() != null && !op.moveTo().isBlank()) {
-            Path resolvedTarget = paths.resolveWritable(op.moveTo());
-            String resolvedShown = paths.display(resolvedTarget);
-            Checks.isTrue(resolvedTarget.equals(file) || !Files.exists(resolvedTarget),
-                    () -> new PatchException("重命名目标已存在: " + resolvedShown));
-            target = resolvedTarget;
-            targetShown = resolvedShown;
-        }
+        Path target = resolveRenameTarget(op.moveTo(), file);
+        String targetShown = target.equals(file) ? shown : paths.display(target);
         boolean moved = !target.equals(file);
         Checks.isTrue(moved || !updated.getText().equals(decoded.text()), () -> new PatchException(
                 shown + " 的补丁未产生任何实际改动（所有 hunk 修改前后内容完全相同）。请先确认目标修改是否已生效（可用 git_diff 核对），或检查 +/- 行是否漏写变更内容"));
@@ -188,6 +181,15 @@ class ApplyPatchPlanner {
         PatchPayload payload = new PatchPayload(originalBytes, decoded.encode(updated.getText()), updated.getChanges(),
                 updated.getPostEditRanges(), delta);
         return new PlannedStep(Kind.UPDATE, file, moved ? target : null, summary, changed, payload);
+    }
+
+    private Path resolveRenameTarget(String moveTo, Path file) {
+        if (moveTo == null || moveTo.isBlank()) return file;
+        Path resolvedTarget = paths.resolveWritable(moveTo);
+        String resolvedShown = paths.display(resolvedTarget);
+        Checks.isTrue(resolvedTarget.equals(file) || !Files.exists(resolvedTarget),
+                () -> new PatchException("重命名目标已存在: " + resolvedShown));
+        return resolvedTarget;
     }
 
     private void requireExistingFile(Path file, String shown) {

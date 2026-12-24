@@ -52,27 +52,27 @@ final class PluginStateStore {
         try {
             JsonNode root = Jsons.readTree(Files.readString(stateFile, StandardCharsets.UTF_8));
             JsonNode plugins = root == null ? null : root.path("plugins");
-            if (plugins == null || !plugins.isObject()) {
-                return Map.of();
-            }
-            Map<String, StoredState> states = new LinkedHashMap<>();
-            for (String key : plugins.propertyNames()) {
-                JsonNode item = plugins.path(key);
-                if (!item.isObject()) {
-                    continue;
-                }
-                Boolean enabled = item.has("enabled") && item.path("enabled").isBoolean()
-                        ? item.path("enabled").asBoolean()
-                        : null;
-                Instant installedAt = parseInstant(item.path("installedAt").asString(""));
-                String sourcePath = item.path("sourcePath").asString("");
-                states.put(key, new StoredState(enabled, installedAt, sourcePath));
-            }
-            return states;
+            if (plugins == null || !plugins.isObject()) return Map.of();
+            return parseStoredStates(plugins);
         } catch (IOException | RuntimeException e) {
             log.warn("读取插件状态文件失败（{}）：{}", stateFile, e.getMessage());
             return Map.of();
         }
+    }
+
+    private static Map<String, StoredState> parseStoredStates(JsonNode plugins) {
+        Map<String, StoredState> states = new LinkedHashMap<>();
+        for (String key : plugins.propertyNames()) {
+            JsonNode item = plugins.path(key);
+            if (!item.isObject()) continue;
+            Boolean enabled = item.has("enabled") && item.path("enabled").isBoolean()
+                    ? item.path("enabled").asBoolean()
+                    : null;
+            Instant installedAt = parseInstant(item.path("installedAt").asString(""));
+            String sourcePath = item.path("sourcePath").asString("");
+            states.put(key, new StoredState(enabled, installedAt, sourcePath));
+        }
+        return states;
     }
 
     /**

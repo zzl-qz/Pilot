@@ -90,9 +90,7 @@ final class ExactEditBatch {
         // 2. 逐项校验空操作/省略占位并按精确到容错的优先级唯一定位
         List<LineSpan> spans = null;
         List<Match> matches = new ArrayList<>(edits.size());
-        int oldLines = 0;
-        int newLines = 0;
-        int tolerantMatches = 0;
+        int[] stats = new int[3]; // [0]=oldLines, [1]=newLines, [2]=tolerantMatches
         for (int i = 0; i < edits.size(); i++) {
             Edit edit = edits.get(i);
             String search = ExactEditTextSupport.normalizeEol(edit.oldText());
@@ -105,22 +103,14 @@ final class ExactEditBatch {
                     OmissionPlaceholderGuard.formatError("edits[" + index + "]", placeholder)));
 
             if (search.isEmpty()) {
-                if (!normalized.isEmpty()) {
-                    throw new IllegalArgumentException(
-                            ExactEditFormatter.formatEmptyOldStringError(index, fileTag, normalized));
-                }
-                Checks.isTrue(edits.size() == 1, () -> new IllegalArgumentException(
-                        "空文件" + fileTag + "初始化仅支持单个 old_string=\"\" 编辑项，请将全部内容合并到一条 new_string（或改用 write_file）。"));
-                matches.add(new Match(0, 0, 1, 1, replacement, false));
-                newLines += (int) replacement.lines().count();
+                matches.add(buildEmptyFileMatch(normalized, replacement, edits.size(), index, fileTag));
+                stats[1] += (int) replacement.lines().count();
                 continue;
             }
 
             List<Match> located = ExactEditMatcher.locateExact(normalized, search, replacement, edit, i);
             if (located.isEmpty()) {
-                if (spans == null) {
-                    spans = ExactEditTextSupport.splitLineSpans(normalized);
-                }
+                spans = spans != null ? spans : ExactEditTextSupport.splitLineSpans(normalized);
                 located = ExactEditMatcher.locateTolerant(normalized, spans, search, replacement, edit, i, displayPath);
             }
             if (located.isEmpty()) {
@@ -128,22 +118,7 @@ final class ExactEditBatch {
                         spans != null ? spans : ExactEditTextSupport.splitLineSpans(normalized));
                 throw new IllegalArgumentException(ExactEditFormatter.formatNotFoundError(sourceLines, search, edit, index));
             }
-
-            boolean anyEffectiveChange = false;
-            int searchLineCount = (int) search.lines().count();
-            for (Match item : located) {
-                if (!item.getReplacement().equals(normalized.substring(item.getStart(), item.getEnd()))) {
-                    anyEffectiveChange = true;
-                }
-                if (item.isTolerant()) {
-                    tolerantMatches++;
-                }
-                matches.add(item);
-                oldLines += searchLineCount;
-                newLines += (int) item.getReplacement().lines().count();
-            }
-            Checks.isTrue(anyEffectiveChange, () -> new IllegalArgumentException(
-                    "edits[" + index + "]" + fileTag + " 替换后内容与原文件完全一致（空操作，未产生任何实际改动），请检查 new_string 是否漏改。"));
+            appendLocatedMatches(normalized, located, (int) search.lines().count(), matches, stats, index, fileTag);
         }
 
         // 3. 按起始位置排序并校验互不重叠，最后单趟拼接输出文本与行号变更记录
@@ -152,7 +127,34 @@ final class ExactEditBatch {
             Checks.isTrue(matches.get(i).getStart() >= matches.get(i - 1).getEnd(),
                     "edits 包含重叠或嵌套的 old_string；请合并相邻修改");
         }
-        return renderApplied(normalized, bom, eol, matches, oldLines, newLines, tolerantMatches);
+        return renderApplied(normalized, bom, eol, matches, stats[0], stats[1], stats[2]);
+    }
+
+    private static Match buildEmptyFileMatch(String normalized, String replacement, int totalEdits, int index,
+            String fileTag) {
+        if (!normalized.isEmpty()) {
+            throw new IllegalArgumentException(
+                    ExactEditFormatter.formatEmptyOldStringError(index, fileTag, normalized));
+        }
+        Checks.isTrue(totalEdits == 1, () -> new IllegalArgumentException(
+                "空文件" + fileTag + "初始化仅支持单个 old_string=\"\" 编辑项，请将全部内容合并到一条 new_string（或改用 write_file）。"));
+        return new Match(0, 0, 1, 1, replacement, false);
+    }
+
+    private static void appendLocatedMatches(String normalized, List<Match> located, int searchLineCount,
+            List<Match> matches, int[] stats, int index, String fileTag) {
+        boolean anyEffectiveChange = false;
+        for (Match item : located) {
+            if (!item.getReplacement().equals(normalized.substring(item.getStart(), item.getEnd()))) {
+                anyEffectiveChange = true;
+            }
+            if (item.isTolerant()) stats[2]++;
+            matches.add(item);
+            stats[0] += searchLineCount;
+            stats[1] += (int) item.getReplacement().lines().count();
+        }
+        Checks.isTrue(anyEffectiveChange, () -> new IllegalArgumentException(
+                "edits[" + index + "]" + fileTag + " 替换后内容与原文件完全一致（空操作，未产生任何实际改动），请检查 new_string 是否漏改。"));
     }
 
     static String dominantEol(String body) {
@@ -272,9 +274,7 @@ final class ExactEditBatch {
     }
 
     private static Integer parseOptionalLine(Object raw, String field) {
-        if (raw == null) {
-            return null;
-        }
+        if (raw == null) return null;
         if (raw instanceof Number number) {
             double val = number.doubleValue();
             int intVal = number.intValue();
@@ -282,37 +282,25 @@ final class ExactEditBatch {
                     () -> new IllegalArgumentException(field + " 必须是大于等于 1 的整数"));
             return intVal;
         }
-        if (raw instanceof String text) {
-            String trimmed = text.strip();
-            if (!trimmed.isEmpty()) {
-                try {
-                    int parsed = Integer.parseInt(trimmed);
-                    Checks.isTrue(parsed >= 1, () -> new IllegalArgumentException(field + " 必须是大于等于 1 的整数"));
-                    return parsed;
-                } catch (NumberFormatException parseError) {
-                    throw new IllegalArgumentException(field + " 必须是大于等于 1 的整数", parseError);
-                }
-            }
+        if (!(raw instanceof String text) || text.strip().isEmpty()) {
+            throw new IllegalArgumentException(field + " 必须是大于等于 1 的整数");
         }
-        throw new IllegalArgumentException(field + " 必须是大于等于 1 的整数");
+        try {
+            int parsed = Integer.parseInt(text.strip());
+            Checks.isTrue(parsed >= 1, () -> new IllegalArgumentException(field + " 必须是大于等于 1 的整数"));
+            return parsed;
+        } catch (NumberFormatException parseError) {
+            throw new IllegalArgumentException(field + " 必须是大于等于 1 的整数", parseError);
+        }
     }
 
     private static boolean parseOptionalBoolean(Object raw, String field) {
-        if (raw == null) {
-            return false;
-        }
-        if (raw instanceof Boolean value) {
-            return value;
-        }
-        if (raw instanceof String text) {
-            String trimmed = text.strip();
-            if ("true".equalsIgnoreCase(trimmed)) {
-                return true;
-            }
-            if ("false".equalsIgnoreCase(trimmed)) {
-                return false;
-            }
-        }
+        if (raw == null) return false;
+        if (raw instanceof Boolean value) return value;
+        if (!(raw instanceof String text)) throw new IllegalArgumentException(field + " 必须是布尔值");
+        String trimmed = text.strip();
+        if ("true".equalsIgnoreCase(trimmed)) return true;
+        if ("false".equalsIgnoreCase(trimmed)) return false;
         throw new IllegalArgumentException(field + " 必须是布尔值");
     }
 

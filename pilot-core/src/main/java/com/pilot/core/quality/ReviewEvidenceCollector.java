@@ -97,14 +97,11 @@ final class ReviewEvidenceCollector {
         }
         List<String> turns = new ArrayList<>(userTurns.values());
         int remaining = MAX_USER_CONSTRAINTS - merged.size();
-        if (remaining > 0 && !turns.isEmpty()) {
-            List<String> selectedTurns = turns.size() <= remaining ? turns : selectHeadAndTail(turns, remaining);
-            for (String turn : selectedTurns) {
-                addUserItem(turn, merged);
-                if (merged.size() >= MAX_USER_CONSTRAINTS) {
-                    break;
-                }
-            }
+        if (remaining <= 0 || turns.isEmpty()) return List.copyOf(merged.values());
+        List<String> selectedTurns = turns.size() <= remaining ? turns : selectHeadAndTail(turns, remaining);
+        for (String turn : selectedTurns) {
+            addUserItem(turn, merged);
+            if (merged.size() >= MAX_USER_CONSTRAINTS) break;
         }
         return List.copyOf(merged.values());
     }
@@ -219,35 +216,31 @@ final class ReviewEvidenceCollector {
         Map<String, ToolCall> commandCalls = new HashMap<>();
         LinkedHashMap<String, CommandObservation> latestByCmd = new LinkedHashMap<>();
         for (Message message : messages) {
-            if (message == null) {
-                continue;
-            }
-            if (message.hasToolCalls()) {
-                for (ToolCall call : message.toolCalls()) {
-                    if (ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_STATUS.equals(call.name())) {
-                        commandCalls.put(call.callId(), call);
-                    }
-                }
-            }
-            if (!"tool".equals(message.role())) {
-                continue;
-            }
+            if (message == null) continue;
+            indexCommandCalls(message, commandCalls);
+            if (!"tool".equals(message.role())) continue;
             ToolCall call = commandCalls.get(message.toolCallId());
-            if (call == null) {
-                continue;
-            }
+            if (call == null) continue;
             CommandObservation obs = parseCommandObservation(call, message.content());
-            if (obs != null) {
-                String key = normalizeCommandKey(obs.command());
-                latestByCmd.remove(key);
-                latestByCmd.put(key, obs);
-            }
+            if (obs == null) continue;
+            String key = normalizeCommandKey(obs.command());
+            latestByCmd.remove(key);
+            latestByCmd.put(key, obs);
         }
         List<CommandObservation> collected = new ArrayList<>(latestByCmd.values());
         if (collected.size() <= MAX_COMMAND_OBSERVATIONS) {
             return List.copyOf(collected);
         }
         return List.copyOf(collected.subList(collected.size() - MAX_COMMAND_OBSERVATIONS, collected.size()));
+    }
+
+    private static void indexCommandCalls(Message message, Map<String, ToolCall> commandCalls) {
+        if (!message.hasToolCalls()) return;
+        for (ToolCall call : message.toolCalls()) {
+            if (ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_STATUS.equals(call.name())) {
+                commandCalls.put(call.callId(), call);
+            }
+        }
     }
 
     private static CommandObservation parseCommandObservation(ToolCall call, String rawResult) {
