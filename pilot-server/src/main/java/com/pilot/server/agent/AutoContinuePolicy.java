@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.pilot.core.event.RunFailureCode;
@@ -24,43 +25,39 @@ import com.pilot.server.run.TaskControlStatus;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 一次运行结束后是否自动续跑。
- *
- * <p>只做判断，不启动运行、不等待退避：启动与重连冷却由调用方执行，这样策略可以脱离线程与
- * 事件总线单独测试。四种结果：不续跑、普通/预算/目标续跑、网络重连续跑。
+ * 一次运行结束后是否自动续跑的纯决策策略：区分不续跑、普通/预算/目标续跑与网络重连续跑，
+ * 启动与退避冷却由调用方执行，便于脱离线程和事件总线独立测试。
  */
 @Slf4j
-final class AutoContinuePolicy {
+class AutoContinuePolicy {
+
     private static final int MAX_AUTO_CONTINUE = Integer.getInteger("pilot.agent.max-auto-continue", 8);
     private static final int MAX_BUDGET_SEGMENTS = Integer.getInteger("pilot.agent.max-budget-segments", 8);
     private static final int MAX_GOAL_ROUNDS = Integer.getInteger("pilot.agent.max-goal-rounds", 32);
-    /** 网络临时断连默认自动重连上限与硬上限（绝不允许无限重连）。 */
-    static final int DEFAULT_NETWORK_AUTO_RECONNECT = AgentProperties.DEFAULT_NETWORK_AUTO_RECONNECT_ATTEMPTS;
-    static final int HARD_MAX_NETWORK_AUTO_RECONNECT = AgentProperties.HARD_MAX_NETWORK_AUTO_RECONNECT_ATTEMPTS;
-    /** 连续这么多轮都是框架异常就不再加尝试：同一处代码 bug 重复接手只会空转耗额度。 */
+    static final int DEFAULT_NETWORK_AUTO_RECONNECT = AgentProperties.DEFAULT_NETWORK_AUTO_RECONNECT_ATTEMPTS; // 默认网络重连上限
+    static final int HARD_MAX_NETWORK_AUTO_RECONNECT = AgentProperties.HARD_MAX_NETWORK_AUTO_RECONNECT_ATTEMPTS; // 网络重连硬上限
     private static final int MAX_CONSECUTIVE_INTERNAL_ERRORS =
         Integer.getInteger("pilot.agent.max-consecutive-internal-errors", 2);
-    static final int HARD_MAX_CONSECUTIVE_INTERNAL_ERRORS = 10;
-    /** 有界滚动状态历史窗口大小与同状态访问次数上限。 */
-    static final int MAX_STATE_HISTORY = 12;
-    private static final int MAX_PRIOR_STATE_VISITS = 2;
-    private static final int MAX_PRIOR_CONSECUTIVE_SAME_GAP = 2;
-    private static final int MAX_GAP_SIGNATURE_CHARS = 160;
-    /** 网络断连指数退避默认基数与上限（1s, 2s, 4s, 8s, 16s, 封顶 30s）。 */
-    static final long DEFAULT_RECONNECT_BASE_DELAY_MS = 1_000L;
-    static final long DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000L;
+    static final int HARD_MAX_CONSECUTIVE_INTERNAL_ERRORS = 10; // 连续框架异常自动接手硬上限
+    static final int MAX_STATE_HISTORY = 12; // 滚动状态历史窗口大小
+    private static final int MAX_PRIOR_STATE_VISITS = 2; // 同状态最大历史出现次数
+    private static final int MAX_PRIOR_CONSECUTIVE_SAME_GAP = 2; // 连续同缺口触发阈值
+    private static final int MAX_GAP_SIGNATURE_CHARS = 160; // 缺口签名直存长度上限
+    static final long DEFAULT_RECONNECT_BASE_DELAY_MS = 1_000L; // 指数退避基数（1s）
+    static final long DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000L; // 指数退避封顶（30s）
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
-    private final PlanRepository plans;
-    private final TaskControlService taskControls;
-    private final RunStateTracker runStates;
-    private final ConversationRepository conversations;
-    private final AgentProperties properties;
-    private final ConcurrentMap<String, Integer> autoContinueAttempts = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, List<ContinueState>> stateHistory = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Integer> networkReconnectAttempts = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Integer> consecutiveInternalErrors = new ConcurrentHashMap<>();
-    int maxNetworkAutoReconnect;
-    int maxConsecutiveInternalErrors = MAX_CONSECUTIVE_INTERNAL_ERRORS;
+    private final PlanRepository plans; // 计划仓储
+    private final TaskControlService taskControls; // 任务契约控制服务
+    private final RunStateTracker runStates; // 运行租约状态跟踪器
+    private final ConversationRepository conversations; // 对话历史仓储
+    private final AgentProperties properties; // Agent 配置属性
+    private final ConcurrentMap<String, Integer> autoContinueAttempts = new ConcurrentHashMap<>(); // 会话普通续跑次数
+    private final ConcurrentMap<String, List<ContinueState>> stateHistory = new ConcurrentHashMap<>(); // 跨轮收敛检测窗口
+    private final ConcurrentMap<String, Integer> networkReconnectAttempts = new ConcurrentHashMap<>(); // 网络/异常重连计数
+    private final ConcurrentMap<String, Integer> consecutiveInternalErrors = new ConcurrentHashMap<>(); // 连续框架异常计数
+    int maxNetworkAutoReconnect; // 生效的网络自动重连上限（供测试覆盖）
+    int maxConsecutiveInternalErrors = MAX_CONSECUTIVE_INTERNAL_ERRORS; // 生效的连续异常接手上限
 
     AutoContinuePolicy(PlanRepository plans, TaskControlService taskControls, RunStateTracker runStates,
         ConversationRepository conversations, AgentProperties properties) {
@@ -109,10 +106,7 @@ final class AutoContinuePolicy {
         NONE, ADJACENT_ZERO_PROGRESS, OSCILLATION_CYCLE, REPEATED_STATE_LIMIT, CONSECUTIVE_SAME_GAP
     }
 
-    /**
-     * 计算网络临时断连后的指数退避建议值（毫秒），带上下界保护防溢出。
-     * 第 1 次 1s，第 2 次 2s，第 3 次 4s，第 4 次 8s，第 5 次 16s，上限 30s。
-     */
+    /** 计算网络临时断连后的指数退避毫秒数（1s/2s/4s/8s/16s，封顶 30s），带上下界防溢出。 */
     static long recommendedReconnectDelayMs(int attempt) {
         return recommendedReconnectDelayMs(attempt, DEFAULT_RECONNECT_BASE_DELAY_MS, DEFAULT_RECONNECT_MAX_DELAY_MS);
     }
@@ -125,7 +119,7 @@ final class AutoContinuePolicy {
         return Math.min(safeMax, candidate);
     }
 
-    /** 基于有界滚动窗口检测相邻零进展（S_n == S_{n-1}）、周期震荡（如 A->B->A->B）与同态/同错重复环。 */
+    /** 基于有界滚动窗口检测相邻零进展、周期震荡（如 A->B->A->B）与同态/同错重复环。 */
     static StagnationKind detectStagnation(List<ContinueState> history, ContinueState next) {
         if (history == null || history.isEmpty()) {
             return StagnationKind.NONE;
@@ -138,34 +132,32 @@ final class AutoContinuePolicy {
         seq.addAll(history);
         seq.add(next);
         for (int period = 2; period <= total / 2; period++) {
-            boolean cycle = true;
-            for (int i = 0; i < period; i++) {
-                if (!seq.get(total - 2 * period + i).equals(seq.get(total - period + i))) {
-                    cycle = false;
-                    break;
-                }
-            }
-            if (cycle) {
-                return StagnationKind.OSCILLATION_CYCLE;
-            }
+            if (hasPeriodCycle(seq, period)) return StagnationKind.OSCILLATION_CYCLE;
         }
         long priorVisits = history.stream().filter(next::equals).count();
         if (priorVisits >= MAX_PRIOR_STATE_VISITS) {
             return StagnationKind.REPEATED_STATE_LIMIT;
         }
-        if (next.hasGap() && history.size() >= MAX_PRIOR_CONSECUTIVE_SAME_GAP) {
-            boolean sameGap = true;
-            for (int i = 1; i <= MAX_PRIOR_CONSECUTIVE_SAME_GAP; i++) {
-                if (!next.gapSignature().equals(history.get(history.size() - i).gapSignature())) {
-                    sameGap = false;
-                    break;
-                }
-            }
-            if (sameGap) {
-                return StagnationKind.CONSECUTIVE_SAME_GAP;
-            }
+        if (hasConsecutiveSameGap(history, next)) {
+            return StagnationKind.CONSECUTIVE_SAME_GAP;
         }
         return StagnationKind.NONE;
+    }
+
+    private static boolean hasPeriodCycle(List<ContinueState> seq, int period) {
+        int total = seq.size();
+        for (int i = 0; i < period; i++) {
+            if (!seq.get(total - 2 * period + i).equals(seq.get(total - period + i))) return false;
+        }
+        return true;
+    }
+
+    private static boolean hasConsecutiveSameGap(List<ContinueState> history, ContinueState next) {
+        if (!next.hasGap() || history.size() < MAX_PRIOR_CONSECUTIVE_SAME_GAP) return false;
+        for (int i = 1; i <= MAX_PRIOR_CONSECUTIVE_SAME_GAP; i++) {
+            if (!next.gapSignature().equals(history.get(history.size() - i).gapSignature())) return false;
+        }
+        return true;
     }
 
     Decision decide(String sessionId, String runId, String status, RunSignals signals, BudgetProgress before) {
@@ -228,7 +220,7 @@ final class AutoContinuePolicy {
         if (!goalOpen) {
             return budgetLimited ? !progressAdvanced : stagnation == StagnationKind.ADJACENT_ZERO_PROGRESS;
         }
-        // Goal 模式下：若相邻两轮状态一致且没有实质进展（或同一错误缺口未变化），立即停止避免空转。
+        // Goal 模式下若相邻两轮状态一致且没有实质进展（或同一错误缺口未变化），立即停止避免空转
         if (stagnation == StagnationKind.ADJACENT_ZERO_PROGRESS) {
             return !progressAdvanced || currentState.hasGap();
         }
@@ -258,7 +250,7 @@ final class AutoContinuePolicy {
         return Math.min(maxConsecutiveInternalErrors, HARD_MAX_CONSECUTIVE_INTERNAL_ERRORS);
     }
 
-    /** 网络重连只能基于已落盘的记忆继续；否则重连一个没有历史的会话没有意义。 */
+    // 网络重连只能基于已落盘的记忆继续，没有历史时不盲目重连
     private Decision reconnectDecision(String sessionId, String runId, String status, RunSignals signals) {
         if (!TaskControlStatus.FAILED.is(status) || signals.cancelled()
             || runStates != null && runStates.leaseLost(runId) || effectiveMaxNetworkAutoReconnect() <= 0
@@ -268,7 +260,6 @@ final class AutoContinuePolicy {
         return reconnectAttempt(sessionId, signals.transientModelError(), "检测到网络断开或服务端波动导致运行中断，进度已保存，正在自动重连续跑第 ");
     }
 
-    /** 共用同一个有界计数；超出上限或无需重连时返回 null。 */
     private Decision reconnectAttempt(String sessionId, boolean trigger, String reasonPrefix) {
         int cap = effectiveMaxNetworkAutoReconnect();
         if (!trigger || cap <= 0) {
@@ -282,20 +273,12 @@ final class AutoContinuePolicy {
         return new Reconnect(attempt, cap, reasonPrefix + attempt + "/" + cap + " 次");
     }
 
-    /** 一轮正常跑完（无论成功、失败还是用户取消）就清掉连续异常计数。 */
+    /** 一轮正常跑完（无论成功、失败还是用户取消）时清掉连续框架异常计数。 */
     void noteRunSettled(String sessionId) {
         consecutiveInternalErrors.remove(sessionId);
     }
 
-    /**
-     * 本轮以框架异常收尾后的接手判断；返回 {@code null} 表示不继续。
-     *
-     * <p>不看 {@code failed.retryable} 标记，也不要求 {@link RunSignals#transientModelError()}：
-     * 那个标记是给模型错误用的，普通意外异常根本走不到它。
-     *
-     * <p>首轮准备阶段在历史尚未落盘前失败时允许以原输入重放一次；若是续跑或收尾阶段异常，
-     * 仍要求已有持久化历史记忆可续。连续异常或接手总次数任意一个触顶即停，把现场交给用户。
-     */
+    /** 框架层意外异常收尾后的自动接手判断；返回 {@code null} 表示不继续。 */
     Decision decideAfterInfrastructureFailure(String sessionId, String runId, String status) {
         return decideAfterInfrastructureFailure(sessionId, runId, status, false);
     }
@@ -307,7 +290,7 @@ final class AutoContinuePolicy {
             || consecutiveCap <= 0 || (!canReplayInput && conversations.load(sessionId).isEmpty())) {
             return null;
         }
-        // 同一处代码 bug 会让每一轮在同一位置抛异常，连续到上限就停下来，把现场交给用户
+        // 同一处代码 bug 会让每一轮在同一位置抛异常，连续触顶即停止接手并交还用户
         int consecutive = consecutiveInternalErrors.merge(sessionId, 1, Integer::sum);
         if (consecutive > consecutiveCap) {
             log.warn("会话 {} 连续 {} 轮在框架层抛异常，停止自动接手", sessionId, consecutive);
@@ -324,7 +307,7 @@ final class AutoContinuePolicy {
             "检测到运行框架意外异常（非用户取消），进度已保存，正在自动重新接手第 " + attempt + "/" + reconnectCap + " 次");
     }
 
-    /** 目标模式且还没核验通过、也不是在等用户时，步数用完不应结束整个任务（显式 /goal 同样适用）。 */
+    // 目标模式且还没核验通过、也不是在等用户时，步数用完不应结束整个任务
     private boolean goalStillOpen(String sessionId) {
         TaskControlService.TaskContract task = taskControls.load(sessionId);
         if (task == null || task.execution() == null || !ExecutionMode.GOAL.is(task.execution().mode())) {
@@ -349,7 +332,7 @@ final class AutoContinuePolicy {
         clearReconnectCounters(sessionId);
     }
 
-    /** 重连没有真正启动：网络计数、连续异常计数与普通续跑计数一起清掉，避免残留状态。 */
+    /** 重连未真正启动时清空网络计数、连续异常计数与普通续跑计数，避免残留状态。 */
     void abandonReconnect(String sessionId) {
         clearReconnectCounters(sessionId);
         reset(sessionId);
@@ -366,7 +349,7 @@ final class AutoContinuePolicy {
     }
 
     private static String normalizeGapSignature(String gap) {
-        String collapsed = Objects.toString(gap, "").strip().replaceAll("\\s+", " ");
+        String collapsed = WHITESPACE.matcher(Objects.toString(gap, "").strip()).replaceAll(" ");
         if (collapsed.isEmpty()) {
             return "";
         }

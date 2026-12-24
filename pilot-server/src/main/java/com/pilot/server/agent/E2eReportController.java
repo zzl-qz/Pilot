@@ -21,22 +21,21 @@ import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 会话 E2E 验收报告直览接口：严格校验会话存在性与路径边界后读取
- * {@code <workspace>/.pilot/workflows/<sessionId>/e2e-report.md}，与 {@code E2eSpecRunner.saveReport} 落盘路径 100% 一致。
+ * 会话 E2E 验收报告直览接口：校验会话存在性与路径边界后读取
+ * {@code <workspace>/.pilot/workflows/<sessionId>/e2e-report.md}，与 {@code E2eSpecRunner.saveReport} 落盘路径一致。
  */
 @RestController
-@RequiredArgsConstructor
 @Slf4j
 public class E2eReportController {
 
-    static final int MAX_MARKDOWN_BYTES = 256 * 1024;
-    private static final String REPORT_FILE_NAME = "e2e-report.md";
-    private static final String TRUNCATED_NOTICE = "\n\n…（报告超过 256KB 上限，已截断）";
-    private static final Pattern SAFE_SESSION_ID = Pattern.compile("[A-Za-z0-9._-]+");
+    static final int MAX_MARKDOWN_BYTES = 256 * 1024; // 单次返回报告最大字节上限（256KB）
+    private static final String REPORT_FILE_NAME = "e2e-report.md"; // 固定报告文件名
+    private static final String TRUNCATED_NOTICE = "\n\n…（报告超过 256KB 上限，已截断）"; // 超长截断提示文案
+    private static final Pattern SAFE_SESSION_ID = Pattern.compile("[A-Za-z0-9._-]+"); // 安全会话标识字符集
     private static final Pattern STATS_LINE = Pattern
         .compile("通过\\s*`?(\\d+)`?\\s*/\\s*失败\\s*`?(\\d+)`?(?:\\s*/\\s*不可用\\s*`?(\\d+)`?)?\\s*/\\s*总计\\s*`?(\\d+)`?");
     private static final Pattern VERDICT_LINE = Pattern.compile("(?m)^-\\s*总结论：\\*\\*([^*]+)\\*\\*");
@@ -52,10 +51,27 @@ public class E2eReportController {
         }
     }
 
-    private record ParsedSummary(boolean passed, int passedCount, int failedCount, int totalCount) {
+    @Getter
+    static class ParsedSummary {
+
+        private final boolean passed; // 总结论是否全部通过
+        private final int passedCount; // 通过场景数
+        private final int failedCount; // 失败场景数
+        private final int totalCount; // 总场景数
+
+        ParsedSummary(boolean passed, int passedCount, int failedCount, int totalCount) {
+            this.passed = passed;
+            this.passedCount = passedCount;
+            this.failedCount = failedCount;
+            this.totalCount = totalCount;
+        }
     }
 
-    private final SessionRepository sessions;
+    private final SessionRepository sessions; // 会话仓储
+
+    public E2eReportController(SessionRepository sessions) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+    }
 
     @GetMapping("/api/sessions/{sessionId}/e2e-report")
     public E2eReportPayload readE2eReport(@PathVariable String sessionId) {
@@ -77,8 +93,8 @@ public class E2eReportController {
             String markdown = readMarkdownWithLimit(reportFile);
             String updatedAt = Files.getLastModifiedTime(reportFile).toInstant().toString();
             ParsedSummary summary = parseReportSummary(markdown);
-            return new E2eReportPayload(true, session.id(), summary.passed(), summary.passedCount(),
-                summary.failedCount(), summary.totalCount(), updatedAt, markdown);
+            return new E2eReportPayload(true, session.id(), summary.isPassed(), summary.getPassedCount(),
+                summary.getFailedCount(), summary.getTotalCount(), updatedAt, markdown);
         } catch (ResponseStatusException e) {
             throw e;
         } catch (IOException e) {
@@ -150,7 +166,7 @@ public class E2eReportController {
         }
     }
 
-    /** 向前回退不完整的 UTF-8 多字节尾序列，避免 256KB 硬截断切坏中文字符。 */
+    // 向前回退不完整的 UTF-8 多字节尾序列，避免 256KB 硬截断切坏中文字符
     private static int trimToUtf8Boundary(byte[] buf, int maxLen) {
         int len = Math.min(buf.length, maxLen);
         int pos = len;
@@ -166,21 +182,25 @@ public class E2eReportController {
     }
 
     static ParsedSummary parseReportSummary(String markdown) {
-        if (markdown == null || markdown.isBlank()) {
-            return new ParsedSummary(false, 0, 0, 0);
-        }
+        if (markdown == null || markdown.isBlank()) return new ParsedSummary(false, 0, 0, 0);
         Matcher verdictMatcher = VERDICT_LINE.matcher(markdown);
         String verdict = verdictMatcher.find() ? verdictMatcher.group(1).strip() : "";
         Matcher statsMatcher = STATS_LINE.matcher(markdown);
-        if (statsMatcher.find()) {
-            int passedCount = parseNonNegativeInt(statsMatcher.group(1));
-            int failedCount = parseNonNegativeInt(statsMatcher.group(2));
-            int unavailableCount = statsMatcher.group(3) == null ? 0 : parseNonNegativeInt(statsMatcher.group(3));
-            int totalCount = parseNonNegativeInt(statsMatcher.group(4));
-            boolean verdictAllowsPass = verdict.isEmpty() || "PASS".equalsIgnoreCase(verdict);
-            boolean passed = verdictAllowsPass && totalCount > 0 && failedCount == 0 && unavailableCount == 0;
-            return new ParsedSummary(passed, passedCount, failedCount, totalCount);
-        }
+        if (statsMatcher.find()) return parseStatsSummary(statsMatcher, verdict);
+        return parseTableSummary(markdown, verdict);
+    }
+
+    private static ParsedSummary parseStatsSummary(Matcher statsMatcher, String verdict) {
+        int passedCount = parseNonNegativeInt(statsMatcher.group(1));
+        int failedCount = parseNonNegativeInt(statsMatcher.group(2));
+        int unavailableCount = statsMatcher.group(3) == null ? 0 : parseNonNegativeInt(statsMatcher.group(3));
+        int totalCount = parseNonNegativeInt(statsMatcher.group(4));
+        boolean verdictAllowsPass = verdict.isEmpty() || "PASS".equalsIgnoreCase(verdict);
+        boolean passed = verdictAllowsPass && totalCount > 0 && failedCount == 0 && unavailableCount == 0;
+        return new ParsedSummary(passed, passedCount, failedCount, totalCount);
+    }
+
+    private static ParsedSummary parseTableSummary(String markdown, String verdict) {
         int passedCount = 0;
         int failedCount = 0;
         int unavailableCount = 0;

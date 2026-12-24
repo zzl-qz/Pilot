@@ -1,5 +1,15 @@
 package com.pilot.server.agent;
 
+import static com.pilot.server.agent.InvestigationTrackerClassifier.arg;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.extractSearchPath;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.isFailureOutcome;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.isReadOnlyCommand;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.isTemporaryPath;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.looksLikeFile;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.normalizeCommandOutput;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.normalizePath;
+import static com.pilot.server.agent.InvestigationTrackerClassifier.shortName;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -30,32 +40,31 @@ import com.pilot.core.tool.git.GitStatusTool;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.Sha256;
 
+import lombok.Getter;
+
 /**
  * 基于边际信息增益的调查有效度追踪器（无持久化、单次运行生命周期）。
  *
- * <p>不阻断任何只读工具，也不因跨大量不同文件/行区间的正常探索而强行催改代码；
- * 仅在滑动窗口内边际新信息枯竭（空搜索、重叠重读、无新文件命中、重复报错）时，给出带真实统计的温和中性提醒。
+ * <p>不阻断只读工具，也不误伤跨多文件的正常探索；仅在滑动窗口内边际新信息枯竭时发出带统计数据的温和提醒。
  */
-final class InvestigationTracker {
-    static final int WINDOW_SIZE = 6;
-    static final int MIN_OBSERVATIONS_FOR_LOW_GAIN = 6;
-    static final int ZERO_GAIN_STREAK_AT = 4;
-    static final int WINDOW_ZERO_GAIN_AT = 5;
-    static final int LOW_GAIN_COOLDOWN = 4;
-    static final int NO_PROGRESS_STOP_AFTER_NUDGES = 3;
-    private static final int DISPLAY_HOTSPOT_MIN_OBS = 3;
-    private static final int MAX_DISPLAY_HOTSPOTS = 3;
-    private static final int MAX_DISPLAY_READ_FILES = 6;
-    private static final double OVERLAP_ZERO_GAIN_RATIO = 0.50;
+class InvestigationTracker {
+
+    static final int WINDOW_SIZE = 6; // 边际收益滑动窗口大小
+    static final int MIN_OBSERVATIONS_FOR_LOW_GAIN = 6; // 触发低增益提醒的最少观察次数
+    static final int ZERO_GAIN_STREAK_AT = 4; // 连续零增益触发阈值
+    static final int WINDOW_ZERO_GAIN_AT = 5; // 窗口内零增益总数触发阈值
+    static final int LOW_GAIN_COOLDOWN = 4; // 两次提醒之间的冷却步数
+    static final int NO_PROGRESS_STOP_AFTER_NUDGES = 3; // 连续低增益提醒后熔断停止阈值
+    private static final int DISPLAY_HOTSPOT_MIN_OBS = 3; // 热点文件展示门槛
+    private static final int MAX_DISPLAY_HOTSPOTS = 3; // 最多展示的热点文件数
+    private static final int MAX_DISPLAY_READ_FILES = 6; // 最多展示的已读文件数
+    private static final double OVERLAP_ZERO_GAIN_RATIO = 0.50; // 重叠读取判定为零增益的比例阈值
 
     private static final Set<String> PURE_OBSERVATION_TOOLS =
         Set.of(ToolNames.READ_FILE, ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, ToolNames.LIST_DIR,
             CodeSymbolTool.NAME, ToolNames.READ_TOOL_OUTPUT, ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
             GitDiffTool.NAME, GitLogTool.NAME, GitStatusTool.NAME, CodeDiagnosticsTool.NAME);
     private static final Pattern READ_FOOTER = Pattern.compile("显示第\\s+(\\d+)\\s+到第\\s+(\\d+)\\s+行");
-    private static final Pattern SEARCH_FILES_ONLY = Pattern.compile("^(.+?)\\s+\\(\\d+\\s*处匹配\\)$");
-    private static final Pattern SEARCH_CONTENT_LINE = Pattern.compile("^(.+?)[:-]\\d+[:-]\\s.*$");
-    private static final Pattern TRUNCATED_COMMAND_OUTPUT = Pattern.compile("(?m)^输出（[^\\n]*）:\\n");
 
     enum ZeroKind {
         DEDUP, EMPTY_SEARCH, OVERLAP_READ, REDUNDANT_HIT, ERROR
@@ -67,23 +76,32 @@ final class InvestigationTracker {
         }
     }
 
-    private record Entry(boolean gained, ZeroKind zeroKind) {
+    @Getter
+    private static class Entry {
+
+        private final boolean gained; // 本次观察是否带来新信息增益
+        private final ZeroKind zeroKind; // 零增益原因分类（有增益时为 null）
+
+        Entry(boolean gained, ZeroKind zeroKind) {
+            this.gained = gained;
+            this.zeroKind = zeroKind;
+        }
     }
 
-    private final Deque<Entry> window = new ArrayDeque<>();
-    private final Set<String> seenFiles = new LinkedHashSet<>();
-    private final Set<String> readFiles = new LinkedHashSet<>();
-    private final Map<String, Integer> fileObservationCounts = new LinkedHashMap<>();
-    private final Map<String, List<ReadGuard.LineRange>> readRangesByFile = new HashMap<>();
-    private final Set<String> inspectedTargets = new HashSet<>();
-    private final Set<String> commandOutputHashes = new HashSet<>();
-    private final Set<String> verificationHashes = new HashSet<>();
-    private int phaseObservations;
-    private int zeroGainStreak;
-    private int consecutiveLowGainNudges;
-    private int lastLowGainNudgeAt = -LOW_GAIN_COOLDOWN;
-    private boolean sawServiceLifecycle;
-    private boolean sawSubstantiveWrite;
+    private final Deque<Entry> window = new ArrayDeque<>(); // 最近观察收益滑动窗口
+    private final Set<String> seenFiles = new LinkedHashSet<>(); // 已触达文件路径集合
+    private final Set<String> readFiles = new LinkedHashSet<>(); // 已读取文件路径集合
+    private final Map<String, Integer> fileObservationCounts = new LinkedHashMap<>(); // 单文件查看频次
+    private final Map<String, List<ReadGuard.LineRange>> readRangesByFile = new HashMap<>(); // 各文件已读行区间
+    private final Set<String> inspectedTargets = new HashSet<>(); // 已检查的目录/符号/输出偏移键
+    private final Set<String> commandOutputHashes = new HashSet<>(); // 只读命令与诊断输出去重指纹
+    private final Set<String> verificationHashes = new HashSet<>(); // 失败验证输出去重指纹
+    private int phaseObservations; // 当前阶段累计观察次数
+    private int zeroGainStreak; // 当前连续零增益次数
+    private int consecutiveLowGainNudges; // 连续发出低增益提醒次数
+    private int lastLowGainNudgeAt = -LOW_GAIN_COOLDOWN; // 上次提醒时的观察计数
+    private boolean sawServiceLifecycle; // 是否观察过服务启停生命周期操作
+    private boolean sawSubstantiveWrite; // 是否观察过实质性代码/文件修改
 
     synchronized void reset() {
         window.clear();
@@ -103,47 +121,46 @@ final class InvestigationTracker {
         if (call == null || outcome == null) {
             return;
         }
-        // 临时诊断脚本不是任务产物，不能清空调查停滞窗口。
-        boolean substantiveWrite = outcome.changedPaths().stream().anyMatch(path -> !isTemporaryPath(path));
-        if (!substantiveWrite && ToolNames.FILE_EDITS.contains(call.name())
-            && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS) {
-            String target = normalizePath(arg(call, "path"));
-            substantiveWrite = !target.isEmpty() && !isTemporaryPath(target);
-        }
-        if (substantiveWrite) {
+        if (isSubstantiveWrite(call, outcome)) {
             sawSubstantiveWrite = true;
             verificationHashes.clear();
             reset();
             return;
         }
         if (ToolNames.MANAGE_SERVICE.equals(call.name())) {
-            sawServiceLifecycle = true;
-            String action = arg(call, "action").toLowerCase(Locale.ROOT);
-            boolean mutatingServiceAction =
-                "start".equals(action) || "stop".equals(action) || "stop_all".equals(action);
-            if (mutatingServiceAction && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS) {
-                reset();
-            }
+            observeServiceLifecycle(call, outcome);
             return;
         }
-        // 2. 有效验证通过，或首次获得新的构建/测试失败复现信息，均视作有效推进
+        // 有效验证通过，或首次获得新的构建/测试失败复现信息，均视作有效推进
         if (isResettingVerification(outcome)) {
             reset();
             return;
         }
         boolean readOnlyCommand = isReadOnlyCommand(call, outcome);
-        if (!PURE_OBSERVATION_TOOLS.contains(call.name()) && !readOnlyCommand) {
-            return;
-        }
+        if (!PURE_OBSERVATION_TOOLS.contains(call.name()) && !readOnlyCommand) return;
 
         Entry entry = classifyObservation(call, outcome, readOnlyCommand);
         recordFileObservation(call);
         phaseObservations++;
         window.addLast(entry);
-        if (window.size() > WINDOW_SIZE) {
-            window.removeFirst();
+        if (window.size() > WINDOW_SIZE) window.removeFirst();
+        zeroGainStreak = entry.isGained() ? 0 : zeroGainStreak + 1;
+    }
+
+    private boolean isSubstantiveWrite(ToolCall call, ToolExecutor.Outcome outcome) {
+        if (outcome.changedPaths().stream().anyMatch(path -> !isTemporaryPath(path))) return true;
+        if (!ToolNames.FILE_EDITS.contains(call.name()) || outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS) {
+            return false;
         }
-        zeroGainStreak = entry.gained() ? 0 : zeroGainStreak + 1;
+        String target = normalizePath(arg(call, "path"));
+        return !target.isEmpty() && !isTemporaryPath(target);
+    }
+
+    private void observeServiceLifecycle(ToolCall call, ToolExecutor.Outcome outcome) {
+        sawServiceLifecycle = true;
+        String action = arg(call, "action").toLowerCase(Locale.ROOT);
+        boolean mutating = "start".equals(action) || "stop".equals(action) || "stop_all".equals(action);
+        if (mutating && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS) reset();
     }
 
     synchronized Nudge nextNudge(boolean explicitReadOnly) {
@@ -152,7 +169,7 @@ final class InvestigationTracker {
 
     synchronized Nudge nextNudge(boolean explicitReadOnly, boolean serviceOpsTask) {
         boolean opsMode = !explicitReadOnly && (serviceOpsTask || (sawServiceLifecycle && !sawSubstantiveWrite));
-        long windowZero = window.stream().filter(entry -> !entry.gained()).count();
+        long windowZero = window.stream().filter(entry -> !entry.isGained()).count();
         boolean lowGainHit = phaseObservations >= MIN_OBSERVATIONS_FOR_LOW_GAIN
             && (zeroGainStreak >= ZERO_GAIN_STREAK_AT
                 || (window.size() >= WINDOW_SIZE && windowZero >= WINDOW_ZERO_GAIN_AT))
@@ -161,6 +178,18 @@ final class InvestigationTracker {
             return lowGainNudge(explicitReadOnly, opsMode, windowZero);
         }
         return null;
+    }
+
+    synchronized int phaseObservations() {
+        return phaseObservations;
+    }
+
+    synchronized int distinctReadFiles() {
+        return readFiles.size();
+    }
+
+    synchronized int consecutiveLowGainNudges() {
+        return consecutiveLowGainNudges;
     }
 
     private Nudge lowGainNudge(boolean explicitReadOnly, boolean opsMode, long windowZero) {
@@ -196,81 +225,6 @@ final class InvestigationTracker {
             out.append("；高频反复查看：").append(hotspots);
         }
         return out.append("。").toString();
-    }
-
-    synchronized int phaseObservations() {
-        return phaseObservations;
-    }
-
-    synchronized int distinctReadFiles() {
-        return readFiles.size();
-    }
-
-    synchronized int consecutiveLowGainNudges() {
-        return consecutiveLowGainNudges;
-    }
-
-    private static boolean isTemporaryPath(String raw) {
-        if (VerificationCheck.scratchToken(raw) != null || VerificationCheck.isLocalRuntimeConfigPath(raw)) {
-            return true;
-        }
-        String path = normalizePath(raw);
-        for (String part : path.split("/")) {
-            String name = part.toLowerCase(Locale.ROOT);
-            if (name.equals(".analysis") || name.equals(".pilot") || name.startsWith("tmp-") || name.endsWith(".tmp")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isReadOnlyCommand(ToolCall call, ToolExecutor.Outcome outcome) {
-        if (!ToolNames.RUN_COMMAND.equals(call.name()) || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING
-            || !outcome.changedPaths().isEmpty()) {
-            return false;
-        }
-        if (hasVerificationOrArtifactCheck(outcome.checks())) {
-            return false;
-        }
-        if (outcome.checks().isEmpty()) {
-            String rawCommand = arg(call, "command");
-            VerificationCheck.Kind kind = VerificationCheck.classifyCommand(rawCommand);
-            if (kind.qualifies() || kind == VerificationCheck.Kind.FORMAT_CHECK
-                || isArtifactVerificationCommand(rawCommand)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean hasVerificationOrArtifactCheck(List<String> checks) {
-        for (String check : checks) {
-            VerificationCheck.Kind kind = VerificationCheck.classifySummary(check);
-            if (kind.qualifies() || kind == VerificationCheck.Kind.FORMAT_CHECK
-                || isArtifactVerificationSummary(check)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isArtifactVerificationSummary(String check) {
-        for (String ref : VerificationCheck.extractReferencedPaths(check)) {
-            if (VerificationCheck.isPassingArtifactCheck(check, ref)
-                || VerificationCheck.isFailingArtifactCheck(check, ref)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isArtifactVerificationCommand(String command) {
-        for (String ref : VerificationCheck.extractReferencedPaths(command)) {
-            if (VerificationCheck.isPassingArtifactCheck(command, 0, ref)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private boolean isResettingVerification(ToolExecutor.Outcome outcome) {
@@ -317,13 +271,6 @@ final class InvestigationTracker {
         };
     }
 
-    private static boolean isFailureOutcome(String result, ToolExecutor.Outcome outcome) {
-        return result.startsWith("ERROR:") || outcome.status() == ToolExecutor.OutcomeStatus.PERMANENT_FAILURE
-            || outcome.status() == ToolExecutor.OutcomeStatus.TRANSIENT_FAILURE
-            || outcome.status() == ToolExecutor.OutcomeStatus.DENIED
-            || outcome.status() == ToolExecutor.OutcomeStatus.SKIPPED;
-    }
-
     private Entry classifyTargetInspection(ToolCall call) {
         String target = normalizePath(arg(call, "path"));
         if (CodeSymbolTool.NAME.equals(call.name()) && !target.isEmpty()) {
@@ -350,46 +297,6 @@ final class InvestigationTracker {
     private Entry classifyReadOnlyCommand(String result) {
         return commandOutputHashes.add(Sha256.hex(normalizeCommandOutput(result))) ? new Entry(true, null)
             : new Entry(false, ZeroKind.REDUNDANT_HIT);
-    }
-
-    /** 剥离 RunCommandTool 每次运行都会变化的任务ID、PID、耗时与日志指针，只保留稳定正文或头字段用于重复判定。 */
-    private static String normalizeCommandOutput(String result) {
-        if (result.isEmpty()) {
-            return "";
-        }
-        int outputMarker = result.indexOf("\n输出:\n");
-        if (outputMarker >= 0) {
-            String body = result.substring(outputMarker + "\n输出:\n".length()).strip();
-            if (!body.isEmpty()) {
-                return body;
-            }
-        } else if (result.startsWith("输出:\n")) {
-            String body = result.substring("输出:\n".length()).strip();
-            if (!body.isEmpty()) {
-                return body;
-            }
-        } else {
-            Matcher truncatedHeader = TRUNCATED_COMMAND_OUTPUT.matcher(result);
-            if (truncatedHeader.find()) {
-                String body = result.substring(truncatedHeader.end()).strip();
-                if (!body.isEmpty()) {
-                    return body;
-                }
-            }
-        }
-        StringBuilder stable = new StringBuilder();
-        for (String line : result.lines().toList()) {
-            String trimmed = line.strip();
-            if (trimmed.startsWith("任务ID:") || trimmed.startsWith("PID:") || trimmed.startsWith("耗时:")
-                || trimmed.startsWith("日志: command_logs(")) {
-                continue;
-            }
-            if (!stable.isEmpty()) {
-                stable.append('\n');
-            }
-            stable.append(trimmed);
-        }
-        return stable.toString();
     }
 
     private Entry classifyRead(ToolCall call, String result) {
@@ -426,16 +333,11 @@ final class InvestigationTracker {
         boolean parsedAny = false;
         for (String line : result.lines().toList()) {
             String trimmed = line.strip();
-            if (trimmed.isEmpty() || "--".equals(trimmed) || trimmed.startsWith("…")) {
-                continue;
-            }
+            if (trimmed.isEmpty() || "--".equals(trimmed) || trimmed.startsWith("…")) continue;
             String extracted = extractSearchPath(trimmed);
-            if (extracted != null) {
-                parsedAny = true;
-                if (seenFiles.add(normalizePath(extracted))) {
-                    foundNew = true;
-                }
-            }
+            if (extracted == null) continue;
+            parsedAny = true;
+            if (seenFiles.add(normalizePath(extracted))) foundNew = true;
         }
         if (!parsedAny) {
             return new Entry(true, null);
@@ -468,8 +370,8 @@ final class InvestigationTracker {
     private String formatBreakdown() {
         EnumMap<ZeroKind, Integer> counts = new EnumMap<>(ZeroKind.class);
         for (Entry entry : window) {
-            if (!entry.gained() && entry.zeroKind() != null) {
-                counts.merge(entry.zeroKind(), 1, Integer::sum);
+            if (!entry.isGained() && entry.getZeroKind() != null) {
+                counts.merge(entry.getZeroKind(), 1, Integer::sum);
             }
         }
         List<String> parts = new ArrayList<>();
@@ -488,7 +390,7 @@ final class InvestigationTracker {
             return;
         }
         String path = normalizePath(arg(call, "path"));
-        // 宽目录检索不记作单文件反复查看；只统计指向具体文件（含扩展名）的观察。
+        // 宽目录检索不记作单文件反复查看；只统计指向具体文件（含扩展名）的观察
         if (path.isEmpty() || (ToolNames.SEARCH_TEXT.equals(name) && !looksLikeFile(path))) {
             return;
         }
@@ -506,53 +408,15 @@ final class InvestigationTracker {
             return "";
         }
         List<String> names =
-            readFiles.stream().limit(MAX_DISPLAY_READ_FILES).map(InvestigationTracker::shortName).distinct().toList();
+            readFiles.stream().limit(MAX_DISPLAY_READ_FILES).map(InvestigationTrackerClassifier::shortName).distinct()
+                .toList();
         String joined = String.join("、", names);
         return readFiles.size() > MAX_DISPLAY_READ_FILES ? joined + " 等 " + readFiles.size() + " 个文件" : joined;
-    }
-
-    private static boolean looksLikeFile(String path) {
-        int slash = path.lastIndexOf('/');
-        String base = slash >= 0 ? path.substring(slash + 1) : path;
-        int dot = base.lastIndexOf('.');
-        return dot > 0 && dot < base.length() - 1;
-    }
-
-    private static String shortName(String path) {
-        int slash = path.lastIndexOf('/');
-        return slash >= 0 ? path.substring(slash + 1) : path;
     }
 
     private static void appendPart(List<String> parts, String label, int count) {
         if (count > 0) {
             parts.add(label + " " + count + " 次");
         }
-    }
-
-    private static String extractSearchPath(String line) {
-        Matcher filesOnly = SEARCH_FILES_ONLY.matcher(line);
-        if (filesOnly.matches()) {
-            return filesOnly.group(1);
-        }
-        Matcher content = SEARCH_CONTENT_LINE.matcher(line);
-        if (content.matches()) {
-            return content.group(1);
-        }
-        return null;
-    }
-
-    private static String arg(ToolCall call, String key) {
-        if (call.args() == null) {
-            return "";
-        }
-        return Objects.toString(call.args().get(key), "").strip();
-    }
-
-    private static String normalizePath(String raw) {
-        String normalized = raw == null ? "" : raw.strip().replace('\\', '/');
-        while (normalized.startsWith("./")) {
-            normalized = normalized.substring(2);
-        }
-        return normalized;
     }
 }

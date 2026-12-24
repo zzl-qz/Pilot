@@ -19,21 +19,23 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Goal 模式 UI / Web / API 改动的真实浏览器运行时验证与 E2E 测试门禁判定。
+ * Goal 模式 UI / Web / API 改动的真实浏览器运行时验证与 E2E 测试门禁判定工具。
  */
 final class GoalE2eEvidence {
+
+    static final String BACKEND_INTEGRATION_MARKER = "[BACKEND_INTEGRATION_TEST]"; // 后端集成测试证据标记
     private static final Pattern LAYOUT_PASSED = Pattern.compile("^(?:[0-9]+×[0-9]+ )?DOM 和运行时检查通过(?:，|$)");
-    /** 前端 UI / Web 资源后缀（不含 .d.ts 类型声明与测试文件）。 */
+    // 前端 UI / Web 资源后缀（不含 .d.ts 类型声明与测试文件）
     private static final Set<String> UI_WEB_SUFFIXES =
         Set.of(".tsx", ".ts", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html", ".htm");
-    /** 后端或全栈常见代码后缀（用于识别服务端 Controller / Route / API 路径）。 */
+    // 后端或全栈常见代码后缀（用于识别服务端 Controller / Route / API 路径）
     private static final Set<String> SERVER_CODE_SUFFIXES =
         Set.of(".java", ".kt", ".kts", ".groovy", ".js", ".mjs", ".cjs", ".py", ".go", ".rb", ".php", ".rs", ".cs");
     private static final Set<String> SERVER_WEB_API_DIRS = Set.of("controller", "controllers", "route", "routes",
         "router", "routers", "endpoint", "endpoints", "api", "web", "frontend", "pages", "views", "components");
     private static final Pattern SERVER_WEB_API_STEM =
         Pattern.compile(".*(?:controller|restcontroller|route|routes|router|endpoint|endpoints)$");
-    /** 明确属于后端数据存储/配置/领域/工具类的文件名后缀；即便位于 route/api/web 包下也不应触发浏览器 UI 门禁。 */
+    // 明确属于后端数据存储/配置/领域/工具类的文件名后缀；即便位于 route/api/web 包下也不应触发浏览器 UI 门禁
     private static final Set<String> NON_WEB_BACKEND_STEM_SUFFIXES =
         Set.of("store", "storeimpl", "repository", "repositoryimpl", "dao", "mapper", "entity", "model", "dto",
             "schema", "config", "configuration", "properties", "options", "settings", "service", "serviceimpl",
@@ -47,14 +49,13 @@ final class GoalE2eEvidence {
             "(?:\\b(?:playwright|cypress|puppeteer|selenium|webdriver|wdio|testcafe|e2e|end-to-end)\\b"
                 + "|test:e2e|e2e[-_.]test|e2e\\.spec|[a-z0-9_]+e2e(?:test|tests|spec|it)\\b)",
             Pattern.CASE_INSENSITIVE);
-    static final String BACKEND_INTEGRATION_MARKER = "[BACKEND_INTEGRATION_TEST]";
     private static final Pattern INTEGRATION_COMMAND_PATTERN = Pattern.compile(
         "(?:(?i:\\b(?:integration[-_.]?test|integrationtest|failsafe:integration-test|verify)\\b)|[A-Za-z0-9_]+(?:IntegrationTest|WebTest|MvcTest|HttpTest|ApiTest|IT)\\b)");
     private static final Pattern INTEGRATION_RESULT_CLASS = Pattern
         .compile("(?:Running|-- in)\\s+[A-Za-z0-9_.$]*(?:IntegrationTest|WebTest|MvcTest|HttpTest|ApiTest|IT)\\b");
     private static final Pattern NARROW_TEST_SELECTOR =
         Pattern.compile("(?i)(?:-Dtest=|--tests\\b|--test-name-pattern\\b|(?:^|\\s)-k\\s|(?:^|\\s)-run\\s)");
-    /** 仅认真正的整包/类通配选择器（如 -Dtest=com.rover.admin.**），绝不放行多个普通单测类的逗号清单。 */
+    // 仅认真正的整包/类通配选择器（如 -Dtest=com.rover.admin.**），绝不放行多个普通单测类的逗号清单
     private static final Pattern BROAD_BACKEND_SELECTOR = Pattern.compile("(?i)(?:-Dtest=\\S*\\*|--tests\\s+\\S*\\*)");
     private static final Pattern BROWSER_RUNTIME_FAILURE_TEXT = Pattern.compile(
         "(?:浏览器布局检查未通过|DOM\\s*和运行时检查未通过" + "|(?:控制台错误|console\\s*errors?)\\s*[:：=]\\s*[1-9]\\d*"
@@ -101,7 +102,7 @@ final class GoalE2eEvidence {
             && GoalEvidence.successfulEvidence(e) && isUiWebOrApiPath(e.target()));
     }
 
-    /** 判断改动是否触及前端 UI 资源（.tsx/.jsx/.vue/.svelte/.css/.html 等，排除服务端纯 API 代码）。 */
+    /** 判断改动是否触及前端 UI 资源（排除服务端纯 API 代码）。 */
     static boolean touchesFrontendUiCode(Collection<String> changedPaths,
         List<TaskControlService.Evidence> evidenceList) {
         if (changedPaths != null && changedPaths.stream().anyMatch(GoalE2eEvidence::isFrontendUiPath)) {
@@ -120,7 +121,7 @@ final class GoalE2eEvidence {
             && UI_WEB_SUFFIXES.stream().anyMatch(normalized::endsWith);
     }
 
-    /** 当前源码版本是否存在已通过的后端集成/全模块测试（如 *IntegrationTest / *WebTest / *IT / mvn verify / 整模块 test）且无未恢复真实失败。 */
+    /** 当前源码版本是否存在已通过的后端集成/全模块测试且无未恢复真实失败。 */
     static boolean hasPassingCurrentIntegrationTest(List<TaskControlService.Evidence> evidenceList,
         String currentVersion) {
         if (evidenceList == null || evidenceList.isEmpty() || currentVersion == null || currentVersion.isBlank()) {
@@ -149,7 +150,7 @@ final class GoalE2eEvidence {
         return hasPass;
     }
 
-    /** 基于完整未截断命令或实际 Surefire/JUnit 运行输出，识别真正跑过的后端集成/Web 测试（不受长 -Dtest= 省略号截断影响）。 */
+    /** 基于完整未截断命令或实际 Surefire/JUnit 运行输出，识别真正跑过的后端集成/Web 测试。 */
     static boolean isBackendIntegrationOutput(String actualCommand, String checkLine, String rawOutput) {
         String key = VerificationCheck.commandKey(checkLine);
         if (VerificationCheck.classifyCommand(key) != VerificationCheck.Kind.TEST
@@ -170,7 +171,7 @@ final class GoalE2eEvidence {
             && (!NARROW_TEST_SELECTOR.matcher(commandKey).find() || BROAD_BACKEND_SELECTOR.matcher(commandKey).find());
     }
 
-    /** 判断验证命令是否属于 E2E 端到端测试（如 run_e2e_spec/Playwright/Cypress/Selenium/test:e2e/*E2ETest）。 */
+    /** 判断验证命令是否属于 E2E 端到端测试。 */
     static boolean isE2eCommand(String command) {
         String key = VerificationCheck.commandKey(command);
         if (key.isBlank()) {
@@ -243,10 +244,7 @@ final class GoalE2eEvidence {
         return "observe".equals(action) && !result.isBlank();
     }
 
-    /**
-     * 评估当前源码版本是否满足 UI/Web/API 改动的真实浏览器运行时验证门禁。
-     * 返回 {@code null} 表示已具备有效的 observe/inspect(layout=true) 证据且无未修复布局/控制台/网络失败。
-     */
+    /** 评估当前源码版本是否满足 UI/Web/API 改动的真实浏览器运行时验证门禁；返回 {@code null} 表示已满足。 */
     static String browserRuntimeVerificationGap(ObjectMapper mapper, List<TaskControlService.Evidence> evidenceList,
         String currentVersion) {
         if (evidenceList == null || currentVersion == null || currentVersion.isBlank()) {
@@ -265,10 +263,7 @@ final class GoalE2eEvidence {
         return null;
     }
 
-    /**
-     * 检测浏览器工具在当前会话中是否已明确报错不可用（如 Chromium 未安装、CDP 连接拒绝、无图形环境等），
-     * 以便门禁优雅降级，防止在环境缺失时无限催办死循环。
-     */
+    /** 检测浏览器工具在当前会话中是否已明确报错不可用，以便门禁优雅降级避免无限催办。 */
     static boolean isBrowserToolUnavailable(List<TaskControlService.Evidence> evidenceList) {
         if (evidenceList == null || evidenceList.isEmpty()) {
             return false;
@@ -290,10 +285,11 @@ final class GoalE2eEvidence {
         return unavailable;
     }
 
-    private static final class BrowserRuntimeState {
-        boolean hasPass;
-        boolean unrecoveredLayoutFailure;
-        boolean unrecoveredRuntimeFailure;
+    private static class BrowserRuntimeState {
+
+        boolean hasPass; // 是否已观察到有效通过证据
+        boolean unrecoveredLayoutFailure; // 是否存在未修复的布局检查失败
+        boolean unrecoveredRuntimeFailure; // 是否存在未修复的控制台/网络失败
     }
 
     private static BrowserRuntimeState evaluateBrowserRuntimeState(ObjectMapper mapper,
@@ -322,24 +318,36 @@ final class GoalE2eEvidence {
             return;
         }
         if ("inspect".equals(action)) {
-            if (hasBrowserRuntimeFailure(mapper, evidence)) {
-                state.unrecoveredLayoutFailure = true;
-                state.unrecoveredRuntimeFailure = true;
-            } else if (isPassingBrowserRuntimeCheck(mapper, evidence)) {
-                state.hasPass = true;
-                state.unrecoveredLayoutFailure = false;
-                state.unrecoveredRuntimeFailure = false;
-            }
+            applyInspectEvidence(mapper, evidence, state);
             return;
         }
         if ("observe".equals(action)) {
-            if (hasBrowserRuntimeFailure(mapper, evidence)) {
-                state.unrecoveredRuntimeFailure = true;
-            } else if (isPassingBrowserRuntimeCheck(mapper, evidence)) {
-                state.hasPass = true;
-                state.unrecoveredRuntimeFailure = false;
-            }
+            applyObserveEvidence(mapper, evidence, state);
         }
+    }
+
+    private static void applyInspectEvidence(ObjectMapper mapper, TaskControlService.Evidence evidence,
+        BrowserRuntimeState state) {
+        if (hasBrowserRuntimeFailure(mapper, evidence)) {
+            state.unrecoveredLayoutFailure = true;
+            state.unrecoveredRuntimeFailure = true;
+            return;
+        }
+        if (!isPassingBrowserRuntimeCheck(mapper, evidence)) return;
+        state.hasPass = true;
+        state.unrecoveredLayoutFailure = false;
+        state.unrecoveredRuntimeFailure = false;
+    }
+
+    private static void applyObserveEvidence(ObjectMapper mapper, TaskControlService.Evidence evidence,
+        BrowserRuntimeState state) {
+        if (hasBrowserRuntimeFailure(mapper, evidence)) {
+            state.unrecoveredRuntimeFailure = true;
+            return;
+        }
+        if (!isPassingBrowserRuntimeCheck(mapper, evidence)) return;
+        state.hasPass = true;
+        state.unrecoveredRuntimeFailure = false;
     }
 
     private static boolean isBrowserBlockedOutput(String result) {

@@ -18,6 +18,7 @@ import com.pilot.server.validation.VerificationPolicyService;
 import com.pilot.server.validation.WorkspaceFingerprint;
 import com.pilot.server.workspace.RunSnapshotService;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -25,13 +26,14 @@ import lombok.extern.slf4j.Slf4j;
  * 在成功终态按策略文件执行 fail-closed 验证门禁。
  */
 @Slf4j
-final class RunValidationRecorder {
-    private final ValidationLedger validations;
-    private final ValidationStatusService validationStatus;
-    private final RunSnapshotService snapshots;
-    private final WorkspaceToolFactory toolFactory;
-    private final TaskControlService taskControls;
-    private final Supplier<VerificationPolicyService> policiesSupplier;
+class RunValidationRecorder {
+
+    private final ValidationLedger validations; // 校验账本（可选）
+    private final ValidationStatusService validationStatus; // 证据新鲜度评估服务
+    private final RunSnapshotService snapshots; // 运行产物快照服务
+    private final WorkspaceToolFactory toolFactory; // 工作区路径解析器
+    private final TaskControlService taskControls; // 任务契约状态服务
+    private final Supplier<VerificationPolicyService> policiesSupplier; // 验证策略懒加载器
 
     RunValidationRecorder(ValidationLedger validations, RunSnapshotService snapshots, WorkspaceToolFactory toolFactory,
         TaskControlService taskControls, Supplier<VerificationPolicyService> policiesSupplier) {
@@ -58,26 +60,40 @@ final class RunValidationRecorder {
                 return;
             }
             List<String> effectiveChecks = checks == null ? List.of() : checks;
-            // 先收敛策略与任务状态，不能先写入通过证据再把同一轮标为验证失败。
+            // 先收敛策略与任务状态，不能先写入通过证据再把同一轮标为验证失败
             boolean policyPassed =
                 !enforcePolicy || enforceVerificationPolicy(sessionId, resolvedWorkspace, files, effectiveChecks);
             String status =
                 policyPassed ? resolveValidationStatus(sessionId, effectiveChecks, enforcePolicy, artifactTracker)
                     : ValidationEvidence.FAILED;
-            if (ValidationEvidence.FAILED.equals(status)
-                || !shouldSkipEvidenceWrite(files, effectiveChecks, artifactTracker)) {
-                writeEvidence(
-                    new EvidenceContext(sessionId, runId, resolvedWorkspace, files, candidate, effectiveChecks), status,
-                    artifactTracker);
-            }
+            writeEvidenceIfNeeded(
+                new EvidenceContext(sessionId, runId, resolvedWorkspace, files, candidate, effectiveChecks), status,
+                artifactTracker);
             revokeAcceptanceIfEvidenceStale(sessionId, resolvedWorkspace);
         } catch (RuntimeException e) {
             log.debug("记录校验证据失败：session={}, run={}", sessionId, runId, e);
         }
     }
 
-    private record EvidenceContext(String sessionId, String runId, Path workspace, List<String> files, String candidate,
-        List<String> checks) {
+    @Getter
+    private static class EvidenceContext {
+
+        private final String sessionId; // 会话标识
+        private final String runId; // 运行标识
+        private final Path workspace; // 解析后的工作区根目录
+        private final List<String> files; // 本轮涉及的产物文件列表
+        private final String candidate; // 工作区候选指纹
+        private final List<String> checks; // 有效检查记录列表
+
+        EvidenceContext(String sessionId, String runId, Path workspace, List<String> files, String candidate,
+            List<String> checks) {
+            this.sessionId = sessionId;
+            this.runId = runId;
+            this.workspace = workspace;
+            this.files = files;
+            this.candidate = candidate;
+            this.checks = checks;
+        }
     }
 
     private static boolean shouldSkipEvidenceWrite(List<String> files, List<String> checks,
@@ -114,22 +130,28 @@ final class RunValidationRecorder {
         return hasQualifying && !staleOrIncomplete ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
     }
 
-    private void writeEvidence(EvidenceContext ctx, String status, RunArtifactValidationTracker artifactTracker) {
-        List<String> recordedFiles = ctx.files();
-        String recordedCandidate = ctx.candidate();
-        if (!ValidationEvidence.PASSED.equals(status) && artifactTracker != null) {
-            List<String> unverifiedFiles =
-                ctx.files().stream().filter(path -> !artifactTracker.isArtifactCleanlyVerified(path)).toList();
-            if (!unverifiedFiles.isEmpty() && unverifiedFiles.size() < ctx.files().size()) {
-                recordedFiles = unverifiedFiles;
-                recordedCandidate = WorkspaceFingerprint.of(ctx.workspace(), recordedFiles);
-            }
+    private void writeEvidenceIfNeeded(EvidenceContext ctx, String status,
+        RunArtifactValidationTracker artifactTracker) {
+        if (!ValidationEvidence.FAILED.equals(status)
+            && shouldSkipEvidenceWrite(ctx.getFiles(), ctx.getChecks(), artifactTracker)) {
+            return;
         }
-        if (!recordedCandidate.isBlank()) {
-            validations.record(new ValidationEvidence("val_" + UUID.randomUUID(), ctx.sessionId(), ctx.runId(),
-                recordedCandidate, recordedFiles, ctx.checks(), status,
-                WorkspaceFingerprint.environmentFingerprint(ctx.workspace()), "run", Instant.now()));
-        }
+        List<String> recordedFiles = resolveRecordedFiles(ctx, status, artifactTracker);
+        String recordedCandidate = recordedFiles.size() == ctx.getFiles().size() ? ctx.getCandidate()
+            : WorkspaceFingerprint.of(ctx.getWorkspace(), recordedFiles);
+        if (recordedCandidate.isBlank()) return;
+        validations.record(new ValidationEvidence("val_" + UUID.randomUUID(), ctx.getSessionId(), ctx.getRunId(),
+            recordedCandidate, recordedFiles, ctx.getChecks(), status,
+            WorkspaceFingerprint.environmentFingerprint(ctx.getWorkspace()), "run", Instant.now()));
+    }
+
+    private static List<String> resolveRecordedFiles(EvidenceContext ctx, String status,
+        RunArtifactValidationTracker artifactTracker) {
+        if (ValidationEvidence.PASSED.equals(status) || artifactTracker == null) return ctx.getFiles();
+        List<String> unverifiedFiles =
+            ctx.getFiles().stream().filter(path -> !artifactTracker.isArtifactCleanlyVerified(path)).toList();
+        return !unverifiedFiles.isEmpty() && unverifiedFiles.size() < ctx.getFiles().size() ? unverifiedFiles
+            : ctx.getFiles();
     }
 
     private void revokeAcceptanceIfEvidenceStale(String sessionId, Path workspace) {
