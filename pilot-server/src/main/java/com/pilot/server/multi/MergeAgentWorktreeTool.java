@@ -3,7 +3,6 @@ package com.pilot.server.multi;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
-import java.util.Objects;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -13,16 +12,15 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 /**
  * {@code merge_agent_worktree}：由父代理将已完成 {@code worker} 子代理的独立 Git Worktree 改动
- * 三方合入主工作区当前分支，并在无冲突合入成功后默认删除多余的临时分支。
- *
- * <p>合入时传入 {@code parentRunId} 重入父运行持有的主工作区写锁（仍拒绝其他会话写冲突），
- * 串行执行避免多子代理并发回贴竞态；成功合入后把合并文件上报给父循环，驱动父代理做联调验证。
+ * 三方合入主工作区当前分支，并在无冲突合入成功后默认清理临时分支。
  */
 @ToolMeta(name = ToolNames.MERGE_AGENT_WORKTREE)
-public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Args> implements WritesFiles {
+public class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Args> implements WritesFiles {
+
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
     public record Args(
@@ -36,13 +34,13 @@ public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTo
             desc = "经审阅的 preview_revision。省略时沿用本轮该子代理最近一次预览，版本变化须用 wait_agents 重新预览。") String expectedRevision) {
     }
 
-    private final SubagentService subagents;
-    private final SubagentService.RunContext context;
+    private final SubagentService subagents; // 子代理与 Worktree 合并服务
+    private final SubagentService.RunContext context; // 当前父运行上下文
 
     public MergeAgentWorktreeTool(SubagentService subagents, SubagentService.RunContext context) {
         super(Args.class);
-        this.subagents = Objects.requireNonNull(subagents, "subagents must not be null");
-        this.context = Objects.requireNonNull(context, "context must not be null");
+        this.subagents = Checks.isNotNull(subagents, "subagents 不能为空");
+        this.context = Checks.isNotNull(context, "context 不能为空");
     }
 
     @Override
@@ -86,8 +84,8 @@ public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTo
             }
             if (merged.cleaned()) {
                 out.append("- 清理状态：已清理独立 Worktree 目录")
-                    .append(
-                        deleteBranch ? "及临时分支 " + merged.worktreeBranch() : "（按要求保留分支 " + merged.worktreeBranch() + "）")
+                    .append(deleteBranch ? "及临时分支 " + merged.worktreeBranch()
+                        : "（按要求保留分支 " + merged.worktreeBranch() + "）")
                     .append("。\n");
                 out.append("下一步：请在主工作区运行必要的编译/联调回归测试，确认全部通过后再交付用户。");
                 return new ToolResult(out.toString(), merged.mergedFiles(), List.of());

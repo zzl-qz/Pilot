@@ -21,18 +21,40 @@ import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.NativeCapability;
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.kit.util.Copies;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 汇总浏览器子代理执行期间的宿主机核验事实与已落盘截图路径摘要。
+ * 汇总浏览器子代理执行期间的宿主机核验事实、截图路径摘要与历史截图滑动窗口裁剪。
  */
 @Slf4j
 final class BrowserSubagentHostFacts {
-    static final int MAX_SURFACED_SCREENSHOTS = 3;
-    private static final int MAX_RECENT_STEPS = 8;
 
-    record Report(String screenshotSummary, String hostFacts) {
+    static final int MAX_SURFACED_SCREENSHOTS = 3; // 结论区最多展示的最近截图条数
+    private static final int MAX_RECENT_STEPS = 8; // 核验事实保留的最近操作步数
+
+    @Getter
+    static class Report {
+        private final String screenshotSummary;
+        private final String hostFacts;
+
+        Report(String screenshotSummary, String hostFacts) {
+            this.screenshotSummary = screenshotSummary;
+            this.hostFacts = hostFacts;
+        }
+    }
+
+    @Getter
+    private static class TrimmedMessage {
+        private final Message updated;
+        private final int remainingBudget;
+
+        TrimmedMessage(Message updated, int remainingBudget) {
+            this.updated = updated;
+            this.remainingBudget = remainingBudget;
+        }
     }
 
     private BrowserSubagentHostFacts() {
@@ -53,25 +75,24 @@ final class BrowserSubagentHostFacts {
         if (!savedOutputs.isEmpty()) {
             screenshotSummary += "\n工作区截图: " + String.join(", ", savedOutputs);
         }
-        String modelLabel = routedModel == null || routedModel.isBlank() ? "default" : routedModel.strip();
+        String modelLabel = Copies.trimmedOr(routedModel, "default");
         String scope = acc.recentSteps.isEmpty() ? "本轮没有浏览器操作证据，不能据此确认页面表现。"
             : "ok 仅表示动作已执行。业务结果须核对同一标签的页面变化和相关响应。错误数是各次页面观测的峰值，含预期失败。";
-        String hostFacts = "\n\n<browser_host_facts>\n" + "agent_id: " + agentId + "\n" + "browser_session_id: "
-            + browserSessionId + "\n" + "model: " + modelLabel + "\n" + "steps_recorded: " + safeRecords.size() + "\n"
-            + "recent_steps: " + acc.recentSteps + "\n" + "evidence_scope: " + scope + "\n"
-            + "screenshots_saved_in_evidence: " + acc.screenshotCount + "\n" + "latest_screenshot_path: "
-            + acc.latestScreenshot + "\n" + "screenshot_paths: " + surfacedShots + "\n" + "output_paths: "
-            + savedOutputs + "\n" + "latest_screenshot_evidence: " + acc.screenshotEvidence + "\n" + "visited_origins: "
-            + acc.visitedOrigins + "\n" + "blocked_origins: " + acc.blockedOrigins + "\n" + "console_errors: "
-            + acc.consoleErrors + "\n" + "page_errors: " + acc.pageErrors + "\n" + "failed_requests: "
-            + acc.failedRequests + "\n" + "downloads: " + acc.downloads + "\n" + "handoffs: " + acc.handoffs + "\n"
-            + "recording_path: " + acc.latestRecording + "\n" + "</browser_host_facts>";
+        String hostFacts = "\n\n<browser_host_facts>\nagent_id: " + agentId + "\nbrowser_session_id: "
+            + browserSessionId + "\nmodel: " + modelLabel + "\nsteps_recorded: " + safeRecords.size()
+            + "\nrecent_steps: " + acc.recentSteps + "\nevidence_scope: " + scope + "\nscreenshots_saved_in_evidence: "
+            + acc.screenshotCount + "\nlatest_screenshot_path: " + acc.latestScreenshot + "\nscreenshot_paths: "
+            + surfacedShots + "\noutput_paths: " + savedOutputs + "\nlatest_screenshot_evidence: "
+            + acc.screenshotEvidence + "\nvisited_origins: " + acc.visitedOrigins + "\nblocked_origins: "
+            + acc.blockedOrigins + "\nconsole_errors: " + acc.consoleErrors + "\npage_errors: " + acc.pageErrors
+            + "\nfailed_requests: " + acc.failedRequests + "\ndownloads: " + acc.downloads + "\nhandoffs: "
+            + acc.handoffs + "\nrecording_path: " + acc.latestRecording + "\n</browser_host_facts>";
         return new Report(screenshotSummary, hostFacts);
     }
 
     static String build(String agentId, String browserSessionId, String routedModel,
         List<BrowserEvidenceRecord> records) {
-        return buildReport(agentId, browserSessionId, routedModel, records).hostFacts();
+        return buildReport(agentId, browserSessionId, routedModel, records).getHostFacts();
     }
 
     /** 包装子代理 ModelClient，保留全部能力委托并对历史截图执行滑动窗口裁剪。 */
@@ -126,7 +147,7 @@ final class BrowserSubagentHostFacts {
         };
     }
 
-    /** 浏览器子代理历史截图滑动窗口：仅保留最近 {@code maxImages} 张为多模态图像块，更早截图降级为轻量文字占位以压低后期 TTFT。 */
+    /** 仅保留最近 {@code maxImages} 张多模态截图，更早截图降级为文字占位以压低后期首字延迟。 */
     static List<Message> trimHistoricalScreenshots(List<Message> messages, int maxImages) {
         if (messages == null || messages.isEmpty() || maxImages < 0) {
             return messages == null ? List.of() : messages;
@@ -143,15 +164,12 @@ final class BrowserSubagentHostFacts {
                 continue;
             }
             TrimmedMessage result = trimMessageImages(msg, remainingBudget);
-            remainingBudget = result.remainingBudget();
-            if (result.updated() != msg) {
-                trimmed.set(i, result.updated());
+            remainingBudget = result.getRemainingBudget();
+            if (result.getUpdated() != msg) {
+                trimmed.set(i, result.getUpdated());
             }
         }
         return List.copyOf(trimmed);
-    }
-
-    private record TrimmedMessage(Message updated, int remainingBudget) {
     }
 
     private static TrimmedMessage trimMessageImages(Message msg, int remainingBudget) {
@@ -210,7 +228,7 @@ final class BrowserSubagentHostFacts {
         }
     }
 
-    private static final class FactsAccumulator {
+    private static class FactsAccumulator {
         private final Set<String> visitedOrigins = new LinkedHashSet<>();
         private final Set<String> blockedOrigins = new LinkedHashSet<>();
         private final List<String> downloads = new ArrayList<>();

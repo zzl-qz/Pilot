@@ -10,28 +10,40 @@ import java.util.Map;
 
 import com.pilot.core.message.Message;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 浏览器子代理跨轮上下文缓存池：每个会话最多保留最近 {@value #MAX_RETAINED_CONTEXTS} 个子代理上下文，
- * 全局按有界 LRU 最多缓存 {@value #MAX_CACHED_SESSIONS} 个会话，防止长期运行内存与浏览器上下文无界增长。
+ * 浏览器子代理跨轮上下文缓存池：每个会话最多保留最近 {@value #MAX_RETAINED_CONTEXTS} 个上下文，
+ * 全局按有界 LRU 最多缓存 {@value #MAX_CACHED_SESSIONS} 个会话，防止长期运行内存与页面上下文无界增长。
  */
 @Slf4j
-final class BrowserSubagentSessionPool {
-    private static final int MAX_RETAINED_CONTEXTS = 3;
-    private static final int MAX_CACHED_SESSIONS = 64;
+class BrowserSubagentSessionPool {
 
+    private static final int MAX_RETAINED_CONTEXTS = 3; // 单会话最多保留的可续跑子代理数
+    private static final int MAX_CACHED_SESSIONS = 64; // 全局 LRU 最多缓存的父会话数
     private static final Map<String, BrowserSubagentSessionPool> SESSION_POOLS = new LinkedHashMap<>(16, 0.75f, true);
 
-    record SubagentContext(String agentId, String browserSessionId, String label, List<Message> messages,
-        Runnable closeSession) {
-        SubagentContext {
-            closeSession = closeSession == null ? () -> {
-            } : closeSession;
-        }
+    @Getter
+    static class SubagentContext {
+        private final String agentId; // 浏览器子代理 ID
+        private final String browserSessionId; // 底层浏览器独立会话 ID
+        private final String label; // 界面泳道展示名
+        private final List<Message> messages; // 保留的对话历史快照
+        private final Runnable closeSession; // 淘汰或清理时关闭底层浏览器会话的回调
 
         SubagentContext(String agentId, String browserSessionId, String label, List<Message> messages) {
             this(agentId, browserSessionId, label, messages, null);
+        }
+
+        SubagentContext(String agentId, String browserSessionId, String label, List<Message> messages,
+            Runnable closeSession) {
+            this.agentId = agentId;
+            this.browserSessionId = browserSessionId;
+            this.label = label;
+            this.messages = messages;
+            this.closeSession = closeSession == null ? () -> {
+            } : closeSession;
         }
 
         void closeSessionQuietly() {
@@ -43,8 +55,8 @@ final class BrowserSubagentSessionPool {
         }
     }
 
-    private final Map<String, SubagentContext> contexts = new LinkedHashMap<>();
-    private final Deque<String> order = new ArrayDeque<>();
+    private final Map<String, SubagentContext> contexts = new LinkedHashMap<>(); // agentId -> 上下文
+    private final Deque<String> order = new ArrayDeque<>(); // 保留顺序队列（队首最旧）
 
     static void clearSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
@@ -82,23 +94,6 @@ final class BrowserSubagentSessionPool {
         return pool;
     }
 
-    private static List<SubagentContext> evictEldestSessionLocked() {
-        List<SubagentContext> drained = new ArrayList<>();
-        Iterator<Map.Entry<String, BrowserSubagentSessionPool>> iterator = SESSION_POOLS.entrySet().iterator();
-        while (SESSION_POOLS.size() > MAX_CACHED_SESSIONS && iterator.hasNext()) {
-            BrowserSubagentSessionPool eldest = iterator.next().getValue();
-            iterator.remove();
-            drained.addAll(eldest.drain());
-        }
-        return drained;
-    }
-
-    private static void closeAll(List<SubagentContext> contexts) {
-        for (SubagentContext context : contexts) {
-            context.closeSessionQuietly();
-        }
-    }
-
     synchronized SubagentContext find(String agentId) {
         return contexts.get(agentId);
     }
@@ -124,12 +119,13 @@ final class BrowserSubagentSessionPool {
 
     synchronized List<SubagentContext> remember(SubagentContext context) {
         List<SubagentContext> evicted = new ArrayList<>();
-        order.remove(context.agentId());
-        order.addLast(context.agentId());
-        contexts.put(context.agentId(), context);
+        String id = context.getAgentId();
+        order.remove(id);
+        order.addLast(id);
+        contexts.put(id, context);
         while (order.size() > MAX_RETAINED_CONTEXTS) {
             String oldestId = order.pollFirst();
-            if (oldestId != null && !oldestId.equals(context.agentId())) {
+            if (oldestId != null && !oldestId.equals(id)) {
                 SubagentContext removed = contexts.remove(oldestId);
                 if (removed != null) {
                     evicted.add(removed);
@@ -137,5 +133,22 @@ final class BrowserSubagentSessionPool {
             }
         }
         return evicted;
+    }
+
+    private static List<SubagentContext> evictEldestSessionLocked() {
+        List<SubagentContext> drained = new ArrayList<>();
+        Iterator<Map.Entry<String, BrowserSubagentSessionPool>> iterator = SESSION_POOLS.entrySet().iterator();
+        while (SESSION_POOLS.size() > MAX_CACHED_SESSIONS && iterator.hasNext()) {
+            BrowserSubagentSessionPool eldest = iterator.next().getValue();
+            iterator.remove();
+            drained.addAll(eldest.drain());
+        }
+        return drained;
+    }
+
+    private static void closeAll(List<SubagentContext> contexts) {
+        for (SubagentContext context : contexts) {
+            context.closeSessionQuietly();
+        }
     }
 }

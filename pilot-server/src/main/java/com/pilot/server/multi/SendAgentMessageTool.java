@@ -1,32 +1,33 @@
 package com.pilot.server.multi;
 
 import java.util.Map;
-import java.util.Objects;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 /**
  * {@code send_agent_message}：向已有子代理发送追问/返工消息或向运行中后台子代理实时纠偏。
  */
 @ToolMeta(name = ToolNames.SEND_AGENT_MESSAGE)
-public final class SendAgentMessageTool extends BoundTool<SendAgentMessageTool.Args> {
+public class SendAgentMessageTool extends BoundTool<SendAgentMessageTool.Args> {
+
     public record Args(
         @Param(required = true, name = "agent_id", desc = "目标子代理 ID（由 spawn_agent 返回，如 agent_1a2b3c4d）") String agentId,
         @Param(required = true, desc = "追加问题、返工指令或实时纠偏内容") String message, @Param(required = false, name = "wait",
             desc = "是否同步等待子代理完成并返回最新结果；对空闲子代理默认 true，对运行中后台子代理默认 false") Boolean waitForReply) {
     }
 
-    private final SubagentService service;
-    private final SubagentService.RunContext context;
+    private final SubagentService service; // 子代理消息与续跑服务
+    private final SubagentService.RunContext context; // 当前父运行上下文
 
     public SendAgentMessageTool(SubagentService service, SubagentService.RunContext context) {
         super(Args.class);
-        this.service = Objects.requireNonNull(service, "service must not be null");
-        this.context = Objects.requireNonNull(context, "context must not be null");
+        this.service = Checks.isNotNull(service, "service 不能为空");
+        this.context = Checks.isNotNull(context, "context 不能为空");
     }
 
     @Override

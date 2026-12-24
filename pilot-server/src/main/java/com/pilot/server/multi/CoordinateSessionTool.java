@@ -1,5 +1,6 @@
 package com.pilot.server.multi;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -8,7 +9,6 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -30,18 +30,11 @@ import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.util.Checks;
 
 /**
- * {@code coordinate_session}：跨会话轻量协同、路径认领与有限轮协商工具（全程非阻塞，防死锁与防无限对话）。
- *
- * <p>关键护栏：
- * <ul>
- *   <li>全部动作均为即时非阻塞（绝不持锁等待对方）；</li>
- *   <li>发起协作请求前通过 {@link SessionCoordinationService#wouldCreateWaitCycle} 拦截互等死锁环；</li>
- *   <li>任意一对会话在 5 分钟滑动窗口内最多自动协商 {@value #MAX_PAIR_NEGOTIATIONS} 次，超限后强制收口，
- *       避免两个 LLM 互相 ping-pong 烧 Token。</li>
- * </ul>
+ * {@code coordinate_session}：跨会话轻量协同、路径认领与有限轮协商工具（全程非阻塞，防死锁环与无限对话）。
  */
 @ToolMeta(name = ToolNames.COORDINATE_SESSION, readOnly = true)
-public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args> {
+public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args> {
+
     public record Args(
         @Param(desc = "操作类型：overview 查看并发态势 | claim 认领文件/目录 | release 释放占用 | notify 提醒/协商其他会话 | respond 回应协作请求",
             enumValues = {
@@ -53,11 +46,10 @@ public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool
         @Param(desc = "respond 时要回应的协作请求 ID", required = false) String request_id,
         @Param(desc = "respond 时的决策：accept 同意配合 / decline 暂不让出", required = false,
             enumValues = {"accept", "decline"}) String decision,
-        @Param(desc = "notify 或 respond 时附带的简短协作说明", required = false) String message){
+        @Param(desc = "notify 或 respond 时附带的简短协作说明", required = false) String message) {
     }
 
-    /** 任意一对会话在窗口内允许的最大自动提醒/协商次数。 */
-    public static final int MAX_PAIR_NEGOTIATIONS = 3;
+    public static final int MAX_PAIR_NEGOTIATIONS = 3; // 任意一对会话在窗口内允许的最大自动协商次数
     private static final Duration NEGOTIATION_WINDOW = Duration.ofMinutes(5);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
@@ -68,8 +60,8 @@ public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool
     }
 
     /** 进程级会话对协商频控器（跨工具实例共享，防止多轮反复 ping-pong）。 */
-    public static final class NegotiationGuard {
-        private final ConcurrentMap<String, Deque<Instant>> history = new ConcurrentHashMap<>();
+    public static class NegotiationGuard {
+        private final ConcurrentMap<String, Deque<Instant>> history = new ConcurrentHashMap<>(); // 会话对 -> 窗口内协商时刻
 
         public boolean tryAcquire(String firstSessionId, String secondSessionId) {
             String key = pairKey(firstSessionId, secondSessionId);
@@ -100,24 +92,23 @@ public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool
         }
     }
 
-    private final SessionCoordinationService coordination;
-    private final WorkspaceOverviewService overview;
-    private final SessionService sessions;
-    private final Path workspaceRoot;
-    private final String sessionId;
-    private final PeerNotifier notifier;
-    private final NegotiationGuard negotiationGuard;
+    private final SessionCoordinationService coordination; // 跨会话协同与认领服务
+    private final WorkspaceOverviewService overview; // 工作区并发与 Worktree 概览服务
+    private final SessionService sessions; // 会话元数据查询服务
+    private final Path workspaceRoot; // 当前工作区规范化根目录
+    private final String sessionId; // 当前所属会话 ID
+    private final PeerNotifier notifier; // 非阻塞实时提醒投递器
+    private final NegotiationGuard negotiationGuard; // 会话对协商频控器
 
     public CoordinateSessionTool(SessionCoordinationService coordination, WorkspaceOverviewService overview,
         SessionService sessions, Path workspaceRoot, String sessionId, PeerNotifier notifier,
         NegotiationGuard negotiationGuard) {
         super(Args.class);
-        this.coordination = Objects.requireNonNull(coordination, "coordination must not be null");
+        this.coordination = Checks.isNotNull(coordination, "coordination 不能为空");
         this.overview = overview;
         this.sessions = sessions;
-        this.workspaceRoot =
-            Objects.requireNonNull(workspaceRoot, "workspaceRoot must not be null").toAbsolutePath().normalize();
-        this.sessionId = Objects.requireNonNull(sessionId, "sessionId must not be null");
+        this.workspaceRoot = Checks.isNotNull(workspaceRoot, "workspaceRoot 不能为空").toAbsolutePath().normalize();
+        this.sessionId = Checks.isNotNull(sessionId, "sessionId 不能为空");
         this.notifier = notifier == null ? (target, msg) -> false : notifier;
         this.negotiationGuard = negotiationGuard == null ? new NegotiationGuard() : negotiationGuard;
     }
@@ -175,10 +166,10 @@ public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool
         }
         if (overview != null) {
             try {
-                var ov = overview.overview(workspaceRoot.toString());
+                WorkspaceOverviewService.Overview ov = overview.overview(workspaceRoot.toString());
                 if (!ov.worktrees().isEmpty()) {
                     out.append("- 活跃 Worktree：\n");
-                    for (var wt : ov.worktrees()) {
+                    for (WorkspaceOverviewService.WorktreeView wt : ov.worktrees()) {
                         out.append("  - ").append(wt.worktreeBranch()).append("（owner=")
                             .append(wt.sessionTitle().isBlank() ? wt.sessionId() : wt.sessionTitle()).append("，改动文件：")
                             .append(wt.changedFiles()).append("）\n");
@@ -217,9 +208,8 @@ public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool
         }
         Path resolved = resolveTargetPath(rawPath);
         String rawKind = args == null || args.kind() == null ? "" : args.kind().toLowerCase(Locale.ROOT);
-        CoordinationClaimKind kind =
-            "directory".equals(rawKind) || rawPath.endsWith("/") || java.nio.file.Files.isDirectory(resolved)
-                ? CoordinationClaimKind.DIRECTORY : CoordinationClaimKind.FILE;
+        CoordinationClaimKind kind = "directory".equals(rawKind) || rawPath.endsWith("/") || Files.isDirectory(resolved)
+            ? CoordinationClaimKind.DIRECTORY : CoordinationClaimKind.FILE;
         CoordinationClaim claim = coordination.claimOrRenew(sessionId, resolved.toString(), kind, null);
         return "已认领路径 " + displayPath(claim.path()) + "（claim_id: " + claim.id() + "，类型：" + claim.kind()
             + "，运行结束后自动释放）。";

@@ -2,7 +2,6 @@ package com.pilot.server.multi;
 
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.multi.swarm.SwarmBoardService;
@@ -13,14 +12,15 @@ import com.pilot.core.multi.swarm.SwarmBoardService.SwarmTask;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /**
  * {@code swarm_board}：主协调者与并行子代理共用的蜂群消息板与子任务认领工具。
- *
- * <p>不读写工作区文件，只读写会话内共享协同板，因此只读审查者与 Worktree 编码者均可安全调用。
  */
 @ToolMeta(name = ToolNames.SWARM_BOARD, readOnly = true, parallelSafe = true)
-public final class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Args> {
+public class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardTool.Args> {
+
     public record Args(@Param(
         desc = "操作类型：status（查看任务与最新消息）、post（发消息，支持 @成员/@all/@coordinator）、read（读消息）、create_task（建子任务）、claim_task（原子认领子任务，留空 task_id 自动认领首个 open 任务）、release_task（释放已认领/阻塞子任务回 open）、complete_task（标记完成或阻塞）") String action,
         @Param(desc = "post 时的消息正文（可用 @all / @coordinator / @agentId 提醒对等成员），或 release_task / complete_task 的精炼说明摘要",
@@ -36,21 +36,21 @@ public final class SwarmBoardTool extends BoundTool.ParallelReadOnly<SwarmBoardT
         @Param(desc = "read 时返回条数上限（默认 25，最大 100）", required = false) Integer limit) {
     }
 
-    private final SwarmBoardService board;
-    private final String sessionId;
-    private final String actor;
+    private final SwarmBoardService board; // 会话共享蜂群消息板服务
+    private final String sessionId; // 根会话 ID
+    private final String actor; // 当前发言与认领成员标识
 
     public SwarmBoardTool(SwarmBoardService board, String sessionId, String actor) {
         super(Args.class);
-        this.board = Objects.requireNonNull(board, "board must not be null");
-        this.sessionId = sessionId == null ? "" : sessionId.strip();
-        this.actor = actor == null || actor.isBlank() ? "coordinator" : actor.strip();
+        this.board = Checks.isNotNull(board, "board 不能为空");
+        this.sessionId = Copies.trimmed(sessionId);
+        this.actor = Copies.trimmedOr(actor, "coordinator");
     }
 
     @Override
     public String execute(Args args) {
-        String action =
-            args == null || args.action() == null ? "status" : args.action().strip().toLowerCase(Locale.ROOT);
+        String action = args == null || args.action() == null ? "status"
+            : args.action().strip().toLowerCase(Locale.ROOT);
         try {
             return switch (action) {
                 case "status" -> renderSnapshot(board.snapshot(sessionId));

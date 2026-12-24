@@ -2,31 +2,32 @@ package com.pilot.server.multi;
 
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 /**
- * {@code close_agent}：停止运行中的子代理或关闭不再需要的子代理（可选丢弃其未合入 Worktree）。
+ * {@code close_agent}：停止运行中的子代理或关闭不再需要的子代理（可选丢弃未合入 Worktree）。
  */
 @ToolMeta(name = ToolNames.CLOSE_AGENT, readOnly = true)
-public final class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
+public class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
+
     public record Args(@Param(required = true, name = "agent_id", desc = "要中止或关闭的子代理 ID") String agentId,
         @Param(required = false, name = "discard_worktree",
             desc = "是否同时丢弃该子代理尚未合入的 Worktree 分支（默认 false，保留有改动的分支供用户审阅）") boolean discardWorktree) {
     }
 
-    private final SubagentService service;
-    private final String parentSessionId;
+    private final SubagentService service; // 子代理生命周期服务
+    private final String parentSessionId; // 父会话 ID
 
     public CloseAgentTool(SubagentService service, String parentSessionId) {
         super(Args.class);
-        this.service = Objects.requireNonNull(service, "service must not be null");
-        this.parentSessionId = Objects.requireNonNull(parentSessionId, "parentSessionId must not be null");
+        this.service = Checks.isNotNull(service, "service 不能为空");
+        this.parentSessionId = Checks.isNotNull(parentSessionId, "parentSessionId 不能为空");
     }
 
     @Override
