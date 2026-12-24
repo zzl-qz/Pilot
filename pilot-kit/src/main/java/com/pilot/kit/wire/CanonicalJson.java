@@ -18,31 +18,34 @@ public final class CanonicalJson {
      * 递归将 Map 键转为按键排序的 TreeMap，列表和数组保持原顺序
      */
     public static Object ordered(Object value) {
-        if (value instanceof Map<?, ?> map) {
-            Map<String, Object> result = new TreeMap<>();
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                result.put(String.valueOf(entry.getKey()), ordered(entry.getValue()));
-            }
-            return result;
-        }
-
-        if (value instanceof Iterable<?> items) {
-            List<Object> result = new ArrayList<>();
-            for (Object item : items) {
-                result.add(ordered(item));
-            }
-            return result;
-        }
-
-        if (value != null && value.getClass().isArray()) {
-            int length = Array.getLength(value);
-            List<Object> result = new ArrayList<>(length);
-            for (int i = 0; i < length; i++) {
-                result.add(ordered(Array.get(value, i)));
-            }
-            return result;
-        }
-
+        if (value instanceof Map<?, ?> map) return orderedMap(map);
+        if (value instanceof Iterable<?> items) return orderedIterable(items);
+        if (value != null && value.getClass().isArray()) return orderedArray(value);
         return value;
+    }
+
+    private static Map<String, Object> orderedMap(Map<?, ?> map) {
+        Map<String, Object> result = new TreeMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            result.put(String.valueOf(entry.getKey()), ordered(entry.getValue()));
+        }
+        return result;
+    }
+
+    private static List<Object> orderedIterable(Iterable<?> items) {
+        List<Object> result = new ArrayList<>();
+        for (Object item : items) {
+            result.add(ordered(item));
+        }
+        return result;
+    }
+
+    private static List<Object> orderedArray(Object array) {
+        int length = Array.getLength(array);
+        List<Object> result = new ArrayList<>(length);
+        for (int i = 0; i < length; i++) {
+            result.add(ordered(Array.get(array, i)));
+        }
+        return result;
     }
 }

@@ -65,27 +65,28 @@ public interface WireAdapter {
      * 解析响应头中的 retry-after-ms 或秒级 retry-after，解析失败返回 -1
      */
     static long parseRetryAfterMs(HttpHeaders headers) {
-        if (headers == null) {
+        if (headers == null) return -1L;
+
+        long millis = parseRetryAfterMillisHeader(headers.firstValue("retry-after-ms").orElse(""));
+        if (millis >= 0L) return millis;
+        return parseRetryAfterSecondsHeader(headers.firstValue("retry-after").orElse(""));
+    }
+
+    private static long parseRetryAfterMillisHeader(String raw) {
+        if (raw.isBlank()) return -1L;
+        try {
+            return Math.max(0L, Long.parseLong(raw.strip()));
+        } catch (NumberFormatException ignored) {
             return -1L;
         }
+    }
 
-        String ms = headers.firstValue("retry-after-ms").orElse("");
-        if (!ms.isBlank()) {
-            try {
-                return Math.max(0L, Long.parseLong(ms.strip()));
-            } catch (NumberFormatException ignored) {
-                // 回退解析秒级 Retry-After
-            }
+    private static long parseRetryAfterSecondsHeader(String raw) {
+        if (raw.isBlank()) return -1L;
+        try {
+            return Math.max(0L, (long) Math.ceil(Double.parseDouble(raw.strip()) * 1000.0));
+        } catch (NumberFormatException ignored) {
+            return -1L;
         }
-
-        String seconds = headers.firstValue("retry-after").orElse("");
-        if (!seconds.isBlank()) {
-            try {
-                return Math.max(0L, (long) Math.ceil(Double.parseDouble(seconds.strip()) * 1000.0));
-            } catch (NumberFormatException ignored) {
-                return -1L;
-            }
-        }
-        return -1L;
     }
 }

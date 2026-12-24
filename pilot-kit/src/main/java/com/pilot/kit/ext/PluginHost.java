@@ -102,9 +102,7 @@ public class PluginHost implements AutoCloseable {
             List<PluginToolSpec> tools = parseTools(manifest.getId(), described.getResult());
             LoadedPlugin instance = new LoadedPlugin(manifest, List.copyOf(tools), proc);
             LoadedPlugin previous = loaded.put(manifest.getId(), instance);
-            if (previous != null) {
-                previous.getProcess().close();
-            }
+            if (previous != null) previous.getProcess().close();
             return instance;
         } catch (RuntimeException e) {
             proc.close();
@@ -136,13 +134,9 @@ public class PluginHost implements AutoCloseable {
         RpcResponse response = plugin.getProcess().call(
                 "tool.call", callParams, Duration.ofSeconds(plugin.getManifest().getTimeoutSeconds()));
 
-        if (response.isError()) {
-            return "ERROR: " + response.getError().getMessage();
-        }
+        if (response.isError()) return "ERROR: " + response.getError().getMessage();
         Object result = response.getResult();
-        if (result instanceof Map<?, ?> map && map.containsKey("text")) {
-            return String.valueOf(map.get("text"));
-        }
+        if (result instanceof Map<?, ?> map && map.containsKey("text")) return String.valueOf(map.get("text"));
         return result == null ? "" : String.valueOf(result);
     }
 
@@ -151,9 +145,7 @@ public class PluginHost implements AutoCloseable {
      */
     public boolean unload(String pluginId) {
         LoadedPlugin removed = loaded.remove(pluginId);
-        if (removed == null) {
-            return false;
-        }
+        if (removed == null) return false;
         removed.getProcess().close();
         return true;
     }
@@ -175,9 +167,8 @@ public class PluginHost implements AutoCloseable {
     public List<PluginToolSpec> listTools() {
         List<PluginToolSpec> all = new ArrayList<>();
         for (LoadedPlugin plugin : loaded.values()) {
-            if (plugin.isAlive()) {
-                all.addAll(plugin.getTools());
-            }
+            if (!plugin.isAlive()) continue;
+            all.addAll(plugin.getTools());
         }
         return List.copyOf(all);
     }
@@ -190,13 +181,9 @@ public class PluginHost implements AutoCloseable {
 
         List<PluginToolSpec> specs = new ArrayList<>();
         for (Object item : rawTools) {
-            if (!(item instanceof Map<?, ?> raw)) {
-                continue;
-            }
+            if (!(item instanceof Map<?, ?> raw)) continue;
             String name = raw.get("name") == null ? "" : String.valueOf(raw.get("name")).strip();
-            if (name.isEmpty()) {
-                continue;
-            }
+            if (name.isEmpty()) continue;
             String desc = raw.get("description") == null ? "" : String.valueOf(raw.get("description"));
             boolean readOnly = Boolean.TRUE.equals(raw.get("readOnly"));
             Map<String, Object> params = raw.get("parameters") instanceof Map<?, ?> p

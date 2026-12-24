@@ -87,23 +87,25 @@ public class WireClient {
         try {
             HttpResponse<InputStream> response =
                     httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream());
-
-            try (IdleGuardedStream body = new IdleGuardedStream(response.body(), request.getIdleTimeout())) {
-                registerStream(caller, body);
-                try {
-                    return handleHttpResponse(response, body, request, sink, stream);
-                } finally {
-                    unregisterStream(caller, body);
-                }
-            }
+            return readGuardedResponse(response, request, sink, stream, caller);
         } catch (InterruptedException | InterruptedIOException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("模型请求被中断", e);
         } catch (IOException e) {
-            if (Thread.currentThread().isInterrupted()) {
-                throw new IllegalStateException("模型请求被中断", e);
-            }
+            if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("模型请求被中断", e);
             throw new IllegalStateException("模型流式传输失败：" + e.getMessage(), e);
+        }
+    }
+
+    private WireResponse readGuardedResponse(HttpResponse<InputStream> response, WireRequest request,
+                                             WireDeltaSink sink, boolean stream, Thread caller) throws IOException {
+        try (IdleGuardedStream body = new IdleGuardedStream(response.body(), request.getIdleTimeout())) {
+            registerStream(caller, body);
+            try {
+                return handleHttpResponse(response, body, request, sink, stream);
+            } finally {
+                unregisterStream(caller, body);
+            }
         }
     }
 
@@ -136,19 +138,19 @@ public class WireClient {
      * 立即关闭指定工作线程上正在读取的模型响应流，配合线程中断加速取消收尾
      */
     public static void abortThread(Thread thread) {
-        if (thread == null) {
-            return;
-        }
+        if (thread == null) return;
         Set<InputStream> streams = ACTIVE_STREAMS.get(thread);
-        if (streams == null) {
-            return;
-        }
+        if (streams == null) return;
         for (InputStream stream : List.copyOf(streams)) {
-            try {
-                stream.close();
-            } catch (IOException ignored) {
-                // 主动关闭底层流以唤醒阻塞读取线程
-            }
+            closeQuietly(stream);
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // 主动关闭底层流以唤醒阻塞读取线程
         }
     }
 
@@ -180,33 +182,26 @@ public class WireClient {
         private IdleGuardedStream(InputStream delegate, Duration idleTimeout) {
             super(delegate);
             long timeoutMillis = idleTimeout == null ? 0L : idleTimeout.toMillis();
-            if (timeoutMillis > 0L) {
-                this.idleNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
-                long checkMillis = Math.max(50L, Math.min(1000L, timeoutMillis / 4L));
-                this.watchdogTask = IDLE_WATCHDOG.scheduleWithFixedDelay(
-                        this::checkIdle, checkMillis, checkMillis, TimeUnit.MILLISECONDS);
-            } else {
+            if (timeoutMillis <= 0L) {
                 this.idleNanos = 0L;
                 this.watchdogTask = null;
+                return;
             }
+            this.idleNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+            long checkMillis = Math.max(50L, Math.min(1000L, timeoutMillis / 4L));
+            this.watchdogTask = IDLE_WATCHDOG.scheduleWithFixedDelay(
+                    this::checkIdle, checkMillis, checkMillis, TimeUnit.MILLISECONDS);
         }
 
         private void checkIdle() {
-            if (System.nanoTime() - lastActivity.get() >= idleNanos && timedOut.compareAndSet(false, true)) {
-                try {
-                    in.close();
-                } catch (IOException ignored) {
-                    // 触发阻塞读取线程抛出 IOException
-                }
-            }
+            if (System.nanoTime() - lastActivity.get() < idleNanos) return;
+            if (!timedOut.compareAndSet(false, true)) return;
+            closeQuietly(in);
         }
 
         @Override
         public int read() throws IOException {
-            if (Thread.currentThread().isInterrupted()) {
-                close();
-                throw new InterruptedIOException("模型请求被中断");
-            }
+            ensureNotInterrupted();
             try {
                 int byteVal = super.read();
                 lastActivity.set(System.nanoTime());
@@ -218,10 +213,7 @@ public class WireClient {
 
         @Override
         public int read(byte[] buf, int off, int len) throws IOException {
-            if (Thread.currentThread().isInterrupted()) {
-                close();
-                throw new InterruptedIOException("模型请求被中断");
-            }
+            ensureNotInterrupted();
             try {
                 int count = super.read(buf, off, len);
                 lastActivity.set(System.nanoTime());
@@ -231,11 +223,15 @@ public class WireClient {
             }
         }
 
+        private void ensureNotInterrupted() throws IOException {
+            if (!Thread.currentThread().isInterrupted()) return;
+            close();
+            throw new InterruptedIOException("模型请求被中断");
+        }
+
         @Override
         public void close() throws IOException {
-            if (watchdogTask != null) {
-                watchdogTask.cancel(false);
-            }
+            if (watchdogTask != null) watchdogTask.cancel(false);
             super.close();
         }
     }

@@ -53,9 +53,7 @@ public final class ArgsBinder {
             return ctor.newInstance(values);
         } catch (ReflectiveOperationException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
-            if (cause instanceof ArgsBindingException bindingException) {
-                throw bindingException;
-            }
+            if (cause instanceof ArgsBindingException bindingException) throw bindingException;
             throw new ArgsBindingException(
                     "构造参数对象 " + recordType.getSimpleName() + " 失败：" + cause.getMessage(), cause);
         }
@@ -73,10 +71,7 @@ public final class ArgsBinder {
         // 缺失值处理：必填直接报错，非必填返回默认值或 Optional.empty()
         if (isMissing(raw, TypeMapper.rawClass(unwrappedType), param)) {
             Checks.isTrue(!required, () -> new ArgsBindingException("缺少参数 " + key));
-            if (isOptional) {
-                return Optional.empty();
-            }
-            return defaultValueFor(component.getType());
+            return isOptional ? Optional.empty() : defaultValueFor(component.getType());
         }
 
         Object converted = convertValue(key, raw, unwrappedType, param);
@@ -85,9 +80,7 @@ public final class ArgsBinder {
     }
 
     private static boolean isMissing(Object raw, Class<?> targetRaw, Param param) {
-        if (raw == null) {
-            return true;
-        }
+        if (raw == null) return true;
         boolean strip = param == null || param.strip();
         return targetRaw == String.class && strip && raw instanceof String text && text.isBlank();
     }
@@ -95,9 +88,7 @@ public final class ArgsBinder {
     private static Object convertValue(String key, Object raw, Type targetType, Param param) {
         if (targetType instanceof ParameterizedType pt) {
             Object container = convertContainer(key, raw, pt);
-            if (container != null) {
-                return container;
-            }
+            if (container != null) return container;
         }
         return convertScalar(key, raw, TypeMapper.rawClass(targetType), param);
     }
@@ -106,15 +97,11 @@ public final class ArgsBinder {
         Class<?> rawClass = TypeMapper.rawClass(pt);
         Type[] typeArgs = pt.getActualTypeArguments();
 
-        if (List.class.isAssignableFrom(rawClass) && typeArgs.length == 1) {
-            return convertList(key, raw, typeArgs[0]);
-        }
+        if (List.class.isAssignableFrom(rawClass) && typeArgs.length == 1) return convertList(key, raw, typeArgs[0]);
         if (Set.class.isAssignableFrom(rawClass) && typeArgs.length == 1) {
             return Set.copyOf(convertList(key, raw, typeArgs[0]));
         }
-        if (Map.class.isAssignableFrom(rawClass) && typeArgs.length == 2) {
-            return convertMap(key, raw, typeArgs[1]);
-        }
+        if (Map.class.isAssignableFrom(rawClass) && typeArgs.length == 2) return convertMap(key, raw, typeArgs[1]);
         return null;
     }
 
@@ -126,24 +113,14 @@ public final class ArgsBinder {
         if (rawClass == int.class || rawClass == Integer.class) {
             return (int) ArgsValueParser.parseInteger(key, raw, param);
         }
-        if (rawClass == long.class || rawClass == Long.class) {
-            return ArgsValueParser.parseInteger(key, raw, param);
-        }
-        if (rawClass == double.class || rawClass == Double.class) {
-            return ArgsValueParser.parseDouble(key, raw, param);
-        }
+        if (rawClass == long.class || rawClass == Long.class) return ArgsValueParser.parseInteger(key, raw, param);
+        if (rawClass == double.class || rawClass == Double.class) return ArgsValueParser.parseDouble(key, raw, param);
         if (rawClass == boolean.class || rawClass == Boolean.class) {
             return ArgsValueParser.parseBoolean(key, raw, param);
         }
-        if (rawClass.isEnum()) {
-            return ArgsValueParser.parseEnum(key, rawClass, raw);
-        }
-        if (rawClass.isRecord()) {
-            return convertNestedRecord(key, raw, rawClass);
-        }
-        if (rawClass == Object.class || rawClass.isInstance(raw)) {
-            return raw;
-        }
+        if (rawClass.isEnum()) return ArgsValueParser.parseEnum(key, rawClass, raw);
+        if (rawClass.isRecord()) return convertNestedRecord(key, raw, rawClass);
+        if (rawClass == Object.class || rawClass.isInstance(raw)) return raw;
         throw new ArgsBindingException("参数 " + key + " 类型不匹配，期望 " + rawClass.getSimpleName());
     }
 
@@ -169,10 +146,9 @@ public final class ArgsBinder {
         List<Object> result = new ArrayList<>(items.size());
         int idx = 0;
         for (Object item : items) {
-            if (item != null) {
-                result.add(convertValue(key + "[" + idx + "]", item, elemType, null));
-            }
-            idx++;
+            int currentIdx = idx++;
+            if (item == null) continue;
+            result.add(convertValue(key + "[" + currentIdx + "]", item, elemType, null));
         }
         return List.copyOf(result);
     }
@@ -191,30 +167,14 @@ public final class ArgsBinder {
     }
 
     private static Object defaultValueFor(Class<?> type) {
-        if (type == boolean.class) {
-            return false;
-        }
-        if (type == int.class) {
-            return 0;
-        }
-        if (type == long.class) {
-            return 0L;
-        }
-        if (type == double.class) {
-            return 0.0;
-        }
-        if (type == float.class) {
-            return 0.0f;
-        }
-        if (type == List.class) {
-            return List.of();
-        }
-        if (type == Set.class) {
-            return Set.of();
-        }
-        if (type == Map.class) {
-            return Map.of();
-        }
+        if (type == boolean.class) return false;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == double.class) return 0.0;
+        if (type == float.class) return 0.0f;
+        if (type == List.class) return List.of();
+        if (type == Set.class) return Set.of();
+        if (type == Map.class) return Map.of();
         return null;
     }
 }

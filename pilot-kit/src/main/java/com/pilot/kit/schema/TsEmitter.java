@@ -60,9 +60,7 @@ public final class TsEmitter {
             boolean nullable = param != null && param.nullable();
 
             String tsType = resolveFieldType(component, param, knownNames);
-            if (nullable && !tsType.contains("null")) {
-                tsType = tsType + " | null";
-            }
+            if (nullable && !tsType.contains("null")) tsType = tsType + " | null";
 
             out.append("  ")
                     .append(fieldName)

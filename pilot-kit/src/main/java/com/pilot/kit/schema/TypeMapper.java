@@ -51,15 +51,9 @@ public final class TypeMapper {
      * 提取反射类型对应的原始 Class
      */
     public static Class<?> rawClass(Type type) {
-        if (type instanceof Class<?> clazz) {
-            return clazz;
-        }
-        if (type instanceof ParameterizedType pt && pt.getRawType() instanceof Class<?> clazz) {
-            return clazz;
-        }
-        if (type instanceof WildcardType wt && wt.getUpperBounds().length > 0) {
-            return rawClass(wt.getUpperBounds()[0]);
-        }
+        if (type instanceof Class<?> clazz) return clazz;
+        if (type instanceof ParameterizedType pt && pt.getRawType() instanceof Class<?> clazz) return clazz;
+        if (type instanceof WildcardType wt && wt.getUpperBounds().length > 0) return rawClass(wt.getUpperBounds()[0]);
         return Object.class;
     }
 
@@ -103,9 +97,7 @@ public final class TypeMapper {
      * 读取枚举的协议序列化值：优先 @JsonValue 方法，其次 wireName()，最后回退 Enum.name()
      */
     public static List<String> enumWireValues(Class<?> enumClass) {
-        if (!enumClass.isEnum()) {
-            return List.of();
-        }
+        if (!enumClass.isEnum()) return List.of();
 
         Method wireMethod = findEnumWireMethod(enumClass);
         Object[] constants = enumClass.getEnumConstants();
@@ -113,19 +105,13 @@ public final class TypeMapper {
 
         for (Object constant : constants) {
             String wireValue = invokeEnumWireMethod(wireMethod, constant);
-            if (wireValue != null) {
-                values.add(wireValue);
-            } else {
-                values.add(((Enum<?>) constant).name());
-            }
+            values.add(wireValue != null ? wireValue : ((Enum<?>) constant).name());
         }
         return List.copyOf(values);
     }
 
     private static String invokeEnumWireMethod(Method wireMethod, Object constant) {
-        if (wireMethod == null) {
-            return null;
-        }
+        if (wireMethod == null) return null;
         try {
             Object rendered = wireMethod.invoke(constant);
             return rendered == null ? null : rendered.toString();
@@ -137,17 +123,14 @@ public final class TypeMapper {
 
     private static Method findEnumWireMethod(Class<?> enumClass) {
         for (Method method : enumClass.getMethods()) {
-            if (method.getParameterCount() == 0 && method.isAnnotationPresent(JsonValue.class)) {
-                method.setAccessible(true);
-                return method;
-            }
+            if (method.getParameterCount() != 0 || !method.isAnnotationPresent(JsonValue.class)) continue;
+            method.setAccessible(true);
+            return method;
         }
 
         try {
             Method wire = enumClass.getMethod("wireName");
-            if (wire.getParameterCount() == 0 && wire.getReturnType() == String.class) {
-                return wire;
-            }
+            if (wire.getParameterCount() == 0 && wire.getReturnType() == String.class) return wire;
         } catch (NoSuchMethodException ignored) {
             return null;
         }
@@ -166,36 +149,17 @@ public final class TypeMapper {
         }
         if (unwrapped instanceof ParameterizedType pt) {
             String containerType = resolveTypeScriptContainer(pt, knownNames);
-            if (containerType != null) {
-                return containerType;
-            }
+            if (containerType != null) return containerType;
         }
 
         Class<?> raw = rawClass(unwrapped);
-        if (raw.isArray()) {
-            return "(" + toTypeScript(raw.getComponentType(), knownNames) + ")[]";
-        }
-        if (isStringLike(raw)) {
-            return "string";
-        }
-        if (isNumberLike(raw)) {
-            return "number";
-        }
-        if (isBooleanLike(raw)) {
-            return "boolean";
-        }
-        if (raw.isEnum()) {
-            if (knownNames != null && knownNames.containsKey(raw)) {
-                return knownNames.get(raw);
-            }
-            return formatTsStringUnion(enumWireValues(raw));
-        }
-        if (knownNames != null && knownNames.containsKey(raw)) {
-            return knownNames.get(raw);
-        }
-        if (raw.isRecord()) {
-            return raw.getSimpleName();
-        }
+        if (raw.isArray()) return "(" + toTypeScript(raw.getComponentType(), knownNames) + ")[]";
+        if (isStringLike(raw)) return "string";
+        if (isNumberLike(raw)) return "number";
+        if (isBooleanLike(raw)) return "boolean";
+        if (knownNames != null && knownNames.containsKey(raw)) return knownNames.get(raw);
+        if (raw.isEnum()) return formatTsStringUnion(enumWireValues(raw));
+        if (raw.isRecord()) return raw.getSimpleName();
         return "unknown";
     }
 
@@ -206,8 +170,7 @@ public final class TypeMapper {
             return "(" + toTypeScript(args[0], knownNames) + ")[]";
         }
         if (Map.class.isAssignableFrom(raw) && args.length == 2) {
-            String valueType = toTypeScript(args[1], knownNames);
-            return "Record<string, " + valueType + ">";
+            return "Record<string, " + toTypeScript(args[1], knownNames) + ">";
         }
         return null;
     }
@@ -216,14 +179,10 @@ public final class TypeMapper {
      * 将字符串字面量列表拼装为 TypeScript 联合类型（空列表返回 string）
      */
     static String formatTsStringUnion(List<String> values) {
-        if (values == null || values.isEmpty()) {
-            return "string";
-        }
+        if (values == null || values.isEmpty()) return "string";
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < values.size(); i++) {
-            if (i > 0) {
-                sb.append(" | ");
-            }
+            if (i > 0) sb.append(" | ");
             sb.append('\'').append(values.get(i).replace("'", "\\'")).append('\'');
         }
         return sb.toString();
@@ -241,35 +200,29 @@ public final class TypeMapper {
 
     private static String resolveKotlinNonNull(Type type, Map<Class<?>, String> knownNames) {
         if (type instanceof ParameterizedType pt) {
-            Class<?> raw = rawClass(pt);
-            Type[] args = pt.getActualTypeArguments();
-            if (Collection.class.isAssignableFrom(raw) && args.length == 1) {
-                return "List<" + resolveKotlinNonNull(args[0], knownNames) + ">";
-            }
-            if (Map.class.isAssignableFrom(raw) && args.length == 2) {
-                return "Map<String, " + resolveKotlinNonNull(args[1], knownNames) + ">";
-            }
+            String containerType = resolveKotlinContainer(pt, knownNames);
+            if (containerType != null) return containerType;
         }
 
         Class<?> raw = rawClass(type);
-        if (isStringLike(raw) || raw.isEnum()) {
-            return "String";
-        }
-        if (raw == int.class || raw == Integer.class) {
-            return "Int";
-        }
-        if (raw == long.class || raw == Long.class) {
-            return "Long";
-        }
-        if (isNumberLike(raw)) {
-            return "Double";
-        }
-        if (isBooleanLike(raw)) {
-            return "Boolean";
-        }
-        if (knownNames != null && knownNames.containsKey(raw)) {
-            return knownNames.get(raw);
-        }
+        if (isStringLike(raw) || raw.isEnum()) return "String";
+        if (raw == int.class || raw == Integer.class) return "Int";
+        if (raw == long.class || raw == Long.class) return "Long";
+        if (isNumberLike(raw)) return "Double";
+        if (isBooleanLike(raw)) return "Boolean";
+        if (knownNames != null && knownNames.containsKey(raw)) return knownNames.get(raw);
         return raw.isRecord() ? raw.getSimpleName() : "JsonElement";
+    }
+
+    private static String resolveKotlinContainer(ParameterizedType pt, Map<Class<?>, String> knownNames) {
+        Class<?> raw = rawClass(pt);
+        Type[] args = pt.getActualTypeArguments();
+        if (Collection.class.isAssignableFrom(raw) && args.length == 1) {
+            return "List<" + resolveKotlinNonNull(args[0], knownNames) + ">";
+        }
+        if (Map.class.isAssignableFrom(raw) && args.length == 2) {
+            return "Map<String, " + resolveKotlinNonNull(args[1], knownNames) + ">";
+        }
+        return null;
     }
 }

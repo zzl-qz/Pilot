@@ -54,9 +54,7 @@ public class GeminiGenerateContentAdapter implements WireAdapter {
     public HttpRequest buildRequest(WireRequest request, boolean stream) {
         String action = stream ? ":streamGenerateContent?alt=sse" : ":generateContent";
         String model = request.getModel() == null ? "" : request.getModel().strip();
-        if (model.startsWith("models/")) {
-            model = model.substring("models/".length());
-        }
+        if (model.startsWith("models/")) model = model.substring("models/".length());
 
         URI target = URI.create(normalizedBase + "/models/" + model + action);
         String jsonBody = encodeRequestJson(request);
@@ -66,9 +64,7 @@ public class GeminiGenerateContentAdapter implements WireAdapter {
                 .header("Content-Type", "application/json")
                 .header("Accept", stream ? "text/event-stream" : "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
-        if (apiKey != null && !apiKey.isBlank()) {
-            builder.header("x-goog-api-key", apiKey.strip());
-        }
+        if (apiKey != null && !apiKey.isBlank()) builder.header("x-goog-api-key", apiKey.strip());
         return builder.build();
     }
 
@@ -87,12 +83,12 @@ public class GeminiGenerateContentAdapter implements WireAdapter {
     public WireResponse parseJson(String rawJson, WireRequest request) {
         GeminiStreamDecoder decoder = new GeminiStreamDecoder(mapper, WireDeltaSink.NOOP);
         JsonNode parsed = mapper.readTree(rawJson);
-        if (parsed.isArray()) {
-            for (JsonNode chunk : parsed) {
-                decoder.consumeNode(chunk);
-            }
-        } else {
+        if (!parsed.isArray()) {
             decoder.consumeNode(parsed);
+            return decoder.finish();
+        }
+        for (JsonNode chunk : parsed) {
+            decoder.consumeNode(chunk);
         }
         return decoder.finish();
     }
@@ -111,15 +107,11 @@ public class GeminiGenerateContentAdapter implements WireAdapter {
     }
 
     private String extractErrorMessage(String rawBody) {
-        if (rawBody == null || rawBody.isBlank()) {
-            return "";
-        }
+        if (rawBody == null || rawBody.isBlank()) return "";
         try {
             JsonNode root = mapper.readTree(rawBody);
             String msg = root.path("error").path("message").asString("");
-            if (!msg.isBlank()) {
-                return msg.strip();
-            }
+            if (!msg.isBlank()) return msg.strip();
         } catch (RuntimeException ignored) {
             // 非 JSON 错误体直接回退原文摘要
         }
@@ -132,15 +124,11 @@ public class GeminiGenerateContentAdapter implements WireAdapter {
     static String normalizeBase(URI baseUri) {
         String raw = baseUri.toString();
         int queryIdx = raw.indexOf('?');
-        if (queryIdx >= 0) {
-            raw = raw.substring(0, queryIdx);
-        }
+        if (queryIdx >= 0) raw = raw.substring(0, queryIdx);
         raw = raw.replaceAll("/+$", "");
 
         int modelsIdx = raw.indexOf("/models/");
-        if (modelsIdx >= 0) {
-            raw = raw.substring(0, modelsIdx);
-        }
+        if (modelsIdx >= 0) raw = raw.substring(0, modelsIdx);
         return raw;
     }
 

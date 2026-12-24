@@ -65,17 +65,13 @@ public final class SseReader {
     }
 
     public static boolean isJsonContentType(HttpHeaders headers) {
-        if (headers == null) {
-            return false;
-        }
+        if (headers == null) return false;
         String type = headers.firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
         return type.contains("application/json") && !type.contains("text/event-stream");
     }
 
     public static boolean isHtmlContentType(HttpHeaders headers) {
-        if (headers == null) {
-            return false;
-        }
+        if (headers == null) return false;
         String type = headers.firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
         return type.contains("text/html");
     }
@@ -101,9 +97,7 @@ public final class SseReader {
         while ((line = readLine(reader, maxLineChars)) != null) {
             Checks.isTrue(out.length() + line.length() + 1 <= cap,
                     () -> new LimitExceededException("JSON 响应超过上限"));
-            if (!out.isEmpty()) {
-                out.append('\n');
-            }
+            if (!out.isEmpty()) out.append('\n');
             out.append(line);
         }
         return out.toString();
@@ -119,21 +113,19 @@ public final class SseReader {
         StringBuilder result = new StringBuilder();
         int value;
         while ((value = reader.read()) != -1) {
-            if (value == '\n') {
-                return result.toString();
-            }
-            if (value == '\r') {
-                reader.mark(1);
-                if (reader.read() != '\n') {
-                    reader.reset();
-                }
-                return result.toString();
-            }
+            if (value == '\n') return result.toString();
+            if (value == '\r') return finishCarriageReturn(reader, result);
             Checks.isTrue(result.length() < maxChars,
                     () -> new LimitExceededException("SSE 行超过 " + maxChars + " 字符上限"));
             result.append((char) value);
         }
         return result.isEmpty() ? null : result.toString();
+    }
+
+    private static String finishCarriageReturn(BufferedReader reader, StringBuilder result) throws IOException {
+        reader.mark(1);
+        if (reader.read() != '\n') reader.reset();
+        return result.toString();
     }
 
     /**
@@ -151,52 +143,82 @@ public final class SseReader {
                                         Function<String, R> onBufferedJson, Supplier<R> onEnd) throws IOException {
         Limits active = limits == null ? DEFAULT_LIMITS : limits;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
-            String eventName = "";
-            StringBuilder data = new StringBuilder();
-            boolean sawFrame = false;
-            String line;
-
-            while ((line = readLine(reader, active.getMaxLineChars())) != null) {
-                // 尚未收到任何 SSE 帧前直接遇到 JSON 对象，按完整 JSON 响应兜底处理
-                if (data.isEmpty() && !sawFrame && line.stripLeading().startsWith("{")) {
-                    int remaining = active.getMaxJsonBytes() - line.length() - 1;
-                    String rest = readLimitedRemaining(reader, active.getMaxLineChars(), remaining);
-                    return onBufferedJson.apply(rest.isEmpty() ? line : line + "\n" + rest);
-                }
-
-                // 空行表示一帧结束，派发当前已收集的 event + data
-                if (line.isBlank()) {
-                    if (!data.isEmpty() || !eventName.isEmpty()) {
-                        sawFrame = true;
-                        onFrame.accept(new Frame(eventName, data.toString()));
-                    }
-                    eventName = "";
-                    data.setLength(0);
-                    continue;
-                }
-
-                // 冒号开头的注释行视为服务端心跳
-                if (line.startsWith(":")) {
-                    if (onHeartbeat != null) {
-                        onHeartbeat.run();
-                    }
-                    continue;
-                }
-
-                if (line.startsWith("event:")) {
-                    eventName = line.substring(6).strip();
-                } else if (line.startsWith("data:")) {
-                    if (!data.isEmpty()) {
-                        data.append('\n');
-                    }
-                    data.append(line.substring(5).stripLeading());
-                }
-            }
-
-            if (!data.isEmpty() || !eventName.isEmpty()) {
-                onFrame.accept(new Frame(eventName, data.toString()));
-            }
+            return drainEventStream(reader, active, onFrame, onHeartbeat, onBufferedJson, onEnd);
         }
+    }
+
+    private static <R> R drainEventStream(BufferedReader reader, Limits active, Consumer<Frame> onFrame,
+                                          Runnable onHeartbeat, Function<String, R> onBufferedJson,
+                                          Supplier<R> onEnd) throws IOException {
+        FrameBuffer buffer = new FrameBuffer(onFrame, onHeartbeat);
+        String line;
+        while ((line = readLine(reader, active.getMaxLineChars())) != null) {
+            // 尚未收到任何 SSE 帧前直接遇到 JSON 对象，按完整 JSON 响应兜底处理
+            if (buffer.isLeadingJson(line)) return readBufferedJson(reader, active, line, onBufferedJson);
+            buffer.acceptLine(line);
+        }
+        buffer.flushPending();
         return onEnd.get();
+    }
+
+    private static <R> R readBufferedJson(BufferedReader reader, Limits active, String firstLine,
+                                          Function<String, R> onBufferedJson) throws IOException {
+        int remaining = active.getMaxJsonBytes() - firstLine.length() - 1;
+        String rest = readLimitedRemaining(reader, active.getMaxLineChars(), remaining);
+        return onBufferedJson.apply(rest.isEmpty() ? firstLine : firstLine + "\n" + rest);
+    }
+
+    private static class FrameBuffer {
+
+        private final Consumer<Frame> onFrame;
+        private final Runnable onHeartbeat;
+        private final StringBuilder data = new StringBuilder();
+        private String eventName = "";
+        private boolean sawFrame;
+
+        private FrameBuffer(Consumer<Frame> onFrame, Runnable onHeartbeat) {
+            this.onFrame = onFrame;
+            this.onHeartbeat = onHeartbeat;
+        }
+
+        private boolean isLeadingJson(String line) {
+            return data.isEmpty() && !sawFrame && line.stripLeading().startsWith("{");
+        }
+
+        private void acceptLine(String line) {
+            // 空行表示一帧结束，派发当前已收集的 event + data
+            if (line.isBlank()) {
+                flushFrame();
+                return;
+            }
+            // 冒号开头的注释行视为服务端心跳
+            if (line.startsWith(":")) {
+                notifyHeartbeat();
+                return;
+            }
+            if (line.startsWith("event:")) {
+                eventName = line.substring(6).strip();
+                return;
+            }
+            if (!line.startsWith("data:")) return;
+            if (!data.isEmpty()) data.append('\n');
+            data.append(line.substring(5).stripLeading());
+        }
+
+        private void notifyHeartbeat() {
+            if (onHeartbeat != null) onHeartbeat.run();
+        }
+
+        private void flushFrame() {
+            flushPending();
+            eventName = "";
+            data.setLength(0);
+        }
+
+        private void flushPending() {
+            if (data.isEmpty() && eventName.isEmpty()) return;
+            sawFrame = true;
+            onFrame.accept(new Frame(eventName, data.toString()));
+        }
     }
 }

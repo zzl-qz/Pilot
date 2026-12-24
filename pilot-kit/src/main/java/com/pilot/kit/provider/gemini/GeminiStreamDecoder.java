@@ -39,9 +39,7 @@ class GeminiStreamDecoder implements WireAdapter.StreamDecoder {
     @Override
     public void onFrame(SseReader.Frame frame) {
         String data = frame.getData() == null ? "" : frame.getData().strip();
-        if (data.isEmpty() || "[DONE]".equals(data)) {
-            return;
-        }
+        if (data.isEmpty() || "[DONE]".equals(data)) return;
         consumeNode(mapper.readTree(data));
     }
 
@@ -49,28 +47,27 @@ class GeminiStreamDecoder implements WireAdapter.StreamDecoder {
      * 消费单条 Gemini JSON 响应对象（同时复用于流式帧与非流式完整响应）
      */
     void consumeNode(JsonNode root) {
-        if (root == null || !root.isObject()) {
-            return;
-        }
+        if (root == null || !root.isObject()) return;
 
         parseUsageMetadata(root.get("usageMetadata"));
 
         for (JsonNode candidate : root.path("candidates")) {
-            String finish = candidate.path("finishReason").asString("");
-            if (!finish.isBlank()) {
-                finishReason = finish.toLowerCase(Locale.ROOT);
-                seenFinishReason = true;
-            }
+            recordFinishReason(candidate);
             for (JsonNode part : candidate.path("content").path("parts")) {
                 consumePart(part);
             }
         }
     }
 
+    private void recordFinishReason(JsonNode candidate) {
+        String finish = candidate.path("finishReason").asString("");
+        if (finish.isBlank()) return;
+        finishReason = finish.toLowerCase(Locale.ROOT);
+        seenFinishReason = true;
+    }
+
     private void parseUsageMetadata(JsonNode meta) {
-        if (meta == null || !meta.isObject()) {
-            return;
-        }
+        if (meta == null || !meta.isObject()) return;
         JsonNode cached = meta.path("cachedContentTokenCount");
         boolean cacheObserved = cached.isIntegralNumber() && cached.asLong() >= 0;
         this.usage = new WireUsage(
@@ -83,23 +80,22 @@ class GeminiStreamDecoder implements WireAdapter.StreamDecoder {
     }
 
     private void consumePart(JsonNode part) {
-        if (part.path("thought").asBoolean(false) && part.has("text")) {
-            String piece = part.path("text").asString("");
+        if (part.has("text")) {
+            appendTextPart(part.path("thought").asBoolean(false), part.path("text").asString(""));
+            return;
+        }
+        if (!part.has("functionCall")) return;
+        toolCalls.add(parseFunctionCall(part));
+    }
+
+    private void appendTextPart(boolean thought, String piece) {
+        if (thought) {
             reasoning.append(piece);
             sink.emitReasoning(piece);
             return;
         }
-
-        if (part.has("text")) {
-            String piece = part.path("text").asString("");
-            text.append(piece);
-            sink.emitText(piece);
-            return;
-        }
-
-        if (part.has("functionCall")) {
-            toolCalls.add(parseFunctionCall(part));
-        }
+        text.append(piece);
+        sink.emitText(piece);
     }
 
     private WireToolCall parseFunctionCall(JsonNode part) {
@@ -108,9 +104,7 @@ class GeminiStreamDecoder implements WireAdapter.StreamDecoder {
                 mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
 
         String callId = fnCall.path("id").asString("");
-        if (callId.isBlank()) {
-            callId = "gem_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        }
+        if (callId.isBlank()) callId = "gem_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
 
         String thoughtSignature = part.path("thoughtSignature").asString("");
         return new WireToolCall(callId, fnCall.path("name").asString(""),

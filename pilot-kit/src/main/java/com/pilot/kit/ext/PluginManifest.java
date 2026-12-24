@@ -78,36 +78,33 @@ public class PluginManifest {
         }
 
         // 替换环境变量中的目录占位符
-        Map<String, String> resolvedEnv = new LinkedHashMap<>();
-        if (raw.getEnv() != null) {
-            for (Map.Entry<String, String> entry : raw.getEnv().entrySet()) {
-                String value = entry.getValue();
-                resolvedEnv.put(entry.getKey(), value == null ? "" : value.replace("${pluginDir}", pluginDir.toString()));
-            }
-        }
+        Map<String, String> resolvedEnv = resolveEnv(raw.getEnv(), pluginDir);
 
         return new PluginManifest(raw.getId(), raw.getVersion(), resolvedCommand,
                 raw.getRequires(), raw.getPermissions(), resolvedEnv, raw.getTimeoutSeconds());
     }
 
+    private static Map<String, String> resolveEnv(Map<String, String> rawEnv, Path pluginDir) {
+        if (rawEnv == null || rawEnv.isEmpty()) return Map.of();
+        Map<String, String> resolved = new LinkedHashMap<>();
+        String dirText = pluginDir.toString();
+        for (Map.Entry<String, String> entry : rawEnv.entrySet()) {
+            String value = entry.getValue();
+            resolved.put(entry.getKey(), value == null ? "" : value.replace("${pluginDir}", dirText));
+        }
+        return resolved;
+    }
+
     private static String resolveInterpreter(String token) {
-        if (!"python3".equals(token)) {
-            return token;
-        }
-        if (executableOnPath("python3")) {
-            return token;
-        }
-        if (executableOnPath("python")) {
-            return "python";
-        }
+        if (!"python3".equals(token)) return token;
+        if (executableOnPath("python3")) return token;
+        if (executableOnPath("python")) return "python";
         return "py";
     }
 
     private static boolean executableOnPath(String name) {
         String path = System.getenv("PATH");
-        if (path == null) {
-            return false;
-        }
+        if (path == null) return false;
 
         boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
         List<String> candidates = isWindows
@@ -115,14 +112,15 @@ public class PluginManifest {
                 : List.of(name);
 
         for (String dir : path.split(File.pathSeparator)) {
-            if (dir.isBlank()) {
-                continue;
-            }
-            for (String candidate : candidates) {
-                if (Files.isRegularFile(Path.of(dir, candidate))) {
-                    return true;
-                }
-            }
+            if (dir.isBlank()) continue;
+            if (hasCandidateInDir(dir, candidates)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasCandidateInDir(String dir, List<String> candidates) {
+        for (String candidate : candidates) {
+            if (Files.isRegularFile(Path.of(dir, candidate))) return true;
         }
         return false;
     }

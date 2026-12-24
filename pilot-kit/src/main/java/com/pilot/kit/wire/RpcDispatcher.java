@@ -154,9 +154,7 @@ public class RpcDispatcher {
             return RpcResponse.fail(null, RpcError.INVALID_REQUEST, "JSON-RPC 请求必须为对象或数组");
         }
 
-        if (root.isArray()) {
-            return dispatchBatch(mapper, root);
-        }
+        if (root.isArray()) return dispatchBatch(mapper, root);
         return dispatchNode(mapper, root);
     }
 
@@ -167,9 +165,8 @@ public class RpcDispatcher {
         List<RpcResponse> responses = new ArrayList<>();
         for (JsonNode item : arrayNode) {
             RpcResponse res = dispatchNode(mapper, item);
-            if (res != null) {
-                responses.add(res);
-            }
+            if (res == null) continue;
+            responses.add(res);
         }
         return responses;
     }
@@ -199,15 +196,9 @@ public class RpcDispatcher {
     }
 
     private static Object extractId(JsonNode idNode) {
-        if (idNode == null || idNode.isNull() || idNode.isMissingNode()) {
-            return null;
-        }
-        if (idNode.isString()) {
-            return idNode.asString();
-        }
-        if (idNode.isIntegralNumber()) {
-            return idNode.asLong();
-        }
+        if (idNode == null || idNode.isNull() || idNode.isMissingNode()) return null;
+        if (idNode.isString()) return idNode.asString();
+        if (idNode.isIntegralNumber()) return idNode.asLong();
         return idNode.toString();
     }
 }

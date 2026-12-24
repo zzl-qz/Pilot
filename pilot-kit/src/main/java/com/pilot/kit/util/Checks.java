@@ -21,9 +21,7 @@ public final class Checks {
      * 条件不成立时抛出调用方指定的异常
      */
     public static <E extends Throwable> void isTrue(boolean condition, Supplier<E> error) throws E {
-        if (!condition) {
-            throw error.get();
-        }
+        if (!condition) throw error.get();
     }
 
     /**
@@ -37,9 +35,7 @@ public final class Checks {
      * 值为 null 时抛出调用方指定的异常，否则原样返回
      */
     public static <T, E extends Throwable> T isNotNull(T value, Supplier<E> error) throws E {
-        if (value == null) {
-            throw error.get();
-        }
+        if (value == null) throw error.get();
         return value;
     }
 
@@ -54,9 +50,7 @@ public final class Checks {
      * 字符串为空或全空白时抛出调用方指定的异常，否则返回去首尾空白后的值
      */
     public static <E extends Throwable> String isNotBlank(String value, Supplier<E> error) throws E {
-        if (value == null || value.isBlank()) {
-            throw error.get();
-        }
+        if (value == null || value.isBlank()) throw error.get();
         return value.strip();
     }
 }

@@ -21,14 +21,12 @@ public class WireDeltaSink {
     }
 
     public void emitText(String piece) {
-        if (text != null && piece != null && !piece.isEmpty()) {
-            text.accept(piece);
-        }
+        if (text == null || piece == null || piece.isEmpty()) return;
+        text.accept(piece);
     }
 
     public void emitReasoning(String piece) {
-        if (reasoning != null && piece != null && !piece.isEmpty()) {
-            reasoning.accept(piece);
-        }
+        if (reasoning == null || piece == null || piece.isEmpty()) return;
+        reasoning.accept(piece);
     }
 }

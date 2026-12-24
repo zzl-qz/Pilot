@@ -42,13 +42,9 @@ public final class Jsons {
      * 读取本地 JSON 对象文件，文件不存在或为空时返回 null
      */
     public static Map<?, ?> readMapFile(Path file) throws IOException {
-        if (file == null || !Files.isRegularFile(file)) {
-            return null;
-        }
+        if (file == null || !Files.isRegularFile(file)) return null;
         byte[] bytes = Files.readAllBytes(file);
-        if (bytes.length == 0) {
-            return null;
-        }
+        if (bytes.length == 0) return null;
         return SHARED.readValue(bytes, Map.class);
     }
 
@@ -63,13 +59,9 @@ public final class Jsons {
      * 从弱类型 JSON 值中提取整数，解析失败返回兜底值
      */
     public static long asLong(Object value, long fallback) {
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
+        if (value instanceof Number number) return number.longValue();
         String raw = asText(value);
-        if (raw.isBlank()) {
-            return fallback;
-        }
+        if (raw.isBlank()) return fallback;
         try {
             return Long.parseLong(raw);
         } catch (NumberFormatException ignored) {

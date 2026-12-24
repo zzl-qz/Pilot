@@ -68,20 +68,21 @@ public class PluginProcess implements AutoCloseable {
     public static PluginProcess start(PluginManifest manifest, Path workdir, ObjectMapper mapper,
                                       Map<String, String> sanitizedHostEnv) throws IOException {
         ProcessBuilder pb = new ProcessBuilder(manifest.getCommand());
-        if (workdir != null) {
-            pb.directory(workdir.toFile());
-        }
+        if (workdir != null) pb.directory(workdir.toFile());
 
         Map<String, String> env = pb.environment();
-        if (sanitizedHostEnv != null) {
-            env.clear();
-            env.putAll(sanitizedHostEnv);
-        }
+        replaceHostEnv(env, sanitizedHostEnv);
         env.putAll(manifest.getEnv());
         env.put("PILOT_PLUGIN_ID", manifest.getId());
 
         Process proc = pb.start();
         return new PluginProcess(manifest.getId(), mapper, proc);
+    }
+
+    private static void replaceHostEnv(Map<String, String> env, Map<String, String> sanitizedHostEnv) {
+        if (sanitizedHostEnv == null) return;
+        env.clear();
+        env.putAll(sanitizedHostEnv);
     }
 
     public boolean isAlive() {
@@ -133,13 +134,7 @@ public class PluginProcess implements AutoCloseable {
     private void readStdoutLoop() {
         try (BufferedReader reader =
                      new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = readBoundedLine(reader)) != null) {
-                String trimmed = line.strip();
-                if (!trimmed.isEmpty()) {
-                    dispatchLine(trimmed);
-                }
-            }
+            drainStdout(reader);
         } catch (IOException e) {
             failAllPending("插件 " + pluginId + " 输出读取异常：" + e.getMessage());
             return;
@@ -147,18 +142,24 @@ public class PluginProcess implements AutoCloseable {
         failAllPending("插件 " + pluginId + " 进程已退出" + stderrSummary());
     }
 
+    private void drainStdout(BufferedReader reader) throws IOException {
+        String line;
+        while ((line = readBoundedLine(reader)) != null) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty()) continue;
+            dispatchLine(trimmed);
+        }
+    }
+
     private String readBoundedLine(BufferedReader reader) throws IOException {
         StringBuilder sb = new StringBuilder();
         int ch;
         while ((ch = reader.read()) != -1) {
-            if (ch == '\n') {
-                return sb.toString();
-            }
-            if (ch != '\r') {
-                Checks.isTrue(sb.length() < MAX_LINE_CHARS,
-                        () -> new IOException("单帧超过 " + MAX_LINE_CHARS + " 字符上限"));
-                sb.append((char) ch);
-            }
+            if (ch == '\n') return sb.toString();
+            if (ch == '\r') continue;
+            Checks.isTrue(sb.length() < MAX_LINE_CHARS,
+                    () -> new IOException("单帧超过 " + MAX_LINE_CHARS + " 字符上限"));
+            sb.append((char) ch);
         }
         return sb.isEmpty() ? null : sb.toString();
     }
@@ -177,64 +178,67 @@ public class PluginProcess implements AutoCloseable {
 
         String id = root.get("id").isString() ? root.get("id").asString() : root.get("id").toString();
         CompletableFuture<RpcResponse> future = pending.remove(id);
-        if (future == null) {
-            return;
-        }
+        if (future == null) return;
 
+        future.complete(buildResponse(id, root));
+    }
+
+    private RpcResponse buildResponse(String id, JsonNode root) {
         JsonNode errNode = root.get("error");
-        if (errNode != null && errNode.isObject()) {
-            RpcError err = new RpcError(
-                    errNode.path("code").asInt(RpcError.INTERNAL_ERROR),
-                    errNode.path("message").asString("插件返回错误"),
-                    errNode.get("data"));
-            future.complete(RpcResponse.fail(id, err));
-            return;
-        }
+        if (errNode != null && errNode.isObject()) return RpcResponse.fail(id, parseRpcError(errNode));
 
         Object result = root.has("result") ? mapper.convertValue(root.get("result"), Object.class) : Map.of();
-        future.complete(RpcResponse.ok(id, result));
+        return RpcResponse.ok(id, result);
+    }
+
+    private static RpcError parseRpcError(JsonNode errNode) {
+        return new RpcError(
+                errNode.path("code").asInt(RpcError.INTERNAL_ERROR),
+                errNode.path("message").asString("插件返回错误"),
+                errNode.get("data"));
     }
 
     private void readStderrLoop() {
         try (BufferedReader reader =
                      new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                synchronized (stderrTail) {
-                    if (stderrTail.size() >= MAX_STDERR_LINES) {
-                        stderrTail.pollFirst();
-                    }
-                    stderrTail.addLast(line);
-                }
-            }
+            drainStderr(reader);
         } catch (IOException ignored) {
             // 进程关闭后 stderr 流自然结束
+        }
+    }
+
+    private void drainStderr(BufferedReader reader) throws IOException {
+        String line;
+        while ((line = reader.readLine()) != null) {
+            recordStderrLine(line);
+        }
+    }
+
+    private void recordStderrLine(String line) {
+        synchronized (stderrTail) {
+            if (stderrTail.size() >= MAX_STDERR_LINES) stderrTail.pollFirst();
+            stderrTail.addLast(line);
         }
     }
 
     private void failAllPending(String reason) {
         IllegalStateException failure = new IllegalStateException(reason);
         for (Map.Entry<String, CompletableFuture<RpcResponse>> entry : pending.entrySet()) {
-            if (pending.remove(entry.getKey(), entry.getValue())) {
-                entry.getValue().completeExceptionally(failure);
-            }
+            if (!pending.remove(entry.getKey(), entry.getValue())) continue;
+            entry.getValue().completeExceptionally(failure);
         }
     }
 
     private String stderrSummary() {
         synchronized (stderrTail) {
-            if (stderrTail.isEmpty()) {
-                return "";
-            }
+            if (stderrTail.isEmpty()) return "";
             return "（stderr: " + String.join(" | ", stderrTail) + "）";
         }
     }
 
     @Override
     public void close() {
-        if (closed) {
-            return;
-        }
+        if (closed) return;
         closed = true;
 
         sendShutdownNoticeQuietly();
@@ -260,16 +264,13 @@ public class PluginProcess implements AutoCloseable {
 
     private void terminateProcessTree() {
         try {
-            if (process.waitFor(500, TimeUnit.MILLISECONDS)) {
-                return;
-            }
+            if (process.waitFor(500, TimeUnit.MILLISECONDS)) return;
             process.descendants().forEach(ProcessHandle::destroy);
             process.destroy();
 
-            if (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
-            }
+            if (process.waitFor(500, TimeUnit.MILLISECONDS)) return;
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             process.destroyForcibly();
