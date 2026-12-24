@@ -29,9 +29,12 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.util.Checks;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * {@code coordinate_session}：跨会话轻量协同、路径认领与有限轮协商工具（全程非阻塞，防死锁环与无限对话）。
  */
+@Slf4j
 @ToolMeta(name = ToolNames.COORDINATE_SESSION, readOnly = true)
 public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args> {
 
@@ -125,7 +128,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
 
     @Override
     public ToolResult executeResult(Args args) {
-        String action = args == null || args.action() == null ? "" : args.action().toLowerCase(Locale.ROOT);
+        String action = args == null || args.action() == null ? "" : args.action().strip().toLowerCase(Locale.ROOT);
         if (action.isEmpty()) {
             return ToolResult.text("ERROR: action 不能为空（可选：overview / claim / release / notify / respond）");
         }
@@ -175,7 +178,8 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
                             .append(wt.changedFiles()).append("）\n");
                     }
                 }
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
+                log.debug("获取工作区 Worktree 概览失败，跳过该分段: {}", e.getMessage());
             }
         }
         if (snap.claims().isEmpty()) {
@@ -202,22 +206,22 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
     }
 
     private String handleClaim(Args args) {
-        String rawPath = args == null || args.path() == null ? "" : args.path();
+        String rawPath = args == null || args.path() == null ? "" : args.path().strip();
         if (rawPath.isEmpty()) {
             return "ERROR: claim 必须指定 path";
         }
         Path resolved = resolveTargetPath(rawPath);
-        String rawKind = args == null || args.kind() == null ? "" : args.kind().toLowerCase(Locale.ROOT);
-        CoordinationClaimKind kind = "directory".equals(rawKind) || rawPath.endsWith("/") || Files.isDirectory(resolved)
-            ? CoordinationClaimKind.DIRECTORY : CoordinationClaimKind.FILE;
+        String rawKind = args == null || args.kind() == null ? "" : args.kind().strip().toLowerCase(Locale.ROOT);
+        CoordinationClaimKind kind = "directory".equals(rawKind) || rawPath.endsWith("/") || rawPath.endsWith("\\")
+            || Files.isDirectory(resolved) ? CoordinationClaimKind.DIRECTORY : CoordinationClaimKind.FILE;
         CoordinationClaim claim = coordination.claimOrRenew(sessionId, resolved.toString(), kind, null);
         return "已认领路径 " + displayPath(claim.path()) + "（claim_id: " + claim.id() + "，类型：" + claim.kind()
             + "，运行结束后自动释放）。";
     }
 
     private String handleRelease(Args args) {
-        String claimId = args == null || args.claim_id() == null ? "" : args.claim_id();
-        String rawPath = args == null || args.path() == null ? "" : args.path();
+        String claimId = args == null || args.claim_id() == null ? "" : args.claim_id().strip();
+        String rawPath = args == null || args.path() == null ? "" : args.path().strip();
         List<String> released;
         if (!claimId.isEmpty()) {
             CoordinationClaim done = coordination.release(sessionId, claimId);
@@ -225,9 +229,11 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
         } else if (!rawPath.isEmpty()) {
             Path resolved = resolveTargetPath(rawPath);
             String target = resolved.toString();
+            String normalizedRaw = rawPath.replace('\\', '/');
             CoordinationSnapshot snap = coordination.snapshot(sessionId);
             CoordinationClaim match = snap.claims().stream()
-                .filter(c -> c.ownedBy(sessionId) && (c.path().equals(target) || displayPath(c.path()).equals(rawPath)))
+                .filter(c -> c.ownedBy(sessionId)
+                    && (c.path().equals(target) || displayPath(c.path()).equals(normalizedRaw)))
                 .findFirst().orElse(null);
             if (match == null) {
                 return "本会话当前未持有路径 " + rawPath + " 的占用。";
@@ -246,8 +252,8 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
     }
 
     private String handleNotify(Args args) {
-        String targetId = args == null || args.target_session_id() == null ? "" : args.target_session_id();
-        String message = args == null || args.message() == null ? "" : args.message();
+        String targetId = args == null || args.target_session_id() == null ? "" : args.target_session_id().strip();
+        String message = args == null || args.message() == null ? "" : args.message().strip();
         if (targetId.isEmpty() || message.isEmpty()) {
             return "ERROR: notify 必须同时提供 target_session_id 与 message";
         }
@@ -264,7 +270,7 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
             return "NEGOTIATION_CAP_REACHED: 本会话与 " + sessionLabel(targetId) + " 近期自动协商已达到上限（" + MAX_PAIR_NEGOTIATIONS
                 + " 次）。为避免互相循环消耗，请停止继续向对方发消息：先完成无冲突部分，并在最终回复中明确提示用户需要裁决的重叠改动。";
         }
-        String taskKey = "collab_" + Math.abs(message.hashCode());
+        String taskKey = "collab_" + Integer.toUnsignedString(message.hashCode());
         CoordinationRequest created = coordination.request(sessionId, targetId, message, taskKey);
         boolean deliveredLive = notifier.notifyPeer(targetId,
             "[跨会话协作提醒] 来自并发会话「" + sessionTitle(sessionId) + "」(" + sessionId + ") [request_id=" + created.id() + "]："
@@ -275,9 +281,9 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
     }
 
     private String handleRespond(Args args) {
-        String requestId = args == null || args.request_id() == null ? "" : args.request_id();
-        String decision = args == null || args.decision() == null ? "" : args.decision().toLowerCase(Locale.ROOT);
-        String reply = args == null || args.message() == null ? "" : args.message();
+        String requestId = args == null || args.request_id() == null ? "" : args.request_id().strip();
+        String decision = args == null || args.decision() == null ? "" : args.decision().strip().toLowerCase(Locale.ROOT);
+        String reply = args == null || args.message() == null ? "" : args.message().strip();
         if (requestId.isEmpty() || (!"accept".equals(decision) && !"decline".equals(decision))) {
             return "ERROR: respond 必须提供 request_id 与 decision（accept 或 decline）";
         }
@@ -296,7 +302,8 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
             snap.requests().stream().filter(req -> req.status().open() && sessionId.equals(req.toSessionId()))
                 .map(CoordinationRequest::fromSessionId).distinct()
                 .forEach(requesterId -> notifier.notifyPeer(requesterId, "[跨会话协作通知] " + message));
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            log.debug("通知等待协作的会话失败（sessionId={}）: {}", sessionId, e.getMessage());
         }
     }
 
@@ -316,7 +323,8 @@ public class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args>
                 String rel = workspaceRoot.relativize(p).toString().replace('\\', '/');
                 return rel.isEmpty() ? "." : rel;
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            log.debug("格式化相对路径失败，回退原路径（path={}）: {}", absPath, e.getMessage());
         }
         return absPath;
     }

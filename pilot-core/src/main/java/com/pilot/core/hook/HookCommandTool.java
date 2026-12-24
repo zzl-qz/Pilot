@@ -129,21 +129,38 @@ public class HookCommandTool implements Tool {
                 command.spec().command(), command.workspace(), command.workspace(), env, selected.settings().network(),
                 limits).withStdin(stdinPayload);
         String sandboxLabel = "";
+        OsSandbox.Launch sandbox = null;
         if (!selected.isolated()) {
             SandboxMode sandboxMode = (permissionMode == PermissionMode.READ_ONLY || readOnly())
                     ? SandboxMode.READ_ONLY : OsSandbox.currentMode();
-            OsSandbox.Launch sandbox = OsSandbox.wrap(request.argv(), command.workspace(), List.of(), sandboxMode);
+            sandbox = OsSandbox.wrap(request.argv(), command.workspace(), List.of(), sandboxMode);
             if (sandbox.command().isEmpty()) {
+                sandbox.cleanup();
                 result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
                 return result.output();
             }
+            Map<String, String> launchEnv = request.env();
+            if (sandbox.tempDir() != null) {
+                launchEnv = new LinkedHashMap<>(request.env());
+                String isolatedTemp = sandbox.tempDir().toString();
+                launchEnv.put("TMPDIR", isolatedTemp);
+                launchEnv.put("TEMP", isolatedTemp);
+                launchEnv.put("TMP", isolatedTemp);
+            }
             request = new ExecutionRequest(sandbox.command(), request.script(), request.workdir(),
-                    request.workspaceRoot(), request.env(), request.network(), request.limits(),
+                    request.workspaceRoot(), launchEnv, request.network(), request.limits(),
                     request.dependencyCache(), request.stdin());
             sandboxLabel = "\n" + sandbox.label();
         }
 
-        ExecutionResult executed = selected.backend().run(request);
+        ExecutionResult executed;
+        try {
+            executed = selected.backend().run(request);
+        } finally {
+            if (sandbox != null) {
+                sandbox.cleanup();
+            }
+        }
         String rawStdout = executed.output() == null ? "" : executed.output().strip();
         String output = executed.ok() ? rawStdout : "ERROR: 钩子退出码 " + executed.exitCode()
                 + (executed.timedOut() ? "（超时）" : "") + "：" + executed.error() + "\n" + executed.output();

@@ -149,23 +149,37 @@ final class PipelineCommandExecutor {
         }
         List<String> argv = ProcessSupport.shell(command);
         boolean validDir = workspace != null && Files.isDirectory(workspace);
+        OsSandbox.Launch launch = null;
         if (validDir) {
-            OsSandbox.Launch launch = OsSandbox.wrap(argv, workspace, List.of(), OsSandbox.currentMode());
+            launch = OsSandbox.wrap(argv, workspace, List.of(), OsSandbox.currentMode());
             if (launch.command().isEmpty()) {
+                launch.cleanup();
                 return new CommandOutcome(126, "命令被沙箱策略拒绝：" + launch.label());
             }
             argv = launch.command();
         }
-        ProcessBuilder pb = new ProcessBuilder(argv).redirectErrorStream(true);
-        if (validDir) {
-            pb.directory(workspace.toFile());
+        try {
+            ProcessBuilder pb = new ProcessBuilder(argv).redirectErrorStream(true);
+            if (validDir) {
+                pb.directory(workspace.toFile());
+            }
+            Map<String, String> sanitized = EnvironmentSanitizer.defaults().inherit(System.getenv());
+            sanitized.putAll(Map.of("CI", "true", "TERM", "dumb", "FORCE_COLOR", "0"));
+            if (launch != null && launch.tempDir() != null) {
+                String isolatedTemp = launch.tempDir().toString();
+                sanitized.put("TMPDIR", isolatedTemp);
+                sanitized.put("TEMP", isolatedTemp);
+                sanitized.put("TMP", isolatedTemp);
+            }
+            pb.environment().clear();
+            pb.environment().putAll(sanitized);
+            return executeBoundedProcess(pb, command, isCancelled,
+                timeoutSeconds > 0 ? timeoutSeconds : COMMAND_TIMEOUT_SECONDS);
+        } finally {
+            if (launch != null) {
+                launch.cleanup();
+            }
         }
-        Map<String, String> sanitized = EnvironmentSanitizer.defaults().inherit(System.getenv());
-        sanitized.putAll(Map.of("CI", "true", "TERM", "dumb", "FORCE_COLOR", "0"));
-        pb.environment().clear();
-        pb.environment().putAll(sanitized);
-        return executeBoundedProcess(pb, command, isCancelled,
-            timeoutSeconds > 0 ? timeoutSeconds : COMMAND_TIMEOUT_SECONDS);
     }
 
     private static String checkStaticCommandHazard(String command) {

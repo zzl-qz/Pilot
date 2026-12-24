@@ -64,8 +64,9 @@ final class MapReduceFindingParser {
         if ("[]".equals(cleaned) || lower.contains("无问题") || lower.contains("no issues")) {
             return List.of();
         }
-        return List.of(new Finding(shard.getFirst().file(), shard.getFirst().startLine(), "MEDIUM", "shard_note",
-            cleaned.length() > 300 ? cleaned.substring(0, 300) + "…" : cleaned, ""));
+        Candidate fallback = firstCandidate(shard);
+        return List.of(new Finding(fallback == null ? "" : fallback.file(), fallback == null ? 1 : fallback.startLine(),
+            "MEDIUM", "shard_note", cleaned.length() > 300 ? cleaned.substring(0, 300) + "…" : cleaned, ""));
     }
 
     static List<Finding> deduplicate(List<Finding> raw) {
@@ -208,10 +209,17 @@ final class MapReduceFindingParser {
         if (summary.isEmpty()) {
             return null;
         }
-        return new Finding(item.path("file").asString(shard.getFirst().file()).strip().replace('\\', '/'),
-            item.path("line").asInt(shard.getFirst().startLine()),
+        Candidate fallback = firstCandidate(shard);
+        String defaultFile = fallback == null ? "" : fallback.file();
+        int defaultLine = fallback == null ? 1 : fallback.startLine();
+        return new Finding(item.path("file").asString(defaultFile).strip().replace('\\', '/'),
+            item.path("line").asInt(defaultLine),
             normalizeSeverity(item.path("severity").asString("MEDIUM")),
             item.path("category").asString("general").strip(), summary, item.path("fix").asString("").strip());
+    }
+
+    private static Candidate firstCandidate(List<Candidate> shard) {
+        return shard == null || shard.isEmpty() ? null : shard.getFirst();
     }
 
     private static String normalizeSeverity(String raw) {

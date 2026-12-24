@@ -1,6 +1,5 @@
 package com.pilot.kit.provider.gemini;
 
-import com.pilot.kit.provider.SseReader;
 import com.pilot.kit.provider.WireAdapter;
 import com.pilot.kit.provider.WireDeltaSink;
 import com.pilot.kit.provider.model.WireFeature;

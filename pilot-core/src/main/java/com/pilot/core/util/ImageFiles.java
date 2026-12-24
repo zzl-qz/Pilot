@@ -67,6 +67,9 @@ public final class ImageFiles {
 
         private static final NativeImageCodec INSTANCE = discover();
 
+        private NativeCodecHolder() {
+        }
+
         private static NativeImageCodec discover() {
             try {
                 for (NativeImageCodec codec : ServiceLoader.load(NativeImageCodec.class)) {
